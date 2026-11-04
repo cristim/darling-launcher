@@ -16,8 +16,13 @@ it prints safe help. A display can disappear between that check and GUI startup.
 selection. Other values are rejected. `--mount-all` remains a GUI option and never
 mounts anything implicitly in headless mode.
 
-Help is text; unsupported commands and invalid options return JSON with exit code
-2. Operational source-enumeration failures return JSON with exit code 3. Diagnostics use stderr.
+Help is text. For `apps list` and top-level CLI dispatch, unsupported commands,
+invalid options, lossy `argv`, and invalid `DARLING_LAUNCHER_HEADLESS` values return
+JSON on stdout with exit code 2, operational source-enumeration failures return JSON
+on stdout with exit code 3, only display-probe reasons go to stderr, and SIGINT/SIGTERM
+exit with 130. The `libs`, `langid-import`, and `dyld-cache` subcommands (also callable
+after a leading `--headless`) use their own documented command outputs and exit codes;
+pass `--help` after the subcommand name for details.
 The read-only app listing requires an explicitly named macOS-layout source directory:
 
 ```sh
