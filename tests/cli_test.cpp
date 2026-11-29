@@ -245,6 +245,17 @@ private slots:
         else { QVERIFY(process.waitForFinished(5000)); QCOMPARE(process.exitCode(), 0); QVERIFY(process.readAllStandardOutput().startsWith("Usage: darling-launcher")); }
         auto ended = [&] { QFile status("/proc/" + child + "/status"); return !status.open(QIODevice::ReadOnly) || status.readAll().contains("State:\tZ"); }; QTRY_VERIFY_WITH_TIMEOUT(ended(), 4500);
     }
+    void signalBeforeStream_data() { QTest::addColumn<int>("number"); QTest::newRow("sigint") << int(SIGINT); QTest::newRow("sigterm") << int(SIGTERM); }
+    void signalBeforeStream() {
+        // The signal is already pending, and blocked, when the launcher starts: the state a signal sent during a slow dispatch ends up in.
+        QFETCH(int, number); QTemporaryDir home; QVERIFY(home.isValid());
+        const QString volume = home.path() + "/source"; QVERIFY(QDir().mkpath(volume + "/System/Library")); QVERIFY(QDir().mkpath(volume + "/Applications/Alpha.app"));
+        QProcess process; auto stop = qScopeGuard([&] { if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(2000); } });
+        process.setProcessEnvironment(environment(home.path()));
+        process.setChildProcessModifier([number] { sigset_t held; sigemptyset(&held); sigaddset(&held, number); if (pthread_sigmask(SIG_BLOCK, &held, nullptr) != 0 || ::kill(::getpid(), number) != 0) _exit(127); });
+        process.start(LAUNCHER_EXECUTABLE, {"--headless", "apps", "list", "--volume", volume}); QVERIFY(process.waitForFinished(5000));
+        QCOMPARE(process.exitStatus(), QProcess::NormalExit); QCOMPARE(process.exitCode(), 130); QVERIFY(process.readAllStandardOutput().isEmpty());
+    }
     void directOutput_data() { QTest::addColumn<QString>("mode"); for (const auto &mode : {"drain", "sigint", "sigterm", "broken"}) QTest::newRow(mode) << QString(mode); }
     void directOutput() {
         QFETCH(QString, mode); QTemporaryDir home; QVERIFY(home.isValid());

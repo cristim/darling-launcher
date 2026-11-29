@@ -105,8 +105,15 @@ class Stream : public QObject {
             else { broken = true; pendingOutput.clear(); status = status == 0 ? 4 : status; }
         }
     }
+    void interrupt() {
+        interrupted = true;
+        status = 130;
+        pendingOutput.clear();
+        if (output) output->setEnabled(false);
+        signal->setEnabled(false);
+    }
     void service() {
-        if (interrupted) return;
+        if (interrupted) { application.exit(130); return; }
         flush();
         if (output) output->setEnabled(!pendingOutput.isEmpty() && !broken);
         if (broken || pendingOutput.isEmpty()) application.exit(status);
@@ -126,11 +133,7 @@ public:
         connect(signal, &QSocketNotifier::activated, this, [this] {
             char bytes[64];
             while (::read(wake[0], bytes, sizeof bytes) > 0) {}
-            interrupted = true;
-            status = 130;
-            pendingOutput.clear();
-            if (output) output->setEnabled(false);
-            signal->setEnabled(false);
+            interrupt();
             application.exit(130);
         });
         ready = true; QTimer::singleShot(0, this, [this] { service(); });
@@ -141,13 +144,20 @@ public:
         if (outputFlags >= 0) fcntl(STDOUT_FILENO, F_SETFL, outputFlags);
         for (const int fd : wake) if (fd >= 0) ::close(fd);
     }
+    // A signal that arrived while it was still blocked, before the handlers above existed.
+    void takePendingSignal() { char byte; if (ready && ::read(wake[0], &byte, 1) > 0) interrupt(); }
     int exec() { if (!ready) { fputs("Cannot configure nonblocking CLI output.\n", stderr); return 3; } return application.exec(); }
 };
 }
 int run(QCoreApplication &application, const QStringList &arguments, const QString &error) {
+    // Hold SIGINT/SIGTERM through dispatch, which can be slow, so they are handled as exit 130 once the stream owns them.
+    sigset_t termination; sigemptyset(&termination); sigaddset(&termination, SIGINT); sigaddset(&termination, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &termination, nullptr);
     const auto result = error.isEmpty() ? dispatch(arguments) : failure(error);
     const bool textHelp = error.isEmpty() && helpRequest(arguments);
     Stream stream(application, textHelp ? helpText().toUtf8() : QJsonDocument(result).toJson(QJsonDocument::Compact) + '\n', result.value("exitCode").toInt());
+    pthread_sigmask(SIG_UNBLOCK, &termination, nullptr);
+    stream.takePendingSignal();
     return stream.exec();
 }
 }
