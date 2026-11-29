@@ -270,7 +270,13 @@ private slots:
         process.setProcessEnvironment(environment(home.path())); process.setChildProcessModifier([&] { if (pipeFds[1] < 0 || ::dup2(pipeFds[1], STDOUT_FILENO) < 0) _exit(127); if (pipeFds[0] >= 0) ::close(pipeFds[0]); if (pipeFds[1] != STDOUT_FILENO) ::close(pipeFds[1]); });
         process.start(LAUNCHER_EXECUTABLE, {"--help"}); QVERIFY(process.waitForStarted()); ::close(pipeFds[1]); pipeFds[1] = -1;
         if (mode == "broken") { QVERIFY(process.waitForFinished(5000)); QCOMPARE(process.exitStatus(), QProcess::NormalExit); QCOMPARE(process.exitCode(), 4); return; }
-        QTest::qWait(250); QCOMPARE(process.state(), QProcess::Running);
+        // Ready means the stream owns SIGINT and SIGTERM (handler caught) while the full pipe still holds the process in output.
+        auto handlersInstalled = [&] {
+            QFile status("/proc/" + QString::number(process.processId()) + "/status"); if (!status.open(QIODevice::ReadOnly)) return false;
+            for (const auto &line : status.readAll().split('\n')) if (line.startsWith("SigCgt:")) { const quint64 caught = line.mid(7).trimmed().toULongLong(nullptr, 16); const quint64 wanted = (1ull << (SIGINT - 1)) | (1ull << (SIGTERM - 1)); return (caught & wanted) == wanted; }
+            return false;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(handlersInstalled(), 5000); QCOMPARE(process.state(), QProcess::Running);
         if (mode == "sigint") QCOMPARE(::kill(process.processId(), SIGINT), 0); else if (mode == "sigterm") process.terminate();
         if (mode != "drain") QTest::qWait(100);
         QByteArray bytes; QElapsedTimer clock; clock.start();
