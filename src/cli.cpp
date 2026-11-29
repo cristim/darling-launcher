@@ -41,7 +41,8 @@ Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment,
 }
 void prepareGuiEnvironment(const Entry &entry) {
     if (entry.kind != EntryKind::Gui) return;
-    if (entry.backend == "wayland") qunsetenv("WAYLAND_SOCKET");
+    for (const auto &platform : entry.backend.split(';'))
+        if (platform.section(':', 0, 0) == "wayland") { qunsetenv("WAYLAND_SOCKET"); break; }
     qputenv("QT_QPA_PLATFORM", entry.backend.toUtf8());
 }
 QString helpText() {

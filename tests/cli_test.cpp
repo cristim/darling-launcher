@@ -59,6 +59,25 @@ private slots:
         qunsetenv("DISPLAY"); qputenv("WAYLAND_DISPLAY", "missing-display"); qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
         QVERIFY(LauncherDisplay::availableBackend(nullptr).isEmpty());
     }
+    void platformOrder() {
+        QCOMPARE(LauncherDisplay::orderedPlatforms("wayland;xcb", {"wayland", "xcb"}), QString("wayland;xcb"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms("xcb;wayland", {"wayland", "xcb"}), QString("xcb;wayland"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms("wayland:window-decoration=csd;eglfs;xcb:fontengine=freetype", {"wayland", "xcb"}), QString("wayland:window-decoration=csd;xcb:fontengine=freetype"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms("wayland;xcb", {"xcb"}), QString("xcb"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms("xcb", {"wayland", "xcb"}), QString("xcb"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms("eglfs", {"wayland", "xcb"}), QString("wayland;xcb"));
+        QCOMPARE(LauncherDisplay::orderedPlatforms({}, {"wayland", "xcb"}), QString("wayland;xcb"));
+        QVERIFY(LauncherDisplay::orderedPlatforms("xcb", {}).isEmpty());
+    }
+    void waylandListDropsInheritedSocket() {
+        const bool hadSocket = qEnvironmentVariableIsSet("WAYLAND_SOCKET"), hadPlatform = qEnvironmentVariableIsSet("QT_QPA_PLATFORM");
+        const auto socket = qgetenv("WAYLAND_SOCKET"), platform = qgetenv("QT_QPA_PLATFORM");
+        auto restore = qScopeGuard([&] { if (hadSocket) qputenv("WAYLAND_SOCKET", socket); else qunsetenv("WAYLAND_SOCKET"); if (hadPlatform) qputenv("QT_QPA_PLATFORM", platform); else qunsetenv("QT_QPA_PLATFORM"); });
+        qputenv("WAYLAND_SOCKET", "fixture-inherited-socket");
+        LauncherCli::Entry entry; entry.kind = LauncherCli::EntryKind::Gui; entry.backend = "xcb;wayland:window-decoration=csd";
+        LauncherCli::prepareGuiEnvironment(entry);
+        QVERIFY(!qEnvironmentVariableIsSet("WAYLAND_SOCKET")); QCOMPARE(qgetenv("QT_QPA_PLATFORM"), entry.backend.toUtf8());
+    }
     void guiEnvironment_data() { QTest::addColumn<QString>("mode"); for (const auto &mode : {"wayland", "xcb", "headless"}) QTest::newRow(mode) << QString(mode); }
     void guiEnvironment() {
         QFETCH(QString, mode);

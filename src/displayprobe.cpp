@@ -48,6 +48,12 @@ int probe(const QString &backend) {
     }
     return 2;
 }
+QString orderedPlatforms(const QString &requested, const QStringList &available) {
+    QStringList ordered;
+    for (const auto &entry : requested.split(';', Qt::SkipEmptyParts))
+        if (available.contains(entry.section(':', 0, 0))) ordered << entry;
+    return (ordered.isEmpty() ? available : ordered).join(';');
+}
 QString availableBackend(QStringList *reasons) {
     const QString executable = QFileInfo("/proc/self/exe").canonicalFilePath();
     if (executable.isEmpty()) { if (reasons) reasons->append("Cannot locate the private display probe executable."); return {}; }
@@ -68,7 +74,6 @@ QString availableBackend(QStringList *reasons) {
         if (reason.isEmpty() && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0) available << backend;
         else if (reasons) reasons->append(backend + ": " + (reason.isEmpty() ? (output.isEmpty() ? QString("Display probe exited unsuccessfully.") : QString::fromUtf8(output).trimmed()) : reason));
     }
-    const QString preferred = qEnvironmentVariable("QT_QPA_PLATFORM").section(';', 0, 0).section(':', 0, 0);
-    return available.contains(preferred) ? preferred : available.value(0);
+    return orderedPlatforms(qEnvironmentVariable("QT_QPA_PLATFORM"), available);
 }
 }
