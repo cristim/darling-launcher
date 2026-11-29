@@ -13,6 +13,16 @@
 #include <unistd.h>
 
 namespace LauncherCli {
+// GUI input is what main's QApplication plus --mount-all accepted: Qt consumes "-platform NAME" itself.
+static bool guiInput(const QStringList &arguments, bool *mountAll) {
+    *mountAll = false;
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        if (arguments[i] == "--mount-all") *mountAll = true;
+        else if ((arguments[i] == "-platform" || arguments[i] == "--platform") && i + 1 < arguments.size() && !arguments[i + 1].isEmpty() && !arguments[i + 1].startsWith('-')) ++i;
+        else return false;
+    }
+    return true;
+}
 Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment, const std::function<QString(QStringList *)> &probe) {
     Entry entry;
     const QString forced = environment.value("DARLING_LAUNCHER_HEADLESS");
@@ -23,9 +33,10 @@ Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment,
         headless = true;
     }
     entry.arguments = arguments;
-    if (headless || (!arguments.isEmpty() && arguments != QStringList{"--mount-all"})) return entry;
+    bool mountAll = false;
+    if (headless || !guiInput(arguments, &mountAll)) return entry;
     entry.backend = probe(&entry.reasons);
-    if (!entry.backend.isEmpty()) { entry.kind = EntryKind::Gui; entry.mountAll = !arguments.isEmpty(); }
+    if (!entry.backend.isEmpty()) { entry.kind = EntryKind::Gui; entry.mountAll = mountAll; }
     return entry;
 }
 void prepareGuiEnvironment(const Entry &entry) {
