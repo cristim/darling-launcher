@@ -145,7 +145,7 @@ QStringList mountedMacVolumes() {
         if (candidate.usable()) result << candidate.root;
     return result;
 }
-static AppDiscoveryStatus discoverAppsAt(int rootFd, QStringList *result, QString *error) {
+static AppDiscoveryStatus discoverAppsAt(int rootFd, int systemFd, QStringList *result, QString *error) {
     constexpr int maxDepth = 64;
     QStringList found;
     bool hasApplicationsDirectory = false;
@@ -192,37 +192,21 @@ static AppDiscoveryStatus discoverAppsAt(int rootFd, QStringList *result, QStrin
         const int separator = base.lastIndexOf('/');
         const QString parent = separator < 0 ? QString() : base.left(separator);
         const QString leaf = separator < 0 ? base : base.mid(separator + 1);
-        int parentFd = rootFd;
-        if (!parent.isEmpty()) {
-            const QByteArray parentName = QFile::encodeName(parent);
-            parentFd = ::openat(rootFd, parentName.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-            if (parentFd < 0) {
-                if (errno == ENOENT) continue;
-                failSystem(parent);
-                return AppDiscoveryStatus::Unavailable;
-            }
-        }
+        const int parentFd = parent.isEmpty() ? rootFd : systemFd; // the caller's already-validated System, never reopened by name
         const QByteArray name = QFile::encodeName(leaf);
         struct stat info{};
         if (::fstatat(parentFd, name.constData(), &info, AT_SYMLINK_NOFOLLOW) != 0) {
-            const int saved = errno;
-            if (parentFd != rootFd) ::close(parentFd);
-            if (saved == ENOENT) continue;
-            errno = saved;
+            if (errno == ENOENT) continue;
             failSystem(base);
             return AppDiscoveryStatus::Unavailable;
         }
         hasApplicationsDirectory = true;
         if (!S_ISDIR(info.st_mode)) {
             fail(error, "Supported Applications path is not a directory: " + base);
-            if (parentFd != rootFd) ::close(parentFd);
             return AppDiscoveryStatus::InvalidInput;
         }
         const int baseFd = ::openat(parentFd, name.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
-        const int openError = errno;
-        if (parentFd != rootFd) ::close(parentFd);
         if (baseFd < 0) {
-            errno = openError;
             failSystem(base);
             return AppDiscoveryStatus::Unavailable;
         }
@@ -251,7 +235,7 @@ AppDiscoveryStatus listAppsChecked(const QString &volume, QStringList *result, Q
     const int libraryFd = ::openat(systemFd, "Library", O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (libraryFd < 0) return openFailure("System/Library");
     ::close(libraryFd);
-    return discoverAppsAt(rootFd, result, error);
+    return discoverAppsAt(rootFd, systemFd, result, error);
 }
 QStringList discoverApps(const QString &volume) {
     QStringList found;
