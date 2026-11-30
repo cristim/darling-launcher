@@ -9,7 +9,7 @@ class QCoreApplication;
 namespace LauncherCli {
 enum class EntryKind { Gui, Cli, Error };
 struct Entry { EntryKind kind = EntryKind::Cli; QStringList arguments, reasons; QString backend, error; bool mountAll = false; };
-Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment, const std::function<QString(QStringList *)> &probe);
+Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment, const std::function<QString(QStringList *, const QString &)> &probe);
 void prepareGuiEnvironment(const Entry &entry);
 QString helpText();
 QJsonObject dispatch(const QStringList &arguments);

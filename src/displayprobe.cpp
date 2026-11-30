@@ -54,13 +54,16 @@ QString orderedPlatforms(const QString &requested, const QStringList &available)
         if (available.contains(entry.section(':', 0, 0))) ordered << entry;
     return (ordered.isEmpty() ? available : ordered).join(';');
 }
-QString availableBackend(QStringList *reasons) {
+QString availableBackend(QStringList *reasons, const QString &display) {
     const QString executable = QFileInfo("/proc/self/exe").canonicalFilePath();
     if (executable.isEmpty()) { if (reasons) reasons->append("Cannot locate the private display probe executable."); return {}; }
     QStringList available;
     for (const auto &backend : {QString("wayland"), QString("xcb")}) {
-        if (qEnvironmentVariableIsEmpty(backend == "xcb" ? "DISPLAY" : "WAYLAND_DISPLAY")) continue;
-        QProcess process; auto environment = QProcessEnvironment::systemEnvironment(); environment.remove("WAYLAND_SOCKET"); process.setProcessEnvironment(environment);
+        const bool overridden = backend == "xcb" && !display.isEmpty();
+        if (!overridden && qEnvironmentVariableIsEmpty(backend == "xcb" ? "DISPLAY" : "WAYLAND_DISPLAY")) continue;
+        QProcess process; auto environment = QProcessEnvironment::systemEnvironment(); environment.remove("WAYLAND_SOCKET");
+        if (overridden) environment.insert("DISPLAY", display);
+        process.setProcessEnvironment(environment);
         process.start(executable, {"--internal-display-probe=" + backend});
         QElapsedTimer clock; clock.start(); QString reason; QByteArray output; qint64 bytes = 0;
         do {

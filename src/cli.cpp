@@ -15,22 +15,23 @@
 namespace LauncherCli {
 // GUI input is what main's QApplication plus --mount-all accepted: Qt consumes its own options, with
 // their operand, before the parser sees the rest.
-static bool guiInput(const QStringList &arguments, bool *mountAll) {
+static bool guiInput(const QStringList &arguments, bool *mountAll, QString *display) {
     static const QStringList qtOperandOptions{"-platform", "-style", "-stylesheet", "-platformtheme", "-platformpluginpath", "-display", "-geometry", "-qwindowgeometry", "-qwindowtitle", "-qwindowicon", "-plugin", "-session"};
     static const QStringList qtFlagOptions{"-reverse", "-widgetcount", "-nograb", "-dograb", "-sync"};
     static const QStringList qtEqualsOptions{"-style", "-stylesheet"};
     *mountAll = false;
+    display->clear();
     for (qsizetype i = 0; i < arguments.size(); ++i) {
         if (arguments[i] == "--mount-all") { *mountAll = true; continue; }
         const QString name = arguments[i].startsWith("--") ? arguments[i].mid(1) : arguments[i];
         if (qtFlagOptions.contains(name)) continue;
         if (qtEqualsOptions.contains(name.section('=', 0, 0)) && name.contains('=') && !name.section('=', 1).isEmpty()) continue;
-        if (qtOperandOptions.contains(name) && i + 1 < arguments.size() && !arguments[i + 1].isEmpty() && !arguments[i + 1].startsWith('-')) { ++i; continue; }
+        if (qtOperandOptions.contains(name) && i + 1 < arguments.size() && !arguments[i + 1].isEmpty() && !arguments[i + 1].startsWith('-')) { if (name == "-display") *display = arguments[i + 1]; ++i; continue; }
         return false;
     }
     return true;
 }
-Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment, const std::function<QString(QStringList *)> &probe) {
+Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment, const std::function<QString(QStringList *, const QString &)> &probe) {
     Entry entry;
     const QString forced = environment.value("DARLING_LAUNCHER_HEADLESS");
     if (environment.contains("DARLING_LAUNCHER_HEADLESS") && forced != "0" && forced != "1") { entry.kind = EntryKind::Error; entry.error = "DARLING_LAUNCHER_HEADLESS must be 0 or 1 when set."; return entry; }
@@ -40,9 +41,9 @@ Entry selectEntry(QStringList arguments, const QProcessEnvironment &environment,
         headless = true;
     }
     entry.arguments = arguments;
-    bool mountAll = false;
-    if (headless || !guiInput(arguments, &mountAll)) return entry;
-    entry.backend = probe(&entry.reasons);
+    bool mountAll = false; QString display;
+    if (headless || !guiInput(arguments, &mountAll, &display)) return entry;
+    entry.backend = probe(&entry.reasons, display);
     if (!entry.backend.isEmpty()) { entry.kind = EntryKind::Gui; entry.mountAll = mountAll; }
     return entry;
 }
@@ -123,6 +124,7 @@ class Stream : public QObject {
         if (interrupted) { application.exit(130); return; }
         flush();
         if (output) output->setEnabled(!pendingOutput.isEmpty() && !broken);
+        takePendingSignal();
         if (broken || pendingOutput.isEmpty()) application.exit(status);
     }
 public:

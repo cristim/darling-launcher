@@ -30,7 +30,8 @@ class CliTest : public QObject {
 private slots:
     void selection() {
         QProcessEnvironment env; int probes = 0;
-        auto desktop = [&](QStringList *) { ++probes; return QString("xcb"); };
+        QString seenDisplay;
+        auto desktop = [&](QStringList *, const QString &display) { ++probes; seenDisplay = display; return QString("xcb"); };
         QCOMPARE(LauncherCli::selectEntry({}, env, desktop).kind, LauncherCli::EntryKind::Gui); QCOMPARE(probes, 1);
         for (const auto &args : {QStringList{"--help"}, QStringList{"help"}, QStringList{"session"}, QStringList{"unknown"}, QStringList{"--headless"}}) { probes = 0; QCOMPARE(LauncherCli::selectEntry(args, env, desktop).kind, LauncherCli::EntryKind::Cli); QCOMPARE(probes, 0); }
         QCOMPARE(LauncherCli::selectEntry({"--headless", "--headless", "libs", "--help"}, env, desktop).arguments, (QStringList{"libs", "--help"}));
@@ -44,7 +45,9 @@ private slots:
             const auto entry = LauncherCli::selectEntry(args, env, desktop); QCOMPARE(entry.kind, LauncherCli::EntryKind::Gui); QCOMPARE(entry.mountAll, args.contains("--mount-all"));
         }
         for (const auto &args : {QStringList{"-platform"}, QStringList{"-platform", "--mount-all"}, QStringList{"-platform", ""}, QStringList{"-platform", "xcb", "apps", "list"}, QStringList{"-platform=xcb"}, QStringList{"-style"}, QStringList{"-style="}, QStringList{"-style", "Fusion", "apps", "list"}}) { probes = 0; QCOMPARE(LauncherCli::selectEntry(args, env, desktop).kind, LauncherCli::EntryKind::Cli); QCOMPARE(probes, 0); }
-        const auto unavailable = LauncherCli::selectEntry({}, env, [](QStringList *) { return QString(); }); QCOMPARE(unavailable.kind, LauncherCli::EntryKind::Cli);
+        for (const auto &args : {QStringList{"-display", ":7", "--mount-all"}, QStringList{"--mount-all", "--display", ":7"}}) { seenDisplay.clear(); QCOMPARE(LauncherCli::selectEntry(args, env, desktop).kind, LauncherCli::EntryKind::Gui); QCOMPARE(seenDisplay, QString(":7")); }
+        seenDisplay = "stale"; LauncherCli::selectEntry({"--mount-all"}, env, desktop); QVERIFY(seenDisplay.isEmpty());
+        const auto unavailable = LauncherCli::selectEntry({}, env, [](QStringList *, const QString &) { return QString(); }); QCOMPARE(unavailable.kind, LauncherCli::EntryKind::Cli);
         for (const char *sub : {"libs --help", "langid-import --help", "dyld-cache --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
     }
     void nullReasonsDisplayProbe() {
@@ -58,6 +61,8 @@ private slots:
         });
         qunsetenv("DISPLAY"); qputenv("WAYLAND_DISPLAY", "missing-display"); qputenv("XDG_RUNTIME_DIR", runtime.path().toUtf8());
         QVERIFY(LauncherDisplay::availableBackend(nullptr).isEmpty());
+        QStringList reasons; QVERIFY(LauncherDisplay::availableBackend(&reasons).isEmpty()); QVERIFY(!reasons.filter("xcb:").size());
+        reasons.clear(); QVERIFY(LauncherDisplay::availableBackend(&reasons, ":97").isEmpty()); QVERIFY2(reasons.filter("xcb:").size() == 1, "an explicit -display must be probed even when DISPLAY is unset");
     }
     void platformOrder() {
         QCOMPARE(LauncherDisplay::orderedPlatforms("wayland;xcb", {"wayland", "xcb"}), QString("wayland;xcb"));
