@@ -6,7 +6,34 @@ Licensed under the GNU General Public License, version 3 or any later version (`
 
 ## Build and run
 
-Requires CMake, a C++17 compiler, Qt 6 Core/Widgets/Concurrent/Test, Qt image format plugins (ICNS), and `libplist-2.0`.
+Requires CMake, a C++17 compiler, Qt 6 Core/Widgets/Concurrent/Network/Test, Qt image format plugins (ICNS), and `libplist-2.0`.
+
+The executable also accepts `--help` and `--headless` without loading a
+Qt display plugin or creating launcher settings or logs. With no command it opens
+the GUI when an advertised XCB or Wayland display accepts a connection; otherwise
+it prints safe help. A display can disappear between that check and GUI startup.
+`DARLING_LAUNCHER_HEADLESS=1` forces CLI mode on a desktop, while `0` keeps automatic
+selection. Other values are rejected. `--mount-all` remains a GUI option and never
+mounts anything implicitly in headless mode.
+
+Help is text. For `apps list` and top-level CLI dispatch, unsupported commands,
+invalid options, lossy `argv`, and invalid `DARLING_LAUNCHER_HEADLESS` values return
+JSON on stdout with exit code 2, operational source-enumeration failures return JSON
+on stdout with exit code 3, and SIGINT/SIGTERM exit with 130. When the command itself succeeded, a stdout that closes
+before the output is written exits 4. If nonblocking output or the signal handling cannot
+be set up, the exit code is 3 and stderr says `Cannot configure nonblocking CLI output.`
+Display-probe reasons also go to stderr. The `libs`, `langid-import`, and `dyld-cache` subcommands (also callable
+after a leading `--headless`) use their own documented command outputs and exit codes;
+pass `--help` after the subcommand name for details.
+The read-only app listing requires an explicitly named macOS-layout source directory:
+
+```sh
+darling-launcher apps list --volume /path/to/mounted-macos-volume
+```
+
+Use `--headless` or `DARLING_LAUNCHER_HEADLESS=1` to force this command through the
+CLI even when a desktop is available. It only lists discovered `.app` bundle paths;
+it does not mount the source or import, launch, or modify bundles.
 
 ```sh
 cmake -S . -B build -G Ninja
