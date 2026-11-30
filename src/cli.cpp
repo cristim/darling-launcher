@@ -13,13 +13,20 @@
 #include <unistd.h>
 
 namespace LauncherCli {
-// GUI input is what main's QApplication plus --mount-all accepted: Qt consumes "-platform NAME" itself.
+// GUI input is what main's QApplication plus --mount-all accepted: Qt consumes its own options, with
+// their operand, before the parser sees the rest.
 static bool guiInput(const QStringList &arguments, bool *mountAll) {
+    static const QStringList qtOperandOptions{"-platform", "-style", "-stylesheet", "-platformtheme", "-platformpluginpath", "-display", "-geometry", "-qwindowgeometry", "-qwindowtitle", "-qwindowicon", "-plugin", "-session"};
+    static const QStringList qtFlagOptions{"-reverse", "-widgetcount", "-nograb", "-dograb", "-sync"};
+    static const QStringList qtEqualsOptions{"-style", "-stylesheet"};
     *mountAll = false;
     for (qsizetype i = 0; i < arguments.size(); ++i) {
-        if (arguments[i] == "--mount-all") *mountAll = true;
-        else if ((arguments[i] == "-platform" || arguments[i] == "--platform") && i + 1 < arguments.size() && !arguments[i + 1].isEmpty() && !arguments[i + 1].startsWith('-')) ++i;
-        else return false;
+        if (arguments[i] == "--mount-all") { *mountAll = true; continue; }
+        const QString name = arguments[i].startsWith("--") ? arguments[i].mid(1) : arguments[i];
+        if (qtFlagOptions.contains(name)) continue;
+        if (qtEqualsOptions.contains(name.section('=', 0, 0)) && name.contains('=') && !name.section('=', 1).isEmpty()) continue;
+        if (qtOperandOptions.contains(name) && i + 1 < arguments.size() && !arguments[i + 1].isEmpty() && !arguments[i + 1].startsWith('-')) { ++i; continue; }
+        return false;
     }
     return true;
 }

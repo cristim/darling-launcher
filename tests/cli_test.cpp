@@ -40,10 +40,10 @@ private slots:
         env.insert("DARLING_LAUNCHER_HEADLESS", "invalid"); probes = 0; QCOMPARE(LauncherCli::selectEntry({"help"}, env, desktop).kind, LauncherCli::EntryKind::Error); QCOMPARE(probes, 0);
         QCOMPARE(LauncherCli::selectEntry({"libs", "--help"}, env, desktop).kind, LauncherCli::EntryKind::Error); QCOMPARE(probes, 0);
         env.remove("DARLING_LAUNCHER_HEADLESS"); const auto mounted = LauncherCli::selectEntry({"--mount-all"}, env, desktop); QVERIFY(mounted.mountAll); QCOMPARE(mounted.kind, LauncherCli::EntryKind::Gui);
-        for (const auto &args : {QStringList{"-platform", "xcb", "--mount-all"}, QStringList{"--mount-all", "--platform", "wayland"}, QStringList{"-platform", "xcb"}}) {
+        for (const auto &args : {QStringList{"-platform", "xcb", "--mount-all"}, QStringList{"--mount-all", "--platform", "wayland"}, QStringList{"-platform", "xcb"}, QStringList{"-style", "Fusion", "--mount-all"}, QStringList{"-style=Fusion", "--mount-all"}, QStringList{"--style", "Fusion"}, QStringList{"-session", "x", "-nograb"}, QStringList{"-reverse", "-stylesheet", "a.qss"}}) {
             const auto entry = LauncherCli::selectEntry(args, env, desktop); QCOMPARE(entry.kind, LauncherCli::EntryKind::Gui); QCOMPARE(entry.mountAll, args.contains("--mount-all"));
         }
-        for (const auto &args : {QStringList{"-platform"}, QStringList{"-platform", "--mount-all"}, QStringList{"-platform", ""}, QStringList{"-platform", "xcb", "apps", "list"}, QStringList{"-platform=xcb"}}) { probes = 0; QCOMPARE(LauncherCli::selectEntry(args, env, desktop).kind, LauncherCli::EntryKind::Cli); QCOMPARE(probes, 0); }
+        for (const auto &args : {QStringList{"-platform"}, QStringList{"-platform", "--mount-all"}, QStringList{"-platform", ""}, QStringList{"-platform", "xcb", "apps", "list"}, QStringList{"-platform=xcb"}, QStringList{"-style"}, QStringList{"-style="}, QStringList{"-style", "Fusion", "apps", "list"}}) { probes = 0; QCOMPARE(LauncherCli::selectEntry(args, env, desktop).kind, LauncherCli::EntryKind::Cli); QCOMPARE(probes, 0); }
         const auto unavailable = LauncherCli::selectEntry({}, env, [](QStringList *) { return QString(); }); QCOMPARE(unavailable.kind, LauncherCli::EntryKind::Cli);
         for (const char *sub : {"libs --help", "langid-import --help", "dyld-cache --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
     }
