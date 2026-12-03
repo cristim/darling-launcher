@@ -20,4 +20,4 @@ int frameworksImportMain(const QStringList &args, QTextStream &out, QTextStream 
 using ResourcePlanner = std::function<bool(const QString &volume, const QString &prefix, const QStringList &only, FrameworkResources::Plan *plan, QString *error)>;
 using ResourceSummary = std::function<QString(const FrameworkResources::Plan &)>;
 int resourceImportMain(const QString &command, const QStringList &args, QTextStream &out, QTextStream &err,
-                       const ResourcePlanner &plan, const ResourceSummary &summary);
+                       const ResourcePlanner &plan, const ResourceSummary &summary, const QString &extraUsage = {});
