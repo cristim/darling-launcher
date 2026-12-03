@@ -207,6 +207,117 @@ private slots:
         QCOMPARE(run({"--path", "/Library/Apple/Missing/x", "--only", "/Library/Apple/Missing/x", "--dry-run"}, &o, &e), 1);
         QVERIFY2(e.contains("Library/Apple/Missing/x"), qPrintable(e));
     }
+    void cliListRejectsBadArgsAndInvalidLinks() {
+        QTemporaryDir t; const QString badFile = t.path() + "/bad.txt";
+        QVERIFY(put(badFile, "/Library/Apple/ok/x\n/etc/nope/y/z\n"));
+        auto run = [](const QStringList &args, QString *o, QString *e) {
+            QTextStream out(o), err(e); return systemResourcesImportMain(args, out, err);
+        };
+        for (const QStringList &bad2 : {QStringList{"--list", "--unknown"}, QStringList{"--list", "--only", "SystemAppearance"},
+                                        QStringList{"--list", "--list"}, QStringList{"--list", "--list-file", badFile, "--list-file", badFile},
+                                        QStringList{"--list", "--path"}, QStringList{"--list", "--help"}}) {
+            QString o, e;
+            QCOMPARE(run(bad2, &o, &e), 2);
+            QVERIFY2(!e.isEmpty(), qPrintable(bad2.join(' ')));
+        }
+        for (const QStringList &bad1 : {QStringList{"--list", "--path", "/Library/Apple/x/y", "--link", "/Library/Apple/x/L=../escape"},
+                                        QStringList{"--list", "--path", "/Library/Apple/x/y", "--link", "/Library/Apple/x/L="},
+                                        QStringList{"--list", "--path", "/Library/Apple/x/y", "--link", "/Library/Apple/x/L=A", "--link", "/Library/Apple/x/L=B"},
+                                        QStringList{"--list", "--list-file", badFile}}) {
+            QString o, e;
+            QCOMPARE(run(bad1, &o, &e), 1);
+            QVERIFY2(!e.isEmpty(), qPrintable(bad1.join(' ')));
+        }
+    }
+    void cliErrorsOnMissingValuesBadListFileAndMissingLinkEquals() {
+        QTemporaryDir t; const auto s = layout(t);
+        const QString badFile = t.path() + "/bad.txt", none = t.path() + "/none.txt";
+        QVERIFY(put(badFile, "/Library/Apple/ok/x\n/etc/nope/y/z\n"));
+        QVERIFY(put(s.volume + "/Library/Apple/Thing/data.bin", "x"));
+        auto run = [&](const QStringList &extra, QString *o, QString *e) {
+            QStringList args{"--volume", s.volume, "--prefix", s.prefix}; args << extra;
+            QTextStream out(o), err(e); return systemResourcesImportMain(args, out, err);
+        };
+        for (const char *opt : {"--path", "--link", "--list-file"}) {
+            QString o, e;
+            QCOMPARE(run({"--list-file", none, "--dry-run", opt}, &o, &e), 2);
+            QVERIFY2(e.contains("usage:"), qPrintable(e));
+        }
+        QString o, e;
+        QCOMPARE(run({"--list-file", none, "--path", "/Library/Apple/Thing", "--link", "/Library/Apple/L", "--dry-run"}, &o, &e), 2);
+        QVERIFY2(e.contains("="), qPrintable(e));
+        o.clear(); e.clear();
+        QCOMPARE(run({"--list-file", none, "--path", "/Library/Apple/Thing", "--link", "/Library/Apple/L=", "--dry-run"}, &o, &e), 1);
+        QVERIFY2(e.contains("link"), qPrintable(e));
+        o.clear(); e.clear();
+        QCOMPARE(run({"--list-file", badFile, "--dry-run"}, &o, &e), 1);
+        QVERIFY2(e.contains("line 2:"), qPrintable(e));
+    }
+    void conflictingLinksAndPathLinkCollisionsFailAtPlanTime() {
+        QTemporaryDir t; const auto s = layout(t);
+        QVERIFY(put(s.volume + "/Library/Apple/Thing/Sub/data.bin", "d"));
+        QVERIFY(put(s.volume + "/Library/Apple/File", "f"));
+        {
+            QList<Resource> tbl{{"One", "Library/Apple/Thing", "Library/Apple/Thing", true, {{"Library/Apple/L", "A"}}},
+                                {"Two", "Library/Apple/File", "Library/Apple/File", true, {{"Library/Apple/L", "B"}}}};
+            Plan plan; QString error;
+            QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, tbl));
+            QVERIFY2(error.contains("conflicting"), qPrintable(error));
+        }
+        {
+            const QString none = t.path() + "/none.txt";
+            QString o, e; QTextStream out(&o), err(&e);
+            QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--list-file", none,
+                "--path", "/Library/Apple/Thing", "--link", "/Library/Apple/Thing=Other", "--only", "/Library/Apple/Thing", "--dry-run"}, out, err), 1);
+            QVERIFY2(e.contains("collides"), qPrintable(e));
+        }
+        {
+            QList<Resource> tbl{{"DirChild", "Library/Apple/Thing/Sub", "Library/Apple/Thing/Sub", true, {{"Library/Apple/Thing", "Other"}}}};
+            Plan plan; QString error;
+            QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, tbl));
+            QVERIFY2(error.contains("collides"), qPrintable(error));
+        }
+        {
+            QList<Resource> tbl{{"FileParent", "Library/Apple/File", "Library/Apple/File", true, {{"Library/Apple/File/Sub", "Other"}}}};
+            Plan plan; QString error;
+            QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, tbl));
+            QVERIFY2(error.contains("cannot sit beneath"), qPrintable(error));
+        }
+        QVERIFY(QDir(s.prefix).isEmpty());
+    }
+    void multiplePathsDuplicatesAndTrailingSlashOnly() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        QVERIFY(put(s.volume + "/Library/Apple/One/a.bin", "one"));
+        QVERIFY(put(s.volume + "/Library/Apple/Two/b.bin", "two"));
+        const QString listFile = t.path() + "/list.txt";
+        QVERIFY(put(listFile, "/System/Library/CoreServices/SystemAppearance.bundle\n/Library/Apple/One\n/Library/Apple/One/\n"));
+        {
+            QString o, e; QTextStream out(&o), err(&e);
+            QCOMPARE(systemResourcesImportMain({"--list", "--list-file", listFile, "--path", "/Library/Apple/One",
+                "--path", "/Library/Apple/Two", "--path", "/System/Library/CoreServices/SystemAppearance.bundle",
+                "--link", "/Library/Apple/Cur=One"}, out, err), 0);
+            const QStringList lines = o.split('\n', Qt::SkipEmptyParts);
+            QCOMPARE(lines.size(), 5); // 3 built-ins + One + Two (no duplicates)
+            QVERIFY2(o.contains("/Library/Apple/One\tLibrary/Apple/One\trequired\tlink Library/Apple/Cur -> One"), qPrintable(o));
+            QVERIFY2(!o.contains("/Library/Apple/Two\tLibrary/Apple/Two\trequired\tlink"), qPrintable(o));
+        }
+        {
+            QString o, e; QTextStream out(&o), err(&e);
+            // --link attached to the first --path (/Library/Apple/One) is skipped when --only selects Two; trailing '/' in --only is stripped
+            QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--list-file", listFile,
+                "--path", "/Library/Apple/One", "--path", "/Library/Apple/Two", "--link", "/Library/Apple/Cur=One",
+                "--only", "/Library/Apple/Two/", "--yes"}, out, err), 0);
+            QVERIFY2(o.contains("Imported 1 files"), qPrintable(o + e));
+            QVERIFY(!QFileInfo::exists(s.prefix + "/Library/Apple/Cur") && !QFileInfo(s.prefix + "/Library/Apple/Cur").isSymLink());
+        }
+        {
+            QString o, e; QTextStream out(&o), err(&e);
+            // Built-in SystemAppearance matched by full path in --only, without double-counting the duplicate list-file entry
+            QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--list-file", listFile,
+                "--only", "/System/Library/CoreServices/SystemAppearance.bundle/", "--dry-run"}, out, err), 0);
+            QVERIFY2(o.contains("To copy: 4 files"), qPrintable(o));
+        }
+    }
     void copiesTheTreeKeepingSymlinksAndModes() {
         QTemporaryDir t; QVERIFY(t.isValid()); const auto s = layout(t); bundle(s);
         Plan plan; Result result; QString error;

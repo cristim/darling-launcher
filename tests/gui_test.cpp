@@ -707,6 +707,98 @@ private slots:
         QTest::ignoreMessage(QtWarningMsg, QRegularExpression("QProcess: Destroyed while process .* is still running\\."));
         delete window;
     }
+    void importSystemResourcesDialogChecklistAndAddPath() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString configHome = temporary.path() + "/config", volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix";
+        qputenv("XDG_CONFIG_HOME", configHome.toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        QVERIFY(QDir().mkpath(volume) && QDir().mkpath(prefix));
+        auto writeFile = [](const QString &path, const QByteArray &data) {
+            if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+            QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+        };
+        QVERIFY(writeFile(volume + "/System/Library/CoreServices/SystemAppearance.bundle/Contents/Info.plist", "<plist/>"));
+        QVERIFY(writeFile(volume + "/Library/Apple/Listed/data.txt", "listed"));
+        QVERIFY(writeFile(volume + "/Library/Apple/Extra&One/data.txt", "ampersand"));
+        const QString listFile = configHome + "/darling-launcher/system-resources.txt";
+        QVERIFY(writeFile(listFile, "/System/Library/CoreServices/SystemAppearance.bundle\n/Library/Apple/Listed/data.txt\n"));
+
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        window.findChild<QLineEdit *>("volumeField")->setText(volume);
+        window.findChild<QLineEdit *>("prefixField")->setText(prefix);
+
+        // First open: verify deduped checklist, invalid/duplicate/valid Add path..., then uncheck everything to hit the empty-selection guard.
+        QString invalidWarning; int initialBoxes = 0; bool ampBoxOk = false;
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("systemResourcesDialog");
+            QVERIFY(dialog);
+            initialBoxes = dialog->findChildren<QCheckBox *>().size();
+            auto *addEdit = dialog->findChild<QLineEdit *>("addSystemResourcePath");
+            auto *addBtn = dialog->findChild<QPushButton *>("addSystemResourceButton");
+            QVERIFY(addEdit && addBtn);
+
+            QTimer::singleShot(0, dialog, [&] {
+                for (auto *w : QApplication::topLevelWidgets()) {
+                    if (auto *box = qobject_cast<QMessageBox *>(w)) { invalidWarning = box->text(); box->accept(); break; }
+                }
+            });
+            addEdit->setText("/etc/bad/path");
+            addBtn->click();
+            QCOMPARE(dialog->findChildren<QCheckBox *>().size(), initialBoxes);
+
+            // Built-in duplicate must not append to listFile or add a checkbox.
+            addEdit->setText("/System/Library/CoreServices/SystemAppearance.bundle");
+            addBtn->click();
+            QCOMPARE(dialog->findChildren<QCheckBox *>().size(), initialBoxes);
+
+            // Valid path with '&' escapes mnemonic in checkbox label and persists to listFile.
+            addEdit->setText("/Library/Apple/Extra&One/data.txt");
+            addBtn->click();
+            const auto boxes = dialog->findChildren<QCheckBox *>();
+            QCOMPARE(boxes.size(), initialBoxes + 1);
+            ampBoxOk = boxes.last()->property("resource").toString() == "/Library/Apple/Extra&One/data.txt"
+                && boxes.last()->text() == "/Library/Apple/Extra&&One/data.txt";
+            for (auto *box : boxes) box->setChecked(false);
+            dialog->accept();
+        });
+        window.findChild<QPushButton *>("Import system resources")->click();
+        QCOMPARE(initialBoxes, 4); // 3 built-ins + /Library/Apple/Listed/data.txt (SystemAppearance in listFile was deduped)
+        QVERIFY2(invalidWarning.contains("Allowed roots"), qPrintable(invalidWarning));
+        QVERIFY(ampBoxOk);
+        QCOMPARE(window.statusBar()->currentMessage(), QString("No system resource was selected."));
+        QFile savedList(listFile); QVERIFY(savedList.open(QIODevice::ReadOnly));
+        const QByteArray savedBytes = savedList.readAll();
+        QCOMPARE(savedBytes.count("/System/Library/CoreServices/SystemAppearance.bundle"), 1);
+        QVERIFY(savedBytes.contains("/Library/Apple/Extra&One/data.txt\n"));
+
+        // Second open: keep only SystemAppearance and Extra&One checked, confirm import, and verify only those two are copied.
+        QTimer::singleShot(0, &window, [&] {
+            auto *dialog = window.findChild<QDialog *>("systemResourcesDialog");
+            QVERIFY(dialog);
+            for (auto *box : dialog->findChildren<QCheckBox *>()) {
+                const QString res = box->property("resource").toString();
+                box->setChecked(res == "SystemAppearance" || res == "/Library/Apple/Extra&One/data.txt");
+            }
+            dialog->accept();
+        });
+        QTimer *confirmWatcher = new QTimer(&window);
+        confirmWatcher->setInterval(20);
+        QObject::connect(confirmWatcher, &QTimer::timeout, &window, [&] {
+            for (auto *box : window.findChildren<QMessageBox *>()) {
+                if (box->isVisible() && box->windowTitle() == "Import system resources") {
+                    confirmWatcher->stop();
+                    box->button(QMessageBox::Yes)->click();
+                }
+            }
+        });
+        confirmWatcher->start();
+        window.findChild<QPushButton *>("Import system resources")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(prefix + "/Library/Apple/Extra&One/data.txt"), 5000);
+        confirmWatcher->stop();
+        QVERIFY(QFileInfo::exists(prefix + "/System/Library/CoreServices/SystemAppearance.bundle/Contents/Info.plist"));
+        QVERIFY(!QFileInfo::exists(prefix + "/Library/Apple/Listed/data.txt"));
+        QTRY_VERIFY_WITH_TIMEOUT(window.statusBar()->currentMessage().contains("Copied 2 system resource files"), 5000);
+    }
 };
 QTEST_MAIN(GuiTest)
 #include "gui_test.moc"
