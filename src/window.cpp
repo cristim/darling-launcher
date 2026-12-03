@@ -11,6 +11,7 @@
 #include "dyldcachedialog.h"
 #include "dyldcachestore.h"
 #include "frameworkresources.h"
+#include "systemresources.h"
 #include "launchenv.h"
 #include <QApplication>
 #include <QCloseEvent>
@@ -216,6 +217,8 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     langidButton->setToolTip("Copy macOS /usr/share/langid from the mounted source into the prefix (needed by apps such as Calculator)");
     auto *frameworksButton = add("Import framework resources", [this] { importFrameworkResources(); });
     frameworksButton->setToolTip("Copy the resource files (Info.plist, Resources) of macOS frameworks from the mounted source into the prefix; never executable code. Shows the total size first.");
+    auto *systemResourcesButton = add("Import system resources", [this] { importSystemResources(); });
+    systemResourcesButton->setToolTip("Copy macOS system resource data (for example SystemAppearance.bundle, which SwiftUI apps such as Xcode need) from the mounted source into the prefix; never executable code. Shows the total size first.");
     add("Install Brewfile", [this] {
         QString source = QFileDialog::getOpenFileName(this, "Select Brewfile"); if (source.isEmpty()) return;
         QString p = prefix->text();
@@ -578,6 +581,19 @@ void Window::importLangid() {
     }));
 }
 void Window::importFrameworkResources() {
+    runResourceImport("Framework resources", "frameworks", "framework resource files",
+        [](const QString &v, const QString &p, FrameworkResources::Plan *plan, QString *error) { return FrameworkResources::buildPlan(v, p, plan, error); },
+        [](const FrameworkResources::Plan &plan) { return FrameworkResources::summarize(plan); });
+}
+void Window::importSystemResources() {
+    runResourceImport("System resources", "sysresources", "system resource files",
+        [](const QString &v, const QString &p, FrameworkResources::Plan *plan, QString *error) { return SystemResources::buildPlan(v, p, plan, error); },
+        [](const FrameworkResources::Plan &plan) { return SystemResources::summarize(plan); });
+}
+// The measure, confirm and copy flow of the two resource imports. `what` completes "Copy ... (about N on disk)".
+void Window::runResourceImport(const QString &title, const QString &logTag, const QString &what,
+                               std::function<bool(const QString &, const QString &, FrameworkResources::Plan *, QString *)> planner,
+                               std::function<QString(const FrameworkResources::Plan &)> summarize) {
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
@@ -585,30 +601,30 @@ void Window::importFrameworkResources() {
     using Scan = QPair<FrameworkResources::Plan, QString>;
     using Copy = QPair<FrameworkResources::Result, QString>;
     auto *scan = new QFutureWatcher<Scan>(this);
-    importRunning = true; setBusy(true, "Measuring framework resources (nothing is copied yet)…");
-    connect(scan, &QFutureWatcher<Scan>::finished, this, [this, scan, v, p] {
+    importRunning = true; setBusy(true, "Measuring " + title.toLower() + " (nothing is copied yet)…");
+    connect(scan, &QFutureWatcher<Scan>::finished, this, [this, scan, v, p, title, logTag, what, summarize] {
         const auto plan = std::make_shared<FrameworkResources::Plan>(scan->result().first);
         const QString failure = scan->result().second; scan->deleteLater();
-        const auto stop = [this](const QString &message, bool warn) {
+        const auto stop = [this, title](const QString &message, bool warn) {
             importRunning = false; setBusy(activeProcesses > 0, message);
-            if (warn) QMessageBox::warning(this, "Framework resources", message);
+            if (warn) QMessageBox::warning(this, title, message);
         };
         if (!failure.isEmpty()) { stop(failure, true); return; }
-        const QString summary = FrameworkResources::summarize(*plan);
-        LauncherLog::write("frameworks", "plan for " + v + " into " + p + "\n" + summary);
-        if (plan->entries.isEmpty()) { stop("Framework resources are already present; nothing to copy.", false); return; }
-        if (!plan->enoughSpace()) { stop("Not enough free space in the prefix.\n\n" + summary, true); return; }
-        const auto answer = QMessageBox::question(this, "Import framework resources",
-            "Copy framework resource files (about " + FrameworkResources::formatBytes(plan->bytes) + " on disk) from the macOS volume into the prefix?\n\n" + summary +
+        const QString text = summarize(*plan);
+        LauncherLog::write(logTag, "plan for " + v + " into " + p + "\n" + text);
+        if (plan->entries.isEmpty()) { stop(title + " are already present; nothing to copy.", false); return; }
+        if (!plan->enoughSpace()) { stop("Not enough free space in the prefix.\n\n" + text, true); return; }
+        const auto answer = QMessageBox::question(this, "Import " + title.toLower(),
+            "Copy " + what + " (about " + FrameworkResources::formatBytes(plan->bytes) + " on disk) from the macOS volume into the prefix?\n\n" + text +
             "\nExisting files in the prefix are never replaced. No executable code is copied.");
-        if (answer != QMessageBox::Yes) { stop("Framework resource import cancelled; nothing was copied.", false); return; }
+        if (answer != QMessageBox::Yes) { stop(title + " import cancelled; nothing was copied.", false); return; }
         auto *copy = new QFutureWatcher<Copy>(this);
-        setBusy(true, "Copying framework resources…");
-        connect(copy, &QFutureWatcher<Copy>::finished, this, [this, copy, plan, stop] {
+        setBusy(true, "Copying " + title.toLower() + "…");
+        connect(copy, &QFutureWatcher<Copy>::finished, this, [this, copy, plan, stop, logTag, what] {
             const auto result = copy->result(); copy->deleteLater();
             const QString message = !result.second.isEmpty() ? result.second
-                : QString("Copied %1 framework resource files (%2), %3 cloned.").arg(result.first.files).arg(FrameworkResources::formatBytes(result.first.bytes)).arg(result.first.reflinked);
-            LauncherLog::write("frameworks", message);
+                : QString("Copied %1 %2 (%3), %4 cloned.").arg(result.first.files).arg(what).arg(FrameworkResources::formatBytes(result.first.bytes)).arg(result.first.reflinked);
+            LauncherLog::write(logTag, message);
             stop(message, !result.second.isEmpty());
         });
         copy->setFuture(QtConcurrent::run([v, p, plan] {
@@ -617,9 +633,9 @@ void Window::importFrameworkResources() {
             return qMakePair(result, failure);
         }));
     });
-    scan->setFuture(QtConcurrent::run([v, p] {
+    scan->setFuture(QtConcurrent::run([v, p, planner] {
         FrameworkResources::Plan plan; QString failure;
-        FrameworkResources::buildPlan(v, p, &plan, &failure);
+        planner(v, p, &plan, &failure);
         return qMakePair(plan, failure);
     }));
 }
