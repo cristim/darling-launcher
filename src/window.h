@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "core.h"
+#include "frameworkresources.h"
 #include "sources.h"
 #include "troubleshooting.h"
 #include <functional>
@@ -108,6 +109,10 @@ private:
     void importBundles(const QStringList &names);
     void importLangid();
     void importFrameworkResources();
+    void importSystemResources();
+    void runResourceImport(const QString &title, const QString &logTag, const QString &what,
+                           std::function<bool(const QString &, const QString &, FrameworkResources::Plan *, QString *)> planner,
+                           std::function<QString(const FrameworkResources::Plan &)> summarize);
     void load();
     void persist();
     void launch(const QString &key, bool retry = false);
