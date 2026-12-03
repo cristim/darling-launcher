@@ -5,6 +5,9 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
+#include <QSet>
+#include <QStandardPaths>
 #include <QStorageInfo>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -18,10 +21,19 @@ using LauncherCore::confinedRelative;
 using LauncherCore::fail;
 using LauncherCore::within;
 
+namespace {
+const QString sfSymbols = "System/Library/PrivateFrameworks/SFSymbols.framework";
+QList<Link> sfSymbolsLinks() { return {{sfSymbols + "/Versions/Current", "A"}, {sfSymbols + "/Resources", "Versions/Current/Resources"}}; }
+}
+
 const QList<Resource> &resources() {
     // SwiftUICore reads the asset catalog from this bundle; Darling has no CoreServices folder of its own.
     static const QList<Resource> table{
         {"SystemAppearance", "System/Library/CoreServices/SystemAppearance.bundle", "System/Library/CoreServices/SystemAppearance.bundle", true},
+        // /System/Library/CoreServices/CoreGlyphs*.bundle are links into the SFSymbols framework on macOS; the data is read
+        // through the framework's Resources directory, so the bundles and the framework's skeleton links come as a pair.
+        {"CoreGlyphs", sfSymbols + "/Versions/A/Resources/CoreGlyphs.bundle", sfSymbols + "/Versions/A/Resources/CoreGlyphs.bundle", true, sfSymbolsLinks()},
+        {"CoreGlyphsPrivate", sfSymbols + "/Versions/A/Resources/CoreGlyphsPrivate.bundle", sfSymbols + "/Versions/A/Resources/CoreGlyphsPrivate.bundle", true, sfSymbolsLinks()},
     };
     return table;
 }
@@ -51,13 +63,7 @@ public:
             where += (where.isEmpty() ? "" : "/") + part;
             if (QFileInfo(volume + '/' + where).isSymLink()) return fail(error, r.name + ": the source path contains a symlink: " + where);
         }
-        where.clear();
-        for (const QString &part : r.destination.split('/')) {
-            where += (where.isEmpty() ? "" : "/") + part;
-            if (QFileInfo(prefix + '/' + where).isSymLink()) return fail(error, r.name + ": a destination path component is a symlink in the prefix: " + where + " (the import never follows symlinks in the prefix)");
-            const QFileInfo component(prefix + '/' + where);
-            if (where != r.destination && component.exists() && !component.isDir()) return fail(error, r.name + ": a destination parent in the prefix is not a directory: " + where);
-        }
+        if (!destinationOk(r.name, r.destination, true)) return false;
         const QFileInfo info(volume + '/' + r.source);
         if (!info.exists()) {
             const QString message = r.name + ": not found on this macOS source: " + r.source;
@@ -70,11 +76,38 @@ public:
         else if (info.isFile()) { if (!file(r.source, r.destination)) return false; }
         else plan->refused << r.source + ": not a regular file or directory";
         if (r.required && plan->refused.size() > before) return fail(error, "Required macOS resource " + r.name + " has items that cannot be imported, nothing was imported: " + plan->refused[before]);
+        for (const Link &link : r.links) if (!planLink(r.name, link)) return false;
         return true;
     }
 
 private:
     const QString volume, prefix;
+    QSet<QString> linksSeen;
+    // No symlink and no regular file among the prefix components of `path` (the last one too when `leaf`).
+    bool destinationOk(const QString &name, const QString &path, bool leaf) {
+        QString where;
+        for (const QString &part : path.split('/')) {
+            where += (where.isEmpty() ? "" : "/") + part;
+            const bool last = where == path;
+            if (last && !leaf) break;
+            const QFileInfo component(prefix + '/' + where);
+            if (component.isSymLink()) return fail(error, name + ": a destination path component is a symlink in the prefix: " + where + " (the import never follows symlinks in the prefix)");
+            if (!last && component.exists() && !component.isDir()) return fail(error, name + ": a destination parent in the prefix is not a directory: " + where);
+        }
+        return true;
+    }
+    bool planLink(const QString &name, const Link &link) {
+        if (linksSeen.contains(link.path)) return true;
+        linksSeen.insert(link.path);
+        if (!destinationOk(name, link.path, false)) return false;
+        const QFileInfo dest(prefix + '/' + link.path);
+        const QByteArray text = link.target.toUtf8();
+        if (!dest.isSymLink() && !dest.exists()) {
+            plan->entries.append({Kind::Symlink, link.path, 0, link.target, 0, {}}); ++plan->symlinks; plan->bytes += kBlock;
+        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) ++plan->alreadyPresent;
+        else conflict(link.path);
+        return true;
+    }
     Plan *plan;
     const FrameworkResources::Cancelled &cancelled;
     QString *error;
@@ -148,6 +181,12 @@ bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString
         if (!confinedRelative(r.source)) return fail(error, r.name + ": the source path is not a plain path below the macOS root: " + r.source);
         if (!confinedRelative(r.destination)) return fail(error, r.name + ": the destination is not a plain path inside the prefix: " + r.destination);
         unmatched.removeAll(r.name);
+        for (const Link &l : r.links) {
+            const QString parent = l.path.left(l.path.lastIndexOf('/'));
+            if (!confinedRelative(l.path) || !l.path.contains('/')) return fail(error, r.name + ": the link path is not a plain path inside the prefix: " + l.path);
+            if (l.target.isEmpty() || QDir::isAbsolutePath(l.target) || !within(QDir::cleanPath(parent + '/' + l.target), parent))
+                return fail(error, r.name + ": the link " + l.path + " -> " + l.target + " must have a relative target that stays inside " + parent);
+        }
     }
     if (!unmatched.isEmpty()) return fail(error, "No system resource with this name in the table: " + unmatched.join(", ") + ". Valid names: " + valid.join(", "));
     Walker walker(volume, prefix, plan, cancelled, error);
@@ -158,4 +197,65 @@ bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString
 }
 
 QString summarize(const Plan &plan) { return FrameworkResources::summarizeCopy(plan) + FrameworkResources::summarizeIssues(plan); }
+
+bool parseGuestPath(const QString &absolute, QString *relative, QString *error) {
+    static const QStringList roots{"System", "Library", "usr", "private"};
+    const QString allowed = "Allowed roots: /System, /Library, /usr, /private.";
+    if (!absolute.startsWith('/')) return fail(error, "Not an absolute macOS path: " + absolute + ". " + allowed);
+    QString rel = absolute.mid(1);
+    if (rel.endsWith('/')) rel.chop(1);
+    if (!confinedRelative(rel)) return fail(error, "Not a plain path (no empty, . or .. parts): " + absolute);
+    if (!roots.contains(rel.section('/', 0, 0))) return fail(error, "Outside the allowed roots: " + absolute + ". " + allowed);
+    if (rel.count('/') < 2) return fail(error, "Too broad, give a path at least three components deep (for example /System/Library/CoreServices/X.bundle): " + absolute);
+    if (relative) *relative = rel;
+    return true;
+}
+
+bool adHocResource(const QString &absolute, Resource *resource, QString *error) {
+    QString rel;
+    if (!parseGuestPath(absolute, &rel, error)) return false;
+    *resource = {'/' + rel, rel, rel, true};
+    return true;
+}
+
+bool parseListFile(const QByteArray &text, QList<Resource> *resources, QString *error) {
+    resources->clear();
+    int number = 0;
+    for (const QByteArray &raw : text.split('\n')) {
+        ++number;
+        const QString line = QString::fromUtf8(raw).trimmed();
+        if (line.isEmpty() || line.startsWith('#')) continue;
+        Resource r; QString why;
+        if (!adHocResource(line, &r, &why)) return fail(error, "line " + QString::number(number) + ": " + why);
+        resources->append(r);
+    }
+    return true;
+}
+
+QString listFilePath() { return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/darling-launcher/system-resources.txt"; }
+
+bool loadListFile(const QString &file, QList<Resource> *resources, QString *error) {
+    resources->clear();
+    QFile f(file);
+    if (!f.exists()) return true;
+    if (!f.open(QIODevice::ReadOnly)) return fail(error, "Cannot read " + file + ": " + f.errorString());
+    QString why;
+    if (!parseListFile(f.readAll(), resources, &why)) return fail(error, file + ": " + why);
+    return true;
+}
+
+bool appendToListFile(const QString &file, const QString &absolute, QString *error) {
+    Resource r;
+    if (!adHocResource(absolute, &r, error)) return false;
+    QList<Resource> existing;
+    if (!loadListFile(file, &existing, error)) return false;
+    for (const Resource &e : existing) if (e.name == r.name) return true;
+    QByteArray old;
+    { QFile f(file); if (f.open(QIODevice::ReadOnly)) old = f.readAll(); }
+    if (!old.isEmpty() && !old.endsWith('\n')) old += '\n';
+    if (!QDir().mkpath(QFileInfo(file).absolutePath())) return fail(error, "Cannot create the folder of " + file);
+    QSaveFile out(file);
+    if (!out.open(QIODevice::WriteOnly) || out.write(old + r.name.toUtf8() + "\n") < 0 || !out.commit()) return fail(error, "Cannot write " + file + ": " + out.errorString());
+    return true;
+}
 }
