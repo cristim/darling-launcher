@@ -218,7 +218,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     auto *frameworksButton = add("Import framework resources", [this] { importFrameworkResources(); });
     frameworksButton->setToolTip("Copy the resource files (Info.plist, Resources) of macOS frameworks from the mounted source into the prefix; never executable code. Shows the total size first.");
     auto *systemResourcesButton = add("Import system resources", [this] { importSystemResources(); });
-    systemResourcesButton->setToolTip("Copy macOS system resource data (for example SystemAppearance.bundle, which SwiftUI apps such as Xcode need) from the mounted source into the prefix; never executable code. Shows the total size first.");
+    systemResourcesButton->setToolTip("Copy macOS system resource data (for example SystemAppearance.bundle) from the mounted source into the prefix; never executable code. Shows the total size first.");
     add("Install Brewfile", [this] {
         QString source = QFileDialog::getOpenFileName(this, "Select Brewfile"); if (source.isEmpty()) return;
         QString p = prefix->text();
@@ -612,7 +612,12 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
         if (!failure.isEmpty()) { stop(failure, true); return; }
         const QString text = summarize(*plan);
         LauncherLog::write(logTag, "plan for " + v + " into " + p + "\n" + text);
-        if (plan->entries.isEmpty()) { stop(title + " are already present; nothing to copy.", false); return; }
+        const QString blocked = FrameworkResources::requiredConflictMessages(*plan);
+        if (plan->entries.isEmpty()) {
+            if (!blocked.isEmpty()) stop(blocked.trimmed(), true);
+            else stop(plan->conflicts.isEmpty() ? title + " are already present; nothing to copy." : "Nothing to copy: the items that differ were left unchanged.", false);
+            return;
+        }
         if (!plan->enoughSpace()) { stop("Not enough free space in the prefix.\n\n" + text, true); return; }
         const auto answer = QMessageBox::question(this, "Import " + title.toLower(),
             "Copy " + what + " (about " + FrameworkResources::formatBytes(plan->bytes) + " on disk) from the macOS volume into the prefix?\n\n" + text +
@@ -620,12 +625,13 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
         if (answer != QMessageBox::Yes) { stop(title + " import cancelled; nothing was copied.", false); return; }
         auto *copy = new QFutureWatcher<Copy>(this);
         setBusy(true, "Copying " + title.toLower() + "…");
-        connect(copy, &QFutureWatcher<Copy>::finished, this, [this, copy, plan, stop, logTag, what] {
+        connect(copy, &QFutureWatcher<Copy>::finished, this, [this, copy, plan, stop, logTag, what, blocked] {
             const auto result = copy->result(); copy->deleteLater();
             const QString message = !result.second.isEmpty() ? result.second
                 : QString("Copied %1 %2 (%3), %4 cloned.").arg(result.first.files).arg(what).arg(FrameworkResources::formatBytes(result.first.bytes)).arg(result.first.reflinked);
-            LauncherLog::write(logTag, message);
-            stop(message, !result.second.isEmpty());
+            const QString shown = blocked.isEmpty() || !result.second.isEmpty() ? message : message + "\n\n" + blocked.trimmed();
+            LauncherLog::write(logTag, shown);
+            stop(shown, !result.second.isEmpty() || !blocked.isEmpty());
         });
         copy->setFuture(QtConcurrent::run([v, p, plan] {
             FrameworkResources::Result result; QString failure;

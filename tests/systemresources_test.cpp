@@ -7,7 +7,9 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <QStorageInfo>
 #include <sys/stat.h>
+#include <unistd.h>
 
 using namespace SystemResources;
 using FrameworkResources::applyPlan;
@@ -77,10 +79,31 @@ private slots:
         QCOMPARE(slurp(d + "/Contents/Resources/en.lproj/Strings.strings"), QByteArray("\"a\" = \"b\";"));
         QVERIFY(QFileInfo(d + "/Contents/Resources/Alias.car").isSymLink());
         QCOMPARE(QFile::symLinkTarget(d + "/Contents/Resources/Alias.car"), d + "/Contents/Resources/SystemAppearance.car");
-        QCOMPARE(int(modeOf(d + "/Contents/Resources/SystemAppearance.car")), 0755);
+        QCOMPARE(int(modeOf(d + "/Contents/Resources/SystemAppearance.car")), 0755); // source 0755
         QCOMPARE(int(modeOf(d + "/Contents/Info.plist")), 0644);
         QCOMPARE(result.files, 4); QCOMPARE(result.symlinks, 1);
         QCOMPARE(names(s.prefix).filter("secret").size(), 0);
+    }
+    void modeIsTheSourceModeWithoutSetuidStickyAndGroupOtherWrite() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString b = s.volume + "/" + Bundle + "/Contents/";
+        QVERIFY(put(b + "suid", "x")); QVERIFY(::chmod(QFile::encodeName(b + "suid").constData(), 04755) == 0);
+        QVERIFY(put(b + "sticky", "x")); QVERIFY(::chmod(QFile::encodeName(b + "sticky").constData(), 01777) == 0);
+        QVERIFY(put(b + "private", "x")); QVERIFY(::chmod(QFile::encodeName(b + "private").constData(), 0600) == 0);
+        QVERIFY(put(b + "groupw", "x")); QVERIFY(::chmod(QFile::encodeName(b + "groupw").constData(), 0664) == 0);
+        Plan plan; Result result; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        const QString d = s.prefix + "/" + Bundle + "/Contents/";
+        struct stat st;
+        for (const char *name : {"suid", "sticky"}) {
+            QVERIFY(::stat(QFile::encodeName(d + name).constData(), &st) == 0);
+            QVERIFY2((st.st_mode & 07000) == 0, name);
+        }
+        QCOMPARE(int(modeOf(d + "suid")), 0755);
+        QCOMPARE(int(modeOf(d + "sticky")), 0755);   // 01777 & 0755
+        QCOMPARE(int(modeOf(d + "private")), 0600);
+        QCOMPARE(int(modeOf(d + "groupw")), 0644);   // 0664 & 0755
     }
     void dryRunWritesNothingAndSourceIsUntouched() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);
@@ -167,6 +190,7 @@ private slots:
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
         QCOMPARE(plan.alreadyPresent, 1);
         QCOMPARE(plan.conflicts, QStringList{QString(Bundle) + "/Contents/Resources/SystemAppearance.car"});
+        QCOMPARE(plan.requiredConflicts, plan.conflicts); // the entry is required, so a caller must fail on it
         QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
         QCOMPARE(slurp(d + "/Contents/Resources/SystemAppearance.car"), QByteArray("darling's own copy"));
         QCOMPARE(slurp(d + "/Contents/Resources/en.lproj/Strings.strings"), QByteArray("\"a\" = \"b\";"));
@@ -217,6 +241,129 @@ private slots:
         QVERIFY2(error.contains("Nope"), qPrintable(error));
         QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, two));
         QVERIFY2(error.contains("usr/share/missing"), qPrintable(error));
+    }
+    void aDifferentFileOfAnOptionalEntryIsOnlyAWarning() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        QVERIFY(put(s.prefix + "/" + Bundle + "/Contents/Info.plist", "different"));
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, table(Bundle, Bundle, false)), qPrintable(error));
+        QCOMPARE(plan.conflicts.size(), 1); QVERIFY(plan.requiredConflicts.isEmpty());
+    }
+    void sameSizeDifferentContentOrALongerFileIsAConflict() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString car = s.prefix + "/" + Bundle + "/Contents/Resources/SystemAppearance.car";
+        for (const QByteArray &other : {QByteArray(3000, 'x'), QByteArray(3000, 'c') + "extra", QByteArray(2999, 'c')}) {
+            QVERIFY(put(car, other));
+            Plan plan; QString error;
+            QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+            QVERIFY2(plan.conflicts.contains(QString(Bundle) + "/Contents/Resources/SystemAppearance.car"), qPrintable(QString::number(other.size())));
+            QCOMPARE(plan.alreadyPresent, 0);
+        }
+    }
+    void symlinksInThePrefixAreConflictsAndNeverFollowed() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString d = s.prefix + "/" + Bundle;
+        QVERIFY(put(s.outside + "/leaf", "<plist>fixture</plist>")); // same bytes as the source, so only the link itself can make it a conflict
+        QVERIFY(link(s.outside + "/leaf", d + "/Contents/Info.plist"));            // a file leaf that is a link
+        QVERIFY(link(s.outside, d + "/Contents/Resources/en.lproj"));              // a subdirectory that is a link
+        Plan plan; Result result; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+        QVERIFY(plan.conflicts.contains(QString(Bundle) + "/Contents/Info.plist"));
+        QVERIFY(plan.conflicts.contains(QString(Bundle) + "/Contents/Resources/en.lproj"));
+        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QCOMPARE(slurp(s.outside + "/leaf"), QByteArray("<plist>fixture</plist>"));
+        QCOMPARE(plan.alreadyPresent, 0);
+        QCOMPARE(names(s.outside), (QStringList{"leaf", "secret"}));
+    }
+    void existingSymlinksAtTheDestinationAreComparedByTheirText() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString alias = s.prefix + "/" + Bundle + "/Contents/Resources/Alias.car";
+        QVERIFY(link("SystemAppearance.car", alias));                               // identical
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+        QCOMPARE(plan.alreadyPresent, 1); QVERIFY(plan.conflicts.isEmpty());
+        QVERIFY(QFile::remove(alias)); QVERIFY(link("elsewhere", alias));           // different text
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+        QCOMPARE(plan.alreadyPresent, 0);
+        QCOMPARE(plan.conflicts, QStringList{QString(Bundle) + "/Contents/Resources/Alias.car"});
+        Result result;
+        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QCOMPARE(QFile::symLinkTarget(alias), s.prefix + "/" + Bundle + "/Contents/Resources/elsewhere");
+    }
+    void aSpecialFileInTheSourceIsRefused() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString fifo = s.volume + "/" + Bundle + "/Contents/Resources/pipe";
+        QVERIFY(::mkfifo(QFile::encodeName(fifo).constData(), 0600) == 0);
+        Plan plan; QString error;
+        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()));
+        QVERIFY2(error.contains("Resources/pipe") && error.contains("not a regular file"), qPrintable(error));
+    }
+    void anAbsoluteSymlinkIsRefusedEvenIfItPointsInsideTheSource() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        QVERIFY(link(s.volume + "/" + Bundle + "/Contents/Info.plist", s.volume + "/" + Bundle + "/Contents/abs"));
+        Plan plan; QString error;
+        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()));
+        QVERIFY2(error.contains("Contents/abs") && error.contains("absolute"), qPrintable(error));
+    }
+    void tooDeepANestingFailsWithThePath() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        QString deep = s.volume + "/" + Bundle + "/Contents";
+        for (int i = 0; i < 40; ++i) deep += "/d";
+        QVERIFY(put(deep + "/f", "x"));
+        Plan plan; QString error;
+        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()));
+        QVERIFY2(error.contains("too deep"), qPrintable(error));
+    }
+    void anUnreadableSourceDirectoryFailsTheWholePlan() {
+        if (::geteuid() == 0) QSKIP("running as root: chmod 000 does not stop root from reading the directory");
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString locked = s.volume + "/" + Bundle + "/Contents/Resources/en.lproj";
+        QVERIFY(QFile::setPermissions(locked, QFile::Permissions()));
+        Plan plan; QString error;
+        const bool ok = buildPlan(s.volume, s.prefix, &plan, &error, {}, resources());
+        QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); // let the temporary directory be removed
+        QVERIFY2(!ok, "a directory that cannot be read must fail the plan, not shrink it");
+        QVERIFY2(error.contains("en.lproj") && error.contains("Cannot read"), qPrintable(error));
+        QVERIFY(QDir(s.prefix).isEmpty());
+    }
+    void aDestinationParentThatIsAFileIsRefusedAtPlanTime() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        QVERIFY(put(s.prefix + "/System/Library", "i am a file"));
+        Plan plan; QString error;
+        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()));
+        QVERIFY2(error.contains("not a directory") && error.contains("System/Library"), qPrintable(error));
+    }
+    void thePlanReportsTheFreeSpaceOfThePrefix() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error));
+        QVERIFY(plan.availableBytes > 0);
+        QVERIFY(qAbs(plan.availableBytes - QStorageInfo(s.prefix).bytesAvailable()) < (64ll << 20));
+        QCOMPARE(plan.enoughSpace(), qint64(plan.bytes) + Plan::kReserveBytes <= plan.availableBytes);
+    }
+    void cliFailsOnAnExistingDifferentRequiredFile() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString car = s.prefix + "/" + Bundle + "/Contents/Resources/SystemAppearance.car";
+        QVERIFY(put(car, "darling's own"));
+        for (const QStringList &extra : {QStringList{"--dry-run"}, QStringList{"--yes"}}) {
+            QStringList args{"--volume", s.volume, "--prefix", s.prefix}; args << extra;
+            QString o, e; QTextStream out(&o), err(&e);
+            QCOMPARE(systemResourcesImportMain(args, out, err), 1);
+            QVERIFY2(e.contains("Conflict: " + QString(Bundle) + "/Contents/Resources/SystemAppearance.car exists and differs; not replaced"), qPrintable(e));
+            QVERIFY(!o.contains("Already present: nothing"));
+        }
+        QCOMPARE(slurp(car), QByteArray("darling's own"));
+        // every other file was still added, and with nothing left to add the answer stays a failure
+        QCOMPARE(slurp(s.prefix + "/" + Bundle + "/Contents/Info.plist"), QByteArray("<plist>fixture</plist>"));
+        QString o, e; QTextStream out(&o), err(&e);
+        QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--yes"}, out, err), 1);
+        QVERIFY2(!o.contains("Already present: nothing"), qPrintable(o));
+    }
+    void anUnknownOnlyNameListsTheValidOnes() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        Plan plan; QString error;
+        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {"Nope"}, resources()));
+        QVERIFY2(error.contains("Nope") && error.contains("Valid names: SystemAppearance"), qPrintable(error));
     }
     void cliDryRunNeedsYesThenImports() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);
