@@ -163,3 +163,5 @@ hooks and fsmonitor disabled); the cloned source is not writable by the agent, o
 in the workspace; the launcher runs its own git with config overrides and only on a worktree whose
 gitdir points into the launcher's clone; deploy.sh refuses launcher metadata and the failing app's
 executable. Build scripts still execute worktree code (cmake), which the user's consent covers.
+
+System resource import: single data paths that Darling lacks (first SystemAppearance.bundle, read by SwiftUICore) are listed in one table (`SystemResources::resources()`) and copied by the framework import's planner and copy (`applyPlan`), so size/space checks, reflink, resume and never-replace are shared. A new path is one table line; no new transport. Stacked on `feat/import-framework-resources`.
