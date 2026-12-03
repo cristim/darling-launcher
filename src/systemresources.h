@@ -30,4 +30,7 @@ const QList<Resource> &resources();
 bool buildPlan(const QString &volume, const QString &prefix, FrameworkResources::Plan *plan, QString *error,
                const QStringList &only = {}, const QList<Resource> &table = resources(),
                const FrameworkResources::Cancelled &cancelled = {});
+
+// Human-readable plan: sizes, counts, conflicts, refused items and free space.
+QString summarize(const FrameworkResources::Plan &plan);
 }

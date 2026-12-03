@@ -371,13 +371,15 @@ bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, R
 
 QString formatBytes(quint64 bytes) { return QLocale::c().formattedDataSize(qint64(bytes), 1, QLocale::DataSizeSIFormat); }
 
-QString summarize(const Plan &plan) {
+QString summarizeCopy(const Plan &plan) {
     QString text;
-    text += QString("Framework bundles scanned: %1\n").arg(plan.frameworks);
     text += QString("To copy: %1 files (%2 of data, about %3 on disk), %4 directories, %5 symlinks\n").arg(plan.files).arg(formatBytes(plan.apparentBytes)).arg(formatBytes(plan.bytes)).arg(plan.directories).arg(plan.symlinks);
     text += QString("Already present and identical: %1\n").arg(plan.alreadyPresent);
-    text += QString("Skipped as executable code, never copied: %1 Mach-O files, %2 scripts or compiled script/GPU files, %3 items by name (XPCServices, PlugIns, Helpers, .app, .dylib, .metallib, .scpt and similar)\n")
-                .arg(plan.skippedMachO).arg(plan.skippedScripts).arg(plan.skippedByName);
+    return text;
+}
+
+QString summarizeIssues(const Plan &plan) {
+    QString text;
     text += QString("Conflicts, left unchanged: %1\n").arg(plan.conflicts.size());
     for (const QString &item : plan.conflicts.mid(0, 10)) text += "  " + item + '\n';
     if (plan.conflicts.size() > 10) text += QString("  ... and %1 more\n").arg(plan.conflicts.size() - 10);
@@ -386,5 +388,12 @@ QString summarize(const Plan &plan) {
     if (plan.refused.size() > 10) text += QString("  ... and %1 more\n").arg(plan.refused.size() - 10);
     if (plan.availableBytes >= 0) text += QString("Free space on the prefix: %1%2\n").arg(formatBytes(quint64(plan.availableBytes)), plan.enoughSpace() ? "" : " (not enough)");
     return text;
+}
+
+QString summarize(const Plan &plan) {
+    return QString("Framework bundles scanned: %1\n").arg(plan.frameworks) + summarizeCopy(plan)
+        + QString("Skipped as executable code, never copied: %1 Mach-O files, %2 scripts or compiled script/GPU files, %3 items by name (XPCServices, PlugIns, Helpers, .app, .dylib, .metallib, .scpt and similar)\n")
+              .arg(plan.skippedMachO).arg(plan.skippedScripts).arg(plan.skippedByName)
+        + summarizeIssues(plan);
 }
 }

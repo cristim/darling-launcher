@@ -4,6 +4,7 @@
 #include "frameworkscli.h"
 #include "langidcli.h"
 #include "libscli.h"
+#include "systemresourcescli.h"
 #include "log.h"
 #include "stagesupervisor.h"
 #include <QApplication>
@@ -28,6 +29,11 @@ int main(int argc, char **argv) {
         QStringList args; for (int i = 2; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
         QTextStream out(stdout), err(stderr);
         return frameworksImportMain(args, out, err);
+    }
+    if (argc > 1 && QByteArray(argv[1]) == "system-resources-import") {
+        QStringList args; for (int i = 2; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
+        QTextStream out(stdout), err(stderr);
+        return systemResourcesImportMain(args, out, err);
     }
     if (argc > 1 && QByteArray(argv[1]) == "dyld-cache") {
         QStringList args; for (int i = 2; i < argc; ++i) args << QString::fromLocal8Bit(argv[i]);
