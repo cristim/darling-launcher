@@ -17,9 +17,11 @@ namespace FrameworkResources {
 enum class Kind { Directory, File, Symlink };
 struct Entry {
     Kind kind;
-    QString rel;    // path below the volume and below the prefix (the same in both)
+    QString rel;    // path below the prefix; also the path below the volume unless `source` says otherwise
     qint64 size = 0; // File only
     QString target;  // Symlink only: the raw link text, copied verbatim
+    quint32 mode = 0; // File only: permission bits to give the copy; 0 keeps the default of 0644
+    QString source;   // File only: path below the volume when it differs from `rel`
 };
 struct Plan {
     QList<Entry> entries; // only what is missing in the prefix, parents before children
@@ -39,6 +41,16 @@ struct Plan {
     bool enoughSpace() const { return availableBytes >= 0 && qint64(bytes) + kReserveBytes <= availableBytes; }
 };
 using Cancelled = std::function<bool()>;
+
+// Building blocks the system resource import (systemresources.h) shares with this one, so both copy and judge files alike.
+// True for the head of a file that is executable code by magic: Mach-O or fat, "#!", compiled GPU code, compiled AppleScript.
+bool isExecutableCode(const QByteArray &head);
+// The first bytes of an open file, read at offset 0 (empty on error).
+QByteArray readHead(int fd);
+// What a file of `size` bytes takes on disk: whole 4 KiB blocks, at least one.
+qint64 onDiskBytes(qint64 size);
+// Byte-for-byte comparison of the open source file with the file at `destination`.
+bool sameContent(int sourceFd, const QString &destination);
 
 // Reads the volume and the prefix and writes nothing: this is the dry run and the size estimate.
 // `only` limits the walk to the named top-level framework bundles (base names without ".framework", exact match, in

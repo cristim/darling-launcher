@@ -19,6 +19,15 @@
 #include <unistd.h>
 
 namespace FrameworkResources {
+qint64 onDiskBytes(qint64 size) { return (size + 4095) / 4096 * 4096 + (size == 0 ? 4096 : 0); }
+QByteArray readHead(int fd) {
+    char buf[8]; ssize_t n; // 8 bytes: "FasdUAS" is the longest magic
+    do n = ::pread(fd, buf, sizeof(buf), 0); while (n < 0 && errno == EINTR);
+    return n > 0 ? QByteArray(buf, int(n)) : QByteArray();
+}
+bool isExecutableCode(const QByteArray &head) {
+    return MachO::hasMachOMagic(head) || head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS");
+}
 namespace {
 using LauncherCore::fail;
 using LauncherCore::within;
@@ -26,7 +35,6 @@ using LauncherCore::within;
 constexpr int kMaxDepth = 32;
 constexpr int kMaxFrameworkNesting = 4;
 constexpr qint64 kBlock = 4096; // a file, directory or symlink takes at least one block on the usual filesystems
-qint64 onDisk(qint64 size) { return (size + kBlock - 1) / kBlock * kBlock + (size == 0 ? kBlock : 0); }
 const char *const kRoots[] = {"System/Library/Frameworks", "System/Library/PrivateFrameworks"};
 const QStringList kCodeDirs{"XPCServices", "PlugIns", "Helpers", "MacOS"};
 const QStringList kCodeDirSuffixes{".app", ".xpc", ".appex", ".kext", ".framework"};
@@ -40,15 +48,9 @@ bool isCodeDir(const QString &name) {
 }
 
 // Compiled GPU code ("MTLB") and compiled AppleScript ("FasdUAS") are code as well; both need more than 4 bytes of head.
-constexpr int kHeadBytes = 8;
 bool isScriptOrCompiledCode(const QByteArray &head) { return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS"); }
 
-QByteArray readHead(int fd) {
-    char buf[kHeadBytes]; ssize_t n;
-    do n = ::pread(fd, buf, sizeof(buf), 0); while (n < 0 && errno == EINTR);
-    return n > 0 ? QByteArray(buf, int(n)) : QByteArray();
-}
-QByteArray readHead(const QString &path) {
+QByteArray headOfPath(const QString &path) {
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return {};
     SafeFs::Fd guard(fd);
@@ -59,7 +61,7 @@ QByteArray linkText(const QString &path) {
     const ssize_t n = ::readlink(QFile::encodeName(path).constData(), buf, sizeof(buf));
     return n > 0 && n < ssize_t(sizeof(buf)) ? QByteArray(buf, int(n)) : QByteArray();
 }
-// Byte-for-byte comparison of the open source file with a destination file of the same size.
+}
 bool sameContent(int sourceFd, const QString &destination) {
     QFile other(destination);
     if (!other.open(QIODevice::ReadOnly)) return false;
@@ -76,6 +78,7 @@ bool sameContent(int sourceFd, const QString &destination) {
     }
 }
 
+namespace {
 class Walker {
 public:
     Walker(const QString &volume, const QString &prefix, Plan *plan, const Cancelled &cancelled, QString *error, const QStringList &only)
@@ -146,7 +149,7 @@ private:
         if (isScriptOrCompiledCode(head)) { ++plan->skippedScripts; return true; }
         const QFileInfo dest(prefix + '/' + rel);
         if (dest.isSymLink() || (dest.exists() && !dest.isFile())) plan->conflicts << rel;
-        else if (!dest.exists()) { plan->entries.append({Kind::File, rel, size, {}}); ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(onDisk(size)); }
+        else if (!dest.exists()) { plan->entries.append({Kind::File, rel, size, {}}); ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(onDiskBytes(size)); }
         else if (dest.size() == size && sameContent(fd.fd, dest.filePath())) ++plan->alreadyPresent;
         else plan->conflicts << rel;
         return true;
@@ -162,7 +165,7 @@ private:
         if (canonical.isEmpty()) { plan->refused << rel + ": dangling symlink"; return true; }
         if (!within(canonical, canonicalRoot)) { plan->refused << rel + ": symlink leaves the framework through another link"; return true; }
         if (QFileInfo(canonical).isFile()) { // a link to code is code
-            const QByteArray head = readHead(canonical);
+            const QByteArray head = headOfPath(canonical);
             if (MachO::hasMachOMagic(head)) { ++plan->skippedMachO; return true; }
             if (isScriptOrCompiledCode(head)) { ++plan->skippedScripts; return true; }
         }
@@ -232,7 +235,7 @@ private:
         }
         if (plain && item.isDir() && isCodeDir(name)) { ++plan->skippedByName; return true; }
         if (plain && item.isFile() && name == fwName) { // the framework binary, when the volume has one: counted, never copied
-            const QByteArray head = readHead(item.filePath());
+            const QByteArray head = headOfPath(item.filePath());
             if (MachO::hasMachOMagic(head)) ++plan->skippedMachO;
         }
         return true;
@@ -288,17 +291,18 @@ bool copyFile(const QString &volume, const QString &prefix, const Entry &entry, 
     const QString part = ".dlpart-" + QString::fromLatin1(QCryptographicHash::hash(leaf.toUtf8(), QCryptographicHash::Sha1).toHex().left(16));
     if (!SafeFs::removeFile(prefix, dir + '/' + part, error)) return false; // a copy that was cut short
     qint64 size = 0;
-    SafeFs::Fd in(SafeFs::openRead(volume, entry.rel, &size, error));
+    SafeFs::Fd in(SafeFs::openRead(volume, entry.source.isEmpty() ? entry.rel : entry.source, &size, error));
     if (in.fd < 0) return false;
     // the source may have changed since the plan was made: code is checked again at the moment of copying
     const QByteArray head = readHead(in.fd);
-    if (MachO::hasMachOMagic(head) || isScriptOrCompiledCode(head)) return fail(error, entry.rel + " is executable code now; it changed since the plan was made. Nothing more was copied.");
+    if (isExecutableCode(head)) return fail(error, entry.rel + " is executable code now; it changed since the plan was made. Nothing more was copied.");
     SafeFs::Fd out(SafeFs::openWrite(prefix, dir + '/' + part, 0644, 0755, false, nullptr, error));
     if (out.fd < 0) return false;
     bool cloned = false;
     struct stat st;
     bool ok = copyData(in.fd, out.fd, size, &cloned, error);
     if (ok && ::fstat(in.fd, &st) != 0) ok = fail(error, "Cannot stat " + entry.rel);
+    if (ok && entry.mode && ::fchmod(out.fd, entry.mode & 0777) != 0) ok = fail(error, "Cannot set the mode of " + entry.rel + ": " + strerror(errno));
     if (ok) {
         const timespec times[2] = {{0, UTIME_OMIT}, st.st_mtim};
         ::futimens(out.fd, times);
