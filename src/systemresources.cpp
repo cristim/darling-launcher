@@ -5,6 +5,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
@@ -57,6 +58,14 @@ public:
         : volume(volume), prefix(prefix), plan(plan), cancelled(cancelled), error(error) {}
 
     bool resource(const Resource &r) {
+        auto seenDst = walkedDestinations.constFind(r.destination);
+        if (seenDst != walkedDestinations.constEnd()) {
+            if (seenDst.value() != r.source)
+                return fail(error, r.name + ": destination collides with another resource at " + r.destination);
+            for (const Link &link : r.links) if (!planLink(r.name, link)) return false;
+            return true;
+        }
+        walkedDestinations.insert(r.destination, r.source);
         srcRoot = r.source; required = r.required;
         QString where;
         for (const QString &part : r.source.split('/')) { // no symlink in the source path: nothing is followed out of the tree
@@ -79,10 +88,33 @@ public:
         for (const Link &link : r.links) if (!planLink(r.name, link)) return false;
         return true;
     }
+    bool checkLinkCollisions() const {
+        for (auto it = linksSeen.constBegin(); it != linksSeen.constEnd(); ++it) {
+            const QString &l = it.key();
+            if (resourceDirs.contains(l) || resourceFilesOrLinks.contains(l))
+                return fail(error, "Planned symlink collides with a resource destination: " + l);
+            for (const QString &d : resourceDirs)
+                if (d.startsWith(l + '/'))
+                    return fail(error, "Planned symlink " + l + " collides with parent of resource directory " + d);
+            for (auto f = resourceFilesOrLinks.constBegin(); f != resourceFilesOrLinks.constEnd(); ++f) {
+                if (f.key().startsWith(l + '/'))
+                    return fail(error, "Planned symlink " + l + " collides with parent of resource item " + f.key());
+                if (l.startsWith(f.key() + '/'))
+                    return fail(error, "Planned symlink " + l + " cannot sit beneath non-directory resource item " + f.key());
+            }
+            for (auto it2 = linksSeen.constBegin(); it2 != linksSeen.constEnd(); ++it2)
+                if (it2.key().startsWith(l + '/'))
+                    return fail(error, "Planned symlink " + l + " collides with parent of symlink " + it2.key());
+        }
+        return true;
+    }
 
 private:
     const QString volume, prefix;
-    QSet<QString> linksSeen;
+    QHash<QString, QString> linksSeen;
+    QHash<QString, QString> walkedDestinations;
+    QSet<QString> resourceDirs;
+    QHash<QString, QString> resourceFilesOrLinks;
     // No symlink and no regular file among the prefix components of `path` (the last one too when `leaf`).
     bool destinationOk(const QString &name, const QString &path, bool leaf) {
         QString where;
@@ -97,8 +129,13 @@ private:
         return true;
     }
     bool planLink(const QString &name, const Link &link) {
-        if (linksSeen.contains(link.path)) return true;
-        linksSeen.insert(link.path);
+        auto seen = linksSeen.constFind(link.path);
+        if (seen != linksSeen.constEnd()) {
+            if (seen.value() != link.target)
+                return fail(error, name + ": conflicting symlink targets for " + link.path + ": " + seen.value() + " vs " + link.target);
+            return true;
+        }
+        linksSeen.insert(link.path, link.target);
         if (!destinationOk(name, link.path, false)) return false;
         const QFileInfo dest(prefix + '/' + link.path);
         const QByteArray text = link.target.toUtf8();
@@ -117,6 +154,9 @@ private:
 
     // Returns whether to descend: not into a directory the prefix has as a symlink or a file.
     bool addDir(const QString &dst) {
+        if (resourceFilesOrLinks.contains(dst)) return fail(error, "Planned directory collides with a resource item at " + dst);
+        if (resourceDirs.contains(dst)) return true;
+        resourceDirs.insert(dst);
         const QFileInfo dest(prefix + '/' + dst);
         if (dest.isSymLink() || (dest.exists() && !dest.isDir())) { conflict(dst); return false; }
         if (!dest.exists()) { plan->entries.append({Kind::Directory, dst, 0, {}, 0, {}}); ++plan->directories; plan->bytes += kBlock; }
@@ -127,6 +167,13 @@ private:
         SafeFs::Fd fd(SafeFs::openRead(volume, src, &size, &err));
         if (fd.fd < 0) return fail(error, err);
         if (FrameworkResources::isExecutableCode(FrameworkResources::readHead(fd.fd))) { plan->refused << src + ": executable code, not copied"; return true; }
+        if (resourceDirs.contains(dst)) return fail(error, "Planned file collides with a resource directory at " + dst);
+        auto prev = resourceFilesOrLinks.constFind(dst);
+        if (prev != resourceFilesOrLinks.constEnd()) {
+            if (prev.value() == src) return true;
+            return fail(error, "Planned file collides with another resource item at " + dst);
+        }
+        resourceFilesOrLinks.insert(dst, src);
         struct stat st;
         if (::fstat(fd.fd, &st) != 0) return fail(error, "Cannot stat " + src);
         const QFileInfo dest(prefix + '/' + dst);
@@ -147,6 +194,13 @@ private:
         if (!within(resolved, srcRoot)) { plan->refused << src + ": symlink leaves the resource"; return true; }
         if (canonical.isEmpty()) { plan->refused << src + ": dangling symlink"; return true; }
         if (!within(canonical, canonicalRoot)) { plan->refused << src + ": symlink leaves the resource through another link"; return true; }
+        if (resourceDirs.contains(dst)) return fail(error, "Planned symlink collides with a resource directory at " + dst);
+        auto prev = resourceFilesOrLinks.constFind(dst);
+        if (prev != resourceFilesOrLinks.constEnd()) {
+            if (prev.value() == src) return true;
+            return fail(error, "Planned symlink collides with another resource item at " + dst);
+        }
+        resourceFilesOrLinks.insert(dst, src);
         const QFileInfo dest(prefix + '/' + dst);
         if (!dest.isSymLink() && !dest.exists()) {
             plan->entries.append({Kind::Symlink, dst, 0, QString::fromUtf8(text), 0, {}}); ++plan->symlinks; plan->bytes += kBlock;
@@ -171,27 +225,59 @@ private:
 };
 }
 
+bool validateLink(const QString &name, const Link &link, QString *error) {
+    if (!confinedRelative(link.path) || !link.path.contains('/'))
+        return fail(error, name + ": the link path is not a plain path inside the prefix: " + link.path);
+    const QString parent = link.path.left(link.path.lastIndexOf('/'));
+    if (link.target.isEmpty() || QDir::isAbsolutePath(link.target) || !within(QDir::cleanPath(parent + '/' + link.target), parent))
+        return fail(error, name + ": the link " + link.path + " -> " + link.target + " must have a relative target that stays inside " + parent);
+    return true;
+}
+
+bool sameResource(const Resource &a, const Resource &b) {
+    return a.name == b.name || a.source == b.source || a.destination == b.destination;
+}
+
+int findResource(const QList<Resource> &table, const Resource &resource) {
+    for (int i = 0; i < table.size(); ++i)
+        if (sameResource(table[i], resource)) return i;
+    return -1;
+}
+
+static bool matchesResource(const Resource &r, const QString &item) {
+    return r.name == item || (r.source == r.destination && item == '/' + r.source);
+}
+
+static bool matchesOnly(const Resource &r, const QStringList &only) {
+    for (const QString &item : only)
+        if (matchesResource(r, item)) return true;
+    return false;
+}
+
 bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString *error, const QStringList &only,
                const QList<Resource> &table, const FrameworkResources::Cancelled &cancelled) {
     *plan = Plan();
     if (!LauncherCore::validateLocations(volume, prefix, error)) return false;
-    QStringList unmatched = only, valid;
+    QStringList normalizedOnly;
+    for (QString item : only) {
+        if (item.startsWith('/') && item.size() > 1 && item.endsWith('/')) item.chop(1);
+        if (!normalizedOnly.contains(item)) normalizedOnly << item;
+    }
+    QStringList unmatched = normalizedOnly, valid;
     for (const Resource &r : table) {
         valid << r.name;
         if (!confinedRelative(r.source)) return fail(error, r.name + ": the source path is not a plain path below the macOS root: " + r.source);
         if (!confinedRelative(r.destination)) return fail(error, r.name + ": the destination is not a plain path inside the prefix: " + r.destination);
-        unmatched.removeAll(r.name);
-        for (const Link &l : r.links) {
-            const QString parent = l.path.left(l.path.lastIndexOf('/'));
-            if (!confinedRelative(l.path) || !l.path.contains('/')) return fail(error, r.name + ": the link path is not a plain path inside the prefix: " + l.path);
-            if (l.target.isEmpty() || QDir::isAbsolutePath(l.target) || !within(QDir::cleanPath(parent + '/' + l.target), parent))
-                return fail(error, r.name + ": the link " + l.path + " -> " + l.target + " must have a relative target that stays inside " + parent);
-        }
+        for (int i = unmatched.size() - 1; i >= 0; --i)
+            if (matchesResource(r, unmatched[i])) unmatched.removeAt(i);
+        for (const Link &l : r.links)
+            if (!validateLink(r.name, l, error)) return false;
     }
     if (!unmatched.isEmpty()) return fail(error, "No system resource with this name in the table: " + unmatched.join(", ") + ". Valid names: " + valid.join(", "));
     Walker walker(volume, prefix, plan, cancelled, error);
     for (const Resource &r : table)
-        if ((only.isEmpty() || only.contains(r.name)) && !walker.resource(r)) return false;
+        if ((normalizedOnly.isEmpty() || matchesOnly(r, normalizedOnly)) && !walker.resource(r)) return false;
+    if (!walker.checkLinkCollisions()) return false;
     plan->availableBytes = QStorageInfo(prefix).bytesAvailable();
     return true;
 }

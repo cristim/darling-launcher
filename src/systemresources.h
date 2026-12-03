@@ -40,6 +40,11 @@ bool buildPlan(const QString &volume, const QString &prefix, FrameworkResources:
 // Human-readable plan: sizes, counts, conflicts, refused items and free space.
 QString summarize(const FrameworkResources::Plan &plan);
 
+// Validates a symlink entry: plain relative path inside the prefix with a relative target confined to its parent directory.
+bool validateLink(const QString &name, const Link &link, QString *error);
+bool sameResource(const Resource &a, const Resource &b);
+int findResource(const QList<Resource> &table, const Resource &resource);
+
 // Ways to add resources without recompiling. Every path is an absolute macOS path below /System, /Library, /usr or
 // /private with at least three components; it is imported from and to the same relative path, and it is required.
 // `relative` receives the path below the root. The error names the allowed roots.
