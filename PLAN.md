@@ -164,7 +164,7 @@ in the workspace; the launcher runs its own git with config overrides and only o
 gitdir points into the launcher's clone; deploy.sh refuses launcher metadata and the failing app's
 executable. Build scripts still execute worktree code (cmake), which the user's consent covers.
 
-System resource import: single data paths that Darling lacks (first SystemAppearance.bundle, read by SwiftUICore) are listed in one table (`SystemResources::resources()`) and copied by the framework import's planner and copy (`applyPlan`), so size/space checks, reflink, resume and never-replace are shared. A new path is one table line; no new transport. Stacked on `feat/import-framework-resources`.
+System resource import: single data paths that Darling lacks (first SystemAppearance.bundle, read by SwiftUICore) are listed in one table (`SystemResources::resources()`) and copied by the framework import's planner and copy (`applyPlan`), so size/space checks, reflink and never-replace are shared. A new path is one table line; no new transport. Stacked on `feat/import-framework-resources`.
 
 Known limits of the system resource import: it does not check that the source and the destination are on different devices (the volume/prefix separation check is the only one). `Entry.source`, the `required` flag, the table and `--only` are mandated by the spec (a destination that may differ from the source, a missing required source that fails, one-line additions, narrowing by name). Its walker is a trimmed duplicate of the framework one on purpose (see the comment in `systemresources.cpp`).
 

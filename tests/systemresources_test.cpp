@@ -365,6 +365,35 @@ private slots:
         QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {"Nope"}, resources()));
         QVERIFY2(error.contains("Nope") && error.contains("Valid names: SystemAppearance"), qPrintable(error));
     }
+    void aWrongKindAtARequiredDestinationIsAConflictAndTheCliFails() {
+        struct Case { const char *what; const char *rel; bool dir; } cases[] = {
+            {"a directory where a file is expected", "/Contents/Info.plist", true},
+            {"a file where a directory is expected", "/Contents/Resources/en.lproj", false},
+            {"a regular file where a symlink is expected", "/Contents/Resources/Alias.car", false},
+        };
+        for (const Case &c : cases) {
+            QTemporaryDir t; const auto s = layout(t); bundle(s);
+            const QString path = s.prefix + "/" + Bundle + c.rel, rel = QString(Bundle) + c.rel;
+            if (c.dir) QVERIFY(QDir().mkpath(path)); else QVERIFY(put(path, "not what the source has"));
+            Plan plan; QString error;
+            QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), c.what);
+            QVERIFY2(plan.conflicts.contains(rel) && plan.requiredConflicts.contains(rel), c.what);
+            QCOMPARE(plan.alreadyPresent, 0);
+            QString o, e; QTextStream out(&o), err(&e);
+            QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--yes"}, out, err), 1);
+            QVERIFY2(e.contains("Conflict: " + rel), c.what);
+            QVERIFY2(QFileInfo(path).isDir() == c.dir, c.what); // left as it was
+        }
+    }
+    void aFifoAtAFileDestinationIsAConflictWithoutBlocking() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString path = s.prefix + "/" + Bundle + "/Contents/Resources/empty.dat"; // the source is empty too: sizes match
+        QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
+        QVERIFY(::mkfifo(QFile::encodeName(path).constData(), 0600) == 0);
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, resources()), qPrintable(error)); // opening the FIFO would hang here
+        QVERIFY(plan.conflicts.contains(QString(Bundle) + "/Contents/Resources/empty.dat"));
+    }
     void cliDryRunNeedsYesThenImports() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);
         auto run = [&](const QStringList &extra, QString *o, QString *e) {
