@@ -49,7 +49,7 @@ bool isExecutableCode(const QByteArray &head);
 QByteArray readHead(int fd);
 // What a file of `size` bytes takes on disk: whole 4 KiB blocks, at least one.
 qint64 onDiskBytes(qint64 size);
-// Byte-for-byte comparison of the open source file with the file at `destination`.
+// Byte-for-byte comparison of the open source file with the prefix file `rel`, opened without following symlinks.
 bool sameContent(int sourceFd, const QString &prefix, const QString &rel);
 
 // Reads the volume and the prefix and writes nothing: this is the dry run and the size estimate.
