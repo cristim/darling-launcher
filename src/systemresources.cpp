@@ -148,4 +148,6 @@ bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString
     plan->availableBytes = QStorageInfo(prefix).bytesAvailable();
     return true;
 }
+
+QString summarize(const Plan &plan) { return FrameworkResources::summarizeCopy(plan) + FrameworkResources::summarizeIssues(plan); }
 }

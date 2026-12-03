@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frameworkscli.h"
-#include "frameworkresources.h"
 
-int frameworksImportMain(const QStringList &args, QTextStream &out, QTextStream &err) {
-    const QString usage = "usage: darling-launcher frameworks-import --volume DIR --prefix DIR [--only NAME[,NAME...]] [--dry-run] [--yes]";
+int resourceImportMain(const QString &command, const QStringList &args, QTextStream &out, QTextStream &err,
+                       const ResourcePlanner &planner, const ResourceSummary &summary) {
+    const QString usage = "usage: darling-launcher " + command + " --volume DIR --prefix DIR [--only NAME[,NAME...]] [--dry-run] [--yes]";
     if (args == QStringList{"--help"}) { out << usage << Qt::endl; return 0; }
     QString volume, prefix, only; bool dryRun = false, yes = false;
     for (int i = 0; i < args.size(); ++i) {
@@ -21,8 +21,8 @@ int frameworksImportMain(const QStringList &args, QTextStream &out, QTextStream 
         names.removeDuplicates();
     }
     FrameworkResources::Plan plan; QString error;
-    if (!FrameworkResources::buildPlan(volume, prefix, &plan, &error, {}, names)) { err << error << Qt::endl; return 1; }
-    out << FrameworkResources::summarize(plan);
+    if (!planner(volume, prefix, names, &plan, &error)) { err << error << Qt::endl; return 1; }
+    out << summary(plan);
     if (dryRun) { out << "Dry run: nothing was copied." << Qt::endl; return 0; }
     if (!yes) { err << "Nothing was copied. Re-run with --yes to import " << FrameworkResources::formatBytes(plan.bytes) << ", or with --dry-run to only see the plan." << Qt::endl; return 2; }
     if (plan.entries.isEmpty()) { out << "Already present: nothing to copy." << Qt::endl; return 0; }
@@ -32,4 +32,12 @@ int frameworksImportMain(const QStringList &args, QTextStream &out, QTextStream 
                .arg(result.files).arg(FrameworkResources::formatBytes(result.bytes)).arg(result.directories).arg(result.symlinks)
                .arg(result.reflinked).arg(result.appeared) << Qt::endl;
     return 0;
+}
+
+int frameworksImportMain(const QStringList &args, QTextStream &out, QTextStream &err) {
+    return resourceImportMain("frameworks-import", args, out, err,
+        [](const QString &volume, const QString &prefix, const QStringList &only, FrameworkResources::Plan *plan, QString *error) {
+            return FrameworkResources::buildPlan(volume, prefix, plan, error, {}, only);
+        },
+        [](const FrameworkResources::Plan &plan) { return FrameworkResources::summarize(plan); });
 }

@@ -74,4 +74,8 @@ bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, R
 QString formatBytes(quint64 bytes);
 // Human-readable plan: sizes, counts, free space, the skipped Mach-O count and the first conflicts and refusals.
 QString summarize(const Plan &plan);
+// The parts of the summary that do not depend on what was scanned: the "To copy" and "Already present" lines, and the
+// conflicts, refused items and free space.
+QString summarizeCopy(const Plan &plan);
+QString summarizeIssues(const Plan &plan);
 }

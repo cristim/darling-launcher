@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Every file here is a synthetic few-byte fixture in a temporary directory, never a macOS file.
 #include "systemresources.h"
+#include "systemresourcescli.h"
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -216,6 +217,40 @@ private slots:
         QVERIFY2(error.contains("Nope"), qPrintable(error));
         QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, two));
         QVERIFY2(error.contains("usr/share/missing"), qPrintable(error));
+    }
+    void cliDryRunNeedsYesThenImports() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        auto run = [&](const QStringList &extra, QString *o, QString *e) {
+            QStringList args{"--volume", s.volume, "--prefix", s.prefix}; args << extra;
+            QTextStream out(o), err(e);
+            return systemResourcesImportMain(args, out, err);
+        };
+        QString o, e;
+        QCOMPARE(run({"--dry-run"}, &o, &e), 0);
+        QVERIFY2(o.contains("To copy: 4 files") && o.contains("Dry run"), qPrintable(o));
+        QVERIFY(QDir(s.prefix).isEmpty());
+        o.clear(); e.clear();
+        QCOMPARE(run({}, &o, &e), 2);                       // plan printed, nothing copied without --yes
+        QVERIFY(e.contains("--yes") && QDir(s.prefix).isEmpty());
+        o.clear(); e.clear();
+        QCOMPARE(run({"--yes", "--only", "SystemAppearance"}, &o, &e), 0);
+        QVERIFY2(o.contains("Imported 4 files"), qPrintable(o + e));
+        QCOMPARE(slurp(s.prefix + "/" + Bundle + "/Contents/Resources/SystemAppearance.car"), QByteArray(3000, 'c'));
+        o.clear(); e.clear();
+        QCOMPARE(run({"--yes"}, &o, &e), 0);
+        QVERIFY2(o.contains("Already present"), qPrintable(o));
+        o.clear(); e.clear();
+        QCOMPARE(run({"--yes", "--only", "Nope"}, &o, &e), 1);
+        QVERIFY2(e.contains("Nope"), qPrintable(e));
+    }
+    void cliFailsWithTheRequiredPathAndRejectsBadUsage() {
+        QTemporaryDir t; const auto s = layout(t);
+        QString o, e;
+        { QTextStream out(&o), err(&e); QCOMPARE(systemResourcesImportMain({"--volume", s.volume, "--prefix", s.prefix, "--yes"}, out, err), 1); }
+        QVERIFY2(e.contains(Bundle), qPrintable(e));
+        e.clear();
+        { QTextStream out(&o), err(&e); QCOMPARE(systemResourcesImportMain({"--volume", s.volume}, out, err), 2); }
+        QVERIFY(e.contains("usage: darling-launcher system-resources-import"));
     }
 };
 
