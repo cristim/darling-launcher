@@ -378,6 +378,12 @@ QString summarizeCopy(const Plan &plan) {
     return text;
 }
 
+QString requiredConflictMessages(const Plan &plan) {
+    QString text;
+    for (const QString &path : plan.requiredConflicts) text += "Conflict: " + path + " exists and differs; not replaced\n";
+    return text;
+}
+
 QString summarizeIssues(const Plan &plan) {
     QString text;
     text += QString("Conflicts, left unchanged: %1\n").arg(plan.conflicts.size());

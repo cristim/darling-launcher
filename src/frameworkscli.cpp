@@ -23,14 +23,20 @@ int resourceImportMain(const QString &command, const QStringList &args, QTextStr
     FrameworkResources::Plan plan; QString error;
     if (!planner(volume, prefix, names, &plan, &error)) { err << error << Qt::endl; return 1; }
     out << summary(plan);
-    if (dryRun) { out << "Dry run: nothing was copied." << Qt::endl; return 0; }
+    const QString blocked = FrameworkResources::requiredConflictMessages(plan); // a required item that differs is a failure, never "already present"
+    if (dryRun) { out << "Dry run: nothing was copied." << Qt::endl; if (!blocked.isEmpty()) { err << blocked; return 1; } return 0; }
     if (!yes) { err << "Nothing was copied. Re-run with --yes to import " << FrameworkResources::formatBytes(plan.bytes) << ", or with --dry-run to only see the plan." << Qt::endl; return 2; }
-    if (plan.entries.isEmpty()) { out << "Already present: nothing to copy." << Qt::endl; return 0; }
+    if (plan.entries.isEmpty()) {
+        if (!blocked.isEmpty()) { err << blocked; return 1; }
+        out << (plan.conflicts.isEmpty() ? "Already present: nothing to copy." : "Nothing to copy: the items that differ were left unchanged.") << Qt::endl;
+        return 0;
+    }
     FrameworkResources::Result result;
     if (!FrameworkResources::applyPlan(volume, prefix, plan, &result, &error)) { err << error << Qt::endl; return 1; }
     out << QString("Imported %1 files (%2), %3 directories, %4 symlinks; %5 cloned, %6 appeared meanwhile and were left alone.")
                .arg(result.files).arg(FrameworkResources::formatBytes(result.bytes)).arg(result.directories).arg(result.symlinks)
                .arg(result.reflinked).arg(result.appeared) << Qt::endl;
+    if (!blocked.isEmpty()) { err << blocked; return 1; }
     return 0;
 }
 

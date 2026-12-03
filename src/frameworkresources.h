@@ -32,6 +32,7 @@ struct Plan {
     int alreadyPresent = 0; // files and symlinks identical to what the prefix has
     int skippedMachO = 0, skippedScripts = 0, skippedByName = 0;
     QStringList conflicts; // present in the prefix but different or of another kind: left unchanged
+    QStringList requiredConflicts; // the conflicts under an entry that is required: a caller must not report success for these
     QStringList refused;   // source items not imported: absolute, escaping or dangling symlinks, special files
     qint64 availableBytes = -1; // free space on the prefix filesystem
 
@@ -77,5 +78,7 @@ QString summarize(const Plan &plan);
 // The parts of the summary that do not depend on what was scanned: the "To copy" and "Already present" lines, and the
 // conflicts, refused items and free space.
 QString summarizeCopy(const Plan &plan);
+// One line per required conflict: "Conflict: <path> exists and differs; not replaced"; empty when there is none.
+QString requiredConflictMessages(const Plan &plan);
 QString summarizeIssues(const Plan &plan);
 }
