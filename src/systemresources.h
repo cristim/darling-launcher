@@ -13,11 +13,17 @@
 // Never followed: a symlink in the source that is absolute, dangling or leaves the resource, nor a symlink in the prefix.
 // Executable code (Mach-O, "#!", compiled GPU code or AppleScript, by magic) is refused, not copied.
 namespace SystemResources {
+// A symlink the import creates in the prefix next to the copied data, for example a framework's Versions/Current.
+struct Link {
+    QString path;   // relative to the prefix root
+    QString target; // stored verbatim: relative, and its resolved path stays inside the directory that holds the link
+};
 struct Resource {
     QString name;        // short name for --only and messages
     QString source;      // relative to the macOS system root (the volume)
     QString destination; // relative to the prefix root (the guest root)
     bool required;       // a missing required source fails the plan; a missing optional one is reported and skipped
+    QList<Link> links = {}; // created once per plan (entries that declare the same link share it); a different existing link is a conflict
 };
 // The built-in table.
 const QList<Resource> &resources();
@@ -33,4 +39,17 @@ bool buildPlan(const QString &volume, const QString &prefix, FrameworkResources:
 
 // Human-readable plan: sizes, counts, conflicts, refused items and free space.
 QString summarize(const FrameworkResources::Plan &plan);
+
+// Ways to add resources without recompiling. Every path is an absolute macOS path below /System, /Library, /usr or
+// /private with at least three components; it is imported from and to the same relative path, and it is required.
+// `relative` receives the path below the root. The error names the allowed roots.
+bool parseGuestPath(const QString &absolute, QString *relative, QString *error);
+bool adHocResource(const QString &absolute, Resource *resource, QString *error);
+// One path per line; blank lines and lines starting with '#' are ignored; a bad line fails with its line number.
+bool parseListFile(const QByteArray &text, QList<Resource> *resources, QString *error);
+// The default list file: <config dir>/darling-launcher/system-resources.txt. A missing file is an empty list.
+QString listFilePath();
+bool loadListFile(const QString &file, QList<Resource> *resources, QString *error);
+// Validates the path and appends it to the list file (creating it); a path already listed is not added twice.
+bool appendToListFile(const QString &file, const QString &absolute, QString *error);
 }
