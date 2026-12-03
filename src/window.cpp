@@ -42,6 +42,7 @@
 #include <QStatusBar>
 #include <QSplitter>
 #include <QTextEdit>
+#include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QToolButton>
@@ -586,8 +587,42 @@ void Window::importFrameworkResources() {
         [](const FrameworkResources::Plan &plan) { return FrameworkResources::summarize(plan); });
 }
 void Window::importSystemResources() {
+    QString error;
+    QList<SystemResources::Resource> table = SystemResources::resources(), listed;
+    const QString listFile = SystemResources::listFilePath();
+    if (!SystemResources::loadListFile(listFile, &listed, &error)) { QMessageBox::warning(this, "System resources", error); return; }
+    table += listed;
+    QDialog dialog(this);
+    dialog.setWindowTitle("Import system resources");
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel("Choose what to copy from the macOS volume. The list is the built-in table plus the paths in\n" + listFile + "."));
+    auto *boxes = new QVBoxLayout;
+    layout->addLayout(boxes);
+    const auto addBox = [boxes](const SystemResources::Resource &r) {
+        auto *box = new QCheckBox(r.name.startsWith('/') ? r.name : r.name + "  (/" + r.source + ")");
+        box->setChecked(true); box->setProperty("resource", r.name);
+        boxes->addWidget(box);
+    };
+    for (const auto &r : table) addBox(r);
+    auto *add = new QLineEdit; add->setPlaceholderText("Add path, for example /System/Library/CoreServices/Name.bundle");
+    auto *addButton = new QPushButton("Add path…");
+    auto *row = new QHBoxLayout; row->addWidget(add); row->addWidget(addButton); layout->addLayout(row);
+    connect(addButton, &QPushButton::clicked, &dialog, [&, add, addBox] {
+        SystemResources::Resource r; QString why;
+        if (!SystemResources::adHocResource(add->text().trimmed(), &r, &why) || !SystemResources::appendToListFile(listFile, add->text().trimmed(), &why)) { QMessageBox::warning(&dialog, "Add path", why); return; }
+        for (const auto &known : table) if (known.name == r.name) { add->clear(); return; }
+        table.append(r); addBox(r); add->clear();
+    });
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout->addWidget(buttons);
+    if (dialog.exec() != QDialog::Accepted) return;
+    QStringList chosen;
+    for (auto *box : dialog.findChildren<QCheckBox *>()) if (box->isChecked()) chosen << box->property("resource").toString();
+    if (chosen.isEmpty()) { statusBar()->showMessage("No system resource was selected."); return; }
     runResourceImport("System resources", "sysresources", "system resource files",
-        [](const QString &v, const QString &p, FrameworkResources::Plan *plan, QString *error) { return SystemResources::buildPlan(v, p, plan, error); },
+        [table, chosen](const QString &v, const QString &p, FrameworkResources::Plan *plan, QString *error) { return SystemResources::buildPlan(v, p, plan, error, chosen, table); },
         [](const FrameworkResources::Plan &plan) { return SystemResources::summarize(plan); });
 }
 // The measure, confirm and copy flow of the two resource imports. `what` completes "Copy ... (about N on disk)".

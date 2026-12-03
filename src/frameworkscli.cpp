@@ -2,8 +2,8 @@
 #include "frameworkscli.h"
 
 int resourceImportMain(const QString &command, const QStringList &args, QTextStream &out, QTextStream &err,
-                       const ResourcePlanner &planner, const ResourceSummary &summary) {
-    const QString usage = "usage: darling-launcher " + command + " --volume DIR --prefix DIR [--only NAME[,NAME...]] [--dry-run] [--yes]";
+                       const ResourcePlanner &planner, const ResourceSummary &summary, const QString &extraUsage) {
+    const QString usage = "usage: darling-launcher " + command + " --volume DIR --prefix DIR [--only NAME[,NAME...]] [--dry-run] [--yes]" + extraUsage;
     if (args == QStringList{"--help"}) { out << usage << Qt::endl; return 0; }
     QString volume, prefix, only; bool dryRun = false, yes = false;
     for (int i = 0; i < args.size(); ++i) {

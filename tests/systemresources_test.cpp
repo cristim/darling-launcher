@@ -169,6 +169,44 @@ private slots:
         QVERIFY2(appendToListFile(file, "/usr/share/z/w", &error), qPrintable(error));
         QCOMPARE(slurp(file), QByteArray("# keep\n/usr/share/x/y\n/usr/share/z/w\n"));
     }
+    void cliListPrintsTheCombinedSetWithoutAVolume() {
+        QTemporaryDir t; const QString file = t.path() + "/list.txt";
+        QVERIFY(put(file, "# extra\n/usr/share/langid\n"));
+        QString o, e; QTextStream out(&o), err(&e);
+        QCOMPARE(systemResourcesImportMain({"--list", "--list-file", file, "--path", "/Library/Apple/x/y", "--link", "/Library/Apple/x/L=y"}, out, err), 0);
+        const QStringList lines = o.split('\n', Qt::SkipEmptyParts);
+        QCOMPARE(lines.size(), 5);                                                 // 3 table entries, 1 list file path, 1 --path
+        QVERIFY2(o.contains("SystemAppearance\tSystem/Library/CoreServices/SystemAppearance.bundle\trequired"), qPrintable(o));
+        QVERIFY2(o.contains("CoreGlyphs\t") && o.contains("link System/Library/PrivateFrameworks/SFSymbols.framework/Versions/Current -> A"), qPrintable(o));
+        QVERIFY2(o.contains("/usr/share/langid\tusr/share/langid\trequired"), qPrintable(o));
+        QVERIFY2(o.contains("/Library/Apple/x/y\tLibrary/Apple/x/y\trequired\tlink Library/Apple/x/L -> y"), qPrintable(o));
+        QVERIFY(e.isEmpty());
+    }
+    void cliPathImportsAnAdHocResourceWithItsLinkAndRefusesBadInput() {
+        QTemporaryDir t; const auto s = layout(t);
+        QVERIFY(put(s.volume + "/Library/Apple/Thing/Contents/data.bin", "ad hoc"));
+        const QString none = t.path() + "/none.txt"; // no list file: only the table's entries are required, so narrow with --only
+        auto run = [&](const QStringList &extra, QString *o, QString *e) {
+            QStringList args{"--volume", s.volume, "--prefix", s.prefix, "--list-file", none}; args << extra;
+            QTextStream out(o), err(e); return systemResourcesImportMain(args, out, err);
+        };
+        QString o, e;
+        QCOMPARE(run({"--path", "/Library/Apple/Thing", "--link", "/Library/Apple/Cur=Thing", "--only", "/Library/Apple/Thing", "--yes"}, &o, &e), 0);
+        QVERIFY2(o.contains("Imported 1 files"), qPrintable(o + e));
+        QCOMPARE(slurp(s.prefix + "/Library/Apple/Cur/Contents/data.bin"), QByteArray("ad hoc"));
+        for (const QStringList &bad : {QStringList{"--path", "relative/dir/x"}, QStringList{"--path", "/etc/a/b"}, QStringList{"--path", "/System/../etc/a/b"},
+                                       QStringList{"--path", "/Library/Apple/Thing", "--link", "/Library/Apple/L=../up"}, QStringList{"--path", "/Library/Apple/Thing", "--link", "/Library/Apple/L=/abs"}}) {
+            o.clear(); e.clear();
+            QCOMPARE(run(QStringList(bad) << "--only" << "/Library/Apple/Thing" << "--dry-run", &o, &e), 1);
+            QVERIFY2(!e.isEmpty(), qPrintable(bad.join(' ')));
+        }
+        o.clear(); e.clear();
+        QCOMPARE(run({"--link", "/Library/Apple/L=Thing", "--dry-run"}, &o, &e), 2);
+        QVERIFY2(e.contains("needs a --path"), qPrintable(e));
+        o.clear(); e.clear();
+        QCOMPARE(run({"--path", "/Library/Apple/Missing/x", "--only", "/Library/Apple/Missing/x", "--dry-run"}, &o, &e), 1);
+        QVERIFY2(e.contains("Library/Apple/Missing/x"), qPrintable(e));
+    }
     void copiesTheTreeKeepingSymlinksAndModes() {
         QTemporaryDir t; QVERIFY(t.isValid()); const auto s = layout(t); bundle(s);
         Plan plan; Result result; QString error;
