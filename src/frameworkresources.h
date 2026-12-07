@@ -48,6 +48,8 @@ using Cancelled = std::function<bool()>;
 bool isExecutableCode(const QByteArray &head);
 // The first bytes of an open file, read at offset 0 (empty on error).
 QByteArray readHead(int fd);
+// The text of the symlink at `path` (empty on error or when it does not fit 4 KiB).
+QByteArray linkText(const QString &path);
 // What a file of `size` bytes takes on disk: whole 4 KiB blocks, at least one.
 qint64 onDiskBytes(qint64 size);
 // Byte-for-byte comparison of the open source file with the prefix file `rel`, opened without following symlinks.

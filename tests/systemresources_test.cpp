@@ -330,12 +330,12 @@ private slots:
         QCOMPARE(slurp(d + "/Contents/Resources/en.lproj/Strings.strings"), QByteArray("\"a\" = \"b\";"));
         QVERIFY(QFileInfo(d + "/Contents/Resources/Alias.car").isSymLink());
         QCOMPARE(QFile::symLinkTarget(d + "/Contents/Resources/Alias.car"), d + "/Contents/Resources/SystemAppearance.car");
-        QCOMPARE(int(modeOf(d + "/Contents/Resources/SystemAppearance.car")), 0755); // source 0755
+        QCOMPARE(int(modeOf(d + "/Contents/Resources/SystemAppearance.car")), 0644); // source 0755: the execute bits are dropped
         QCOMPARE(int(modeOf(d + "/Contents/Info.plist")), 0644);
         QCOMPARE(result.files, 4); QCOMPARE(result.symlinks, 1);
         QCOMPARE(names(s.prefix).filter("secret").size(), 0);
     }
-    void modeIsTheSourceModeWithoutSetuidStickyAndGroupOtherWrite() {
+    void modeIsTheSourceModeWithoutExecuteSetuidStickyAndGroupOtherWrite() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);
         const QString b = s.volume + "/" + Bundle + "/Contents/";
         QVERIFY(put(b + "suid", "x")); QVERIFY(::chmod(QFile::encodeName(b + "suid").constData(), 04755) == 0);
@@ -351,10 +351,10 @@ private slots:
             QVERIFY(::stat(QFile::encodeName(d + name).constData(), &st) == 0);
             QVERIFY2((st.st_mode & 07000) == 0, name);
         }
-        QCOMPARE(int(modeOf(d + "suid")), 0755);
-        QCOMPARE(int(modeOf(d + "sticky")), 0755);   // 01777 & 0755
+        QCOMPARE(int(modeOf(d + "suid")), 0644);   // 04755 & 0644
+        QCOMPARE(int(modeOf(d + "sticky")), 0644);   // 01777 & 0644
         QCOMPARE(int(modeOf(d + "private")), 0600);
-        QCOMPARE(int(modeOf(d + "groupw")), 0644);   // 0664 & 0755
+        QCOMPARE(int(modeOf(d + "groupw")), 0644);   // 0664 & 0644
     }
     void dryRunWritesNothingAndSourceIsUntouched() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);
@@ -499,6 +499,17 @@ private slots:
         Plan plan; QString error;
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, table(Bundle, Bundle, false)), qPrintable(error));
         QCOMPARE(plan.conflicts.size(), 1); QVERIFY(plan.requiredConflicts.isEmpty());
+    }
+    void aLinkConflictOfASecondResourceSharingTheDestinationIsNotRequired() {
+        QTemporaryDir t; const auto s = layout(t); bundle(s);
+        const QString parent = "System/Library/CoreServices";
+        QVERIFY(QDir().mkpath(s.prefix + "/" + parent));
+        QVERIFY(QFile::link("other", s.prefix + "/" + parent + "/L"));
+        const QList<Resource> two{{"a", Bundle, Bundle, true}, {"b", Bundle, Bundle, false, {{parent + "/L", "SystemAppearance.bundle"}}}};
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, two), qPrintable(error));
+        QVERIFY2(plan.conflicts.contains(parent + "/L"), qPrintable(plan.conflicts.join(",")));
+        QVERIFY2(plan.requiredConflicts.isEmpty(), qPrintable(plan.requiredConflicts.join(",")));
     }
     void sameSizeDifferentContentOrALongerFileIsAConflict() {
         QTemporaryDir t; const auto s = layout(t); bundle(s);

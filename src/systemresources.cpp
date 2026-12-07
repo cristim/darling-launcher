@@ -43,11 +43,7 @@ namespace {
 constexpr int kMaxDepth = 32;
 constexpr qint64 kBlock = 4096;
 
-QByteArray linkText(const QString &path) {
-    char buf[4096];
-    const ssize_t n = ::readlink(QFile::encodeName(path).constData(), buf, sizeof(buf));
-    return n > 0 && n < ssize_t(sizeof(buf)) ? QByteArray(buf, int(n)) : QByteArray();
-}
+using FrameworkResources::linkText;
 
 // A trimmed duplicate of the framework Walker (frameworkresources.cpp), kept apart: that one is private, filters by
 // framework layout and name, and exporting it would put the framework import's behavior at risk for one table.
@@ -62,6 +58,7 @@ public:
         if (seenDst != walkedDestinations.constEnd()) {
             if (seenDst.value() != r.source)
                 return fail(error, r.name + ": destination collides with another resource at " + r.destination);
+            srcRoot = r.source; required = r.required;
             for (const Link &link : r.links) if (!planLink(r.name, link)) return false;
             return true;
         }
@@ -179,7 +176,7 @@ private:
         const QFileInfo dest(prefix + '/' + dst);
         if (dest.isSymLink() || (dest.exists() && !dest.isFile())) conflict(dst);
         else if (!dest.exists()) {
-            plan->entries.append({Kind::File, dst, size, {}, quint32(st.st_mode & 0755), src == dst ? QString() : src});
+            plan->entries.append({Kind::File, dst, size, {}, quint32(st.st_mode & 0644), src == dst ? QString() : src});
             ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(FrameworkResources::onDiskBytes(size));
         } else if (dest.size() == size && FrameworkResources::sameContent(fd.fd, prefix, dst)) ++plan->alreadyPresent;
         else conflict(dst);

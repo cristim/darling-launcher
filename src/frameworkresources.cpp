@@ -21,13 +21,17 @@
 namespace FrameworkResources {
 qint64 onDiskBytes(qint64 size) { return (size + 4095) / 4096 * 4096 + (size == 0 ? 4096 : 0); }
 QByteArray readHead(int fd) {
-    char buf[8]; ssize_t n; // 8 bytes: "FasdUAS" is the longest magic
+    char buf[8]; ssize_t n; // 8 bytes: "FasdUAS" and "!<arch>\n" are the longest magics
     do n = ::pread(fd, buf, sizeof(buf), 0); while (n < 0 && errno == EINTR);
     return n > 0 ? QByteArray(buf, int(n)) : QByteArray();
 }
-bool isExecutableCode(const QByteArray &head) {
-    return MachO::hasMachOMagic(head) || head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS") || head.startsWith("!<arch>\n");
+namespace {
+// Compiled GPU code ("MTLB"), compiled AppleScript ("FasdUAS") and static archives ("!<arch>\n") are code as well; all need more than 4 bytes of head.
+bool isScriptOrCompiledCode(const QByteArray &head) {
+    return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS") || head.startsWith("!<arch>\n");
 }
+}
+bool isExecutableCode(const QByteArray &head) { return MachO::hasMachOMagic(head) || isScriptOrCompiledCode(head); }
 namespace {
 using LauncherCore::fail;
 using LauncherCore::within;
@@ -47,22 +51,17 @@ bool isCodeDir(const QString &name) {
     return std::any_of(kCodeDirs.begin(), kCodeDirs.end(), [&](const QString &d) { return d.compare(name, Qt::CaseInsensitive) == 0; }) || hasSuffix(name, kCodeDirSuffixes);
 }
 
-// Compiled GPU code ("MTLB"), compiled AppleScript ("FasdUAS") and static archives ("!<arch>\n") are code as well; all need more than 4 bytes of head.
-bool isScriptOrCompiledCode(const QByteArray &head) {
-    return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS") || head.startsWith("!<arch>\n");
-}
-
 QByteArray headOfPath(const QString &path) {
     const int fd = ::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return {};
     SafeFs::Fd guard(fd);
     return readHead(fd);
 }
+}
 QByteArray linkText(const QString &path) {
     char buf[4096];
     const ssize_t n = ::readlink(QFile::encodeName(path).constData(), buf, sizeof(buf));
     return n > 0 && n < ssize_t(sizeof(buf)) ? QByteArray(buf, int(n)) : QByteArray();
-}
 }
 // Byte-for-byte comparison of the open source file with a destination file of the same size. The destination is opened
 // the way every other prefix access is (no symlinks, regular files only, never blocking on a planted FIFO).
