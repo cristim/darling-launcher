@@ -39,9 +39,11 @@ bool isCodeDir(const QString &name) {
     return std::any_of(kCodeDirs.begin(), kCodeDirs.end(), [&](const QString &d) { return d.compare(name, Qt::CaseInsensitive) == 0; }) || hasSuffix(name, kCodeDirSuffixes);
 }
 
-// Compiled GPU code ("MTLB") and compiled AppleScript ("FasdUAS") are code as well; both need more than 4 bytes of head.
+// Compiled GPU code ("MTLB"), compiled AppleScript ("FasdUAS") and static archives ("!<arch>\n") are code as well; all need more than 4 bytes of head.
 constexpr int kHeadBytes = 8;
-bool isScriptOrCompiledCode(const QByteArray &head) { return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS"); }
+bool isScriptOrCompiledCode(const QByteArray &head) {
+    return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS") || head.startsWith("!<arch>\n");
+}
 
 QByteArray readHead(int fd) {
     char buf[kHeadBytes]; ssize_t n;
@@ -59,18 +61,21 @@ QByteArray linkText(const QString &path) {
     const ssize_t n = ::readlink(QFile::encodeName(path).constData(), buf, sizeof(buf));
     return n > 0 && n < ssize_t(sizeof(buf)) ? QByteArray(buf, int(n)) : QByteArray();
 }
-// Byte-for-byte comparison of the open source file with a destination file of the same size.
-bool sameContent(int sourceFd, const QString &destination) {
-    QFile other(destination);
-    if (!other.open(QIODevice::ReadOnly)) return false;
+// Byte-for-byte comparison of the open source file with a destination file of the same size. The destination is opened
+// the way every other prefix access is (no symlinks, regular files only, never blocking on a planted FIFO).
+bool sameContent(int sourceFd, const QString &prefix, const QString &rel) {
+    qint64 size = 0; QString err;
+    SafeFs::Fd other(SafeFs::openRead(prefix, rel, &size, &err));
+    if (other.fd < 0) return false;
     constexpr qint64 kChunk = 1 << 20;
-    QByteArray a(kChunk, Qt::Uninitialized);
+    QByteArray a(kChunk, Qt::Uninitialized), b(kChunk, Qt::Uninitialized);
     for (qint64 off = 0;;) {
-        const ssize_t n = ::pread(sourceFd, a.data(), size_t(kChunk), off);
-        if (n < 0 && errno == EINTR) continue;
+        ssize_t n;
+        do n = ::pread(sourceFd, a.data(), size_t(kChunk), off); while (n < 0 && errno == EINTR);
         if (n < 0) return false;
-        const QByteArray b = other.read(n);
-        if (b.size() != n || std::memcmp(a.constData(), b.constData(), size_t(n)) != 0) return false;
+        ssize_t m;
+        do m = ::pread(other.fd, b.data(), size_t(n), off); while (m < 0 && errno == EINTR);
+        if (m != n || std::memcmp(a.constData(), b.constData(), size_t(n)) != 0) return false;
         if (n == 0) return true;
         off += n;
     }
@@ -102,6 +107,7 @@ public:
                 unmatched.removeAll(base); // only a real directory counts: a link or file under that name is reported as unknown
                 if (!framework(rel, 0)) return false;
             }
+            if (unreadable) return false;
         }
         if (!any) return fail(error, "This macOS source has no System/Library/Frameworks or System/Library/PrivateFrameworks directory. Nothing to import.");
         if (!unmatched.isEmpty()) return fail(error, "No framework bundle with this name on the volume: " + unmatched.join(", "));
@@ -114,10 +120,14 @@ private:
     const Cancelled &cancelled;
     QString *error;
     const QStringList only;
+    mutable bool unreadable = false;
     QStringList unmatched; // names from `only` not seen yet
 
+    // A directory that cannot be read fails the whole plan: listing it as empty would create it empty and report success.
     QList<QFileInfo> entries(const QString &rel) const {
-        return QDir(volume + '/' + rel).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+        const QDir dir(volume + '/' + rel);
+        if (!dir.isReadable()) { if (!unreadable) { unreadable = true; fail(error, "Cannot read " + rel + " on the volume"); } return {}; }
+        return dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
     }
     bool checkDestinationParents(const QString &root) const {
         QString current = prefix;
@@ -147,7 +157,7 @@ private:
         const QFileInfo dest(prefix + '/' + rel);
         if (dest.isSymLink() || (dest.exists() && !dest.isFile())) plan->conflicts << rel;
         else if (!dest.exists()) { plan->entries.append({Kind::File, rel, size, {}}); ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(onDisk(size)); }
-        else if (dest.size() == size && sameContent(fd.fd, dest.filePath())) ++plan->alreadyPresent;
+        else if (dest.size() == size && sameContent(fd.fd, prefix, rel)) ++plan->alreadyPresent;
         else plan->conflicts << rel;
         return true;
     }

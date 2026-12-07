@@ -9,6 +9,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <unistd.h>
 
 using namespace FrameworkResources;
 
@@ -291,6 +292,31 @@ private slots:
         QVERIFY(link("Fake.framework", s.volume + "/System/Library/Frameworks/Alias.framework"));
         QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Flat"})); QVERIFY2(error.contains("Flat"), qPrintable(error));
         QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Alias"})); QVERIFY2(error.contains("Alias"), qPrintable(error));
+        QVERIFY(QDir(s.prefix).isEmpty());
+    }
+    void aStaticArchiveUnderADataNameIsNotCopied() {
+        QTemporaryDir t; const auto s = layout(t); QVERIFY(QDir().mkpath(s.prefix));
+        const QString res = s.volume + "/" + Fake + "/Resources";
+        QVERIFY(put(res + "/Info.plist", "<plist/>"));
+        QVERIFY(put(res + "/objects.dat", "!<arch>\nmember data"));
+        Plan plan; Result result; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
+        QCOMPARE(plan.skippedScripts, 1);
+        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY(QFile::exists(s.prefix + "/" + Fake + "/Resources/Info.plist"));
+        QVERIFY(!QFile::exists(s.prefix + "/" + Fake + "/Resources/objects.dat"));
+    }
+    void anUnreadableSourceDirectoryFailsTheWholePlan() {
+        if (::geteuid() == 0) QSKIP("running as root: chmod 000 does not stop root from reading the directory");
+        QTemporaryDir t; const auto s = layout(t); QVERIFY(QDir().mkpath(s.prefix));
+        const QString locked = s.volume + "/" + Fake + "/Resources/en.lproj";
+        QVERIFY(put(locked + "/Localizable.strings", "x"));
+        QVERIFY(QFile::setPermissions(locked, QFile::Permissions()));
+        Plan plan; QString error;
+        const bool ok = buildPlan(s.volume, s.prefix, &plan, &error);
+        QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); // let the temporary directory be removed
+        QVERIFY2(!ok, "a directory that cannot be read must fail the plan, not shrink it");
+        QVERIFY2(error.contains("en.lproj") && error.contains("Cannot read"), qPrintable(error));
         QVERIFY(QDir(s.prefix).isEmpty());
     }
     void cliOnly() {
