@@ -39,11 +39,9 @@ bool isCodeDir(const QString &name) {
     return std::any_of(kCodeDirs.begin(), kCodeDirs.end(), [&](const QString &d) { return d.compare(name, Qt::CaseInsensitive) == 0; }) || hasSuffix(name, kCodeDirSuffixes);
 }
 
-// Compiled GPU code ("MTLB"), compiled AppleScript ("FasdUAS") and static archives ("!<arch>\n") are code as well; all need more than 4 bytes of head.
+// Compiled GPU code ("MTLB") and compiled AppleScript ("FasdUAS") are code as well; both need more than 4 bytes of head.
 constexpr int kHeadBytes = 8;
-bool isScriptOrCompiledCode(const QByteArray &head) {
-    return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS") || head.startsWith("!<arch>\n");
-}
+bool isScriptOrCompiledCode(const QByteArray &head) { return head.startsWith("#!") || head.startsWith("MTLB") || head.startsWith("FasdUAS"); }
 
 QByteArray readHead(int fd) {
     char buf[kHeadBytes]; ssize_t n;
@@ -61,21 +59,18 @@ QByteArray linkText(const QString &path) {
     const ssize_t n = ::readlink(QFile::encodeName(path).constData(), buf, sizeof(buf));
     return n > 0 && n < ssize_t(sizeof(buf)) ? QByteArray(buf, int(n)) : QByteArray();
 }
-// Byte-for-byte comparison of the open source file with a destination file of the same size. The destination is opened
-// the way every other prefix access is (no symlinks, regular files only, never blocking on a planted FIFO).
-bool sameContent(int sourceFd, const QString &prefix, const QString &rel) {
-    qint64 size = 0; QString err;
-    SafeFs::Fd other(SafeFs::openRead(prefix, rel, &size, &err));
-    if (other.fd < 0) return false;
+// Byte-for-byte comparison of the open source file with a destination file of the same size.
+bool sameContent(int sourceFd, const QString &destination) {
+    QFile other(destination);
+    if (!other.open(QIODevice::ReadOnly)) return false;
     constexpr qint64 kChunk = 1 << 20;
-    QByteArray a(kChunk, Qt::Uninitialized), b(kChunk, Qt::Uninitialized);
+    QByteArray a(kChunk, Qt::Uninitialized);
     for (qint64 off = 0;;) {
-        ssize_t n;
-        do n = ::pread(sourceFd, a.data(), size_t(kChunk), off); while (n < 0 && errno == EINTR);
+        const ssize_t n = ::pread(sourceFd, a.data(), size_t(kChunk), off);
+        if (n < 0 && errno == EINTR) continue;
         if (n < 0) return false;
-        ssize_t m;
-        do m = ::pread(other.fd, b.data(), size_t(n), off); while (m < 0 && errno == EINTR);
-        if (m != n || std::memcmp(a.constData(), b.constData(), size_t(n)) != 0) return false;
+        const QByteArray b = other.read(n);
+        if (b.size() != n || std::memcmp(a.constData(), b.constData(), size_t(n)) != 0) return false;
         if (n == 0) return true;
         off += n;
     }
@@ -83,12 +78,11 @@ bool sameContent(int sourceFd, const QString &prefix, const QString &rel) {
 
 class Walker {
 public:
-    Walker(const QString &volume, const QString &prefix, Plan *plan, const Cancelled &cancelled, QString *error, const QStringList &only)
-        : volume(volume), prefix(prefix), plan(plan), cancelled(cancelled), error(error), only(only) {}
+    Walker(const QString &volume, const QString &prefix, Plan *plan, const Cancelled &cancelled, QString *error)
+        : volume(volume), prefix(prefix), plan(plan), cancelled(cancelled), error(error) {}
 
     bool run() {
         bool any = false;
-        unmatched = only;
         for (const char *rootName : kRoots) {
             const QString root = rootName;
             const QFileInfo source(volume + '/' + root);
@@ -99,18 +93,13 @@ public:
                 if (cancelled && cancelled()) return fail(error, "Cancelled");
                 const QString name = child.fileName();
                 if (!name.endsWith(".framework")) continue;
-                const QString base = name.chopped(int(strlen(".framework")));
-                if (!only.isEmpty() && !only.contains(base)) continue;
                 const QString rel = root + '/' + name;
                 if (child.isSymLink()) { if (!symlink(rel, root)) return false; continue; }
                 if (!child.isDir()) continue;
-                unmatched.removeAll(base); // only a real directory counts: a link or file under that name is reported as unknown
                 if (!framework(rel, 0)) return false;
             }
-            if (unreadable) return false;
         }
         if (!any) return fail(error, "This macOS source has no System/Library/Frameworks or System/Library/PrivateFrameworks directory. Nothing to import.");
-        if (!unmatched.isEmpty()) return fail(error, "No framework bundle with this name on the volume: " + unmatched.join(", "));
         return true;
     }
 
@@ -119,15 +108,9 @@ private:
     Plan *plan;
     const Cancelled &cancelled;
     QString *error;
-    const QStringList only;
-    mutable bool unreadable = false;
-    QStringList unmatched; // names from `only` not seen yet
 
-    // A directory that cannot be read fails the whole plan: listing it as empty would create it empty and report success.
     QList<QFileInfo> entries(const QString &rel) const {
-        const QDir dir(volume + '/' + rel);
-        if (!dir.isReadable()) { if (!unreadable) { unreadable = true; fail(error, "Cannot read " + rel + " on the volume"); } return {}; }
-        return dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
+        return QDir(volume + '/' + rel).entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System, QDir::Name);
     }
     bool checkDestinationParents(const QString &root) const {
         QString current = prefix;
@@ -157,7 +140,7 @@ private:
         const QFileInfo dest(prefix + '/' + rel);
         if (dest.isSymLink() || (dest.exists() && !dest.isFile())) plan->conflicts << rel;
         else if (!dest.exists()) { plan->entries.append({Kind::File, rel, size, {}}); ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(onDisk(size)); }
-        else if (dest.size() == size && sameContent(fd.fd, prefix, rel)) ++plan->alreadyPresent;
+        else if (dest.size() == size && sameContent(fd.fd, dest.filePath())) ++plan->alreadyPresent;
         else plan->conflicts << rel;
         return true;
     }
@@ -251,10 +234,10 @@ private:
 
 }
 
-bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString *error, const Cancelled &cancelled, const QStringList &only) {
+bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString *error, const Cancelled &cancelled) {
     *plan = Plan();
     if (!LauncherCore::validateLocations(volume, prefix, error)) return false;
-    if (!Walker(volume, prefix, plan, cancelled, error, only).run()) return false;
+    if (!Walker(volume, prefix, plan, cancelled, error).run()) return false;
     plan->availableBytes = QStorageInfo(prefix).bytesAvailable();
     return true;
 }
@@ -315,9 +298,6 @@ bool copyFile(const QString &volume, const QString &prefix, const Entry &entry, 
         // flushed before the rename, so a crash cannot leave an empty file under the final name
         if (::fdatasync(out.fd) != 0 && errno != EINVAL) ok = fail(error, "Cannot flush " + entry.rel + ": " + strerror(errno));
     }
-    // the bytes that were written, not the ones that were planned: a writable source may have changed while it was copied
-    const QByteArray written = readHead(out.fd);
-    if (ok && (MachO::hasMachOMagic(written) || isScriptOrCompiledCode(written))) ok = fail(error, entry.rel + " is executable code; it changed while it was copied. Nothing more was copied.");
     if (!ok) { QString ignored; SafeFs::removeFile(prefix, dir + '/' + part, &ignored); return false; }
     QString renameError;
     if (!SafeFs::renameInDir(prefix, dir, part, leaf, &renameError, true)) {
@@ -338,7 +318,8 @@ bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, R
     const qint64 available = QStorageInfo(prefix).bytesAvailable();
     if (available < 0) return fail(error, "Cannot determine the free space of the prefix; nothing was copied.");
     if (qint64(plan.bytes) + Plan::kReserveBytes > available)
-        return fail(error, "Not enough free space: the import needs about " + formatBytes(plan.bytes) + " on disk plus a 512 MiB reserve, and the prefix has " + formatBytes(quint64(available)) + " free. Nothing was copied.");
+        return fail(error, "Not enough free space: the import needs " + formatBytes(plan.bytes) + " plus a " + formatBytes(Plan::kReserveBytes) +
+                           " reserve, and the prefix has " + formatBytes(quint64(available)) + " free. Nothing was copied.");
     int done = 0;
     for (const Entry &entry : plan.entries) {
         if (cancelled && cancelled()) return fail(error, "Cancelled after " + QString::number(done) + " of " + QString::number(plan.entries.size()) + " items; run the import again to resume.");

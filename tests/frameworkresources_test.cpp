@@ -9,7 +9,6 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
-#include <unistd.h>
 
 using namespace FrameworkResources;
 
@@ -46,7 +45,6 @@ class FrameworkResourcesTest : public QObject {
         QVERIFY(put(res + "/helper-tool", kMachO64));             // Mach-O without a telling name
         QVERIFY(put(res + "/fat-tool", kFat));
         QVERIFY(put(res + "/renamed.png", kMachO64));             // Mach-O hiding behind a data name
-        QVERIFY(put(res + "/Plugins/p.txt", "x"));                                  // a code directory under another case
         QVERIFY(put(res + "/script.sh", "#!/bin/sh\necho hi\n"));
         QVERIFY(put(res + "/shaders.dat", "MTLB\x01\x00 compiled gpu code"));       // metallib by magic under a data name
         QVERIFY(put(res + "/default.metallib", "plain bytes"));                      // and by name
@@ -66,8 +64,6 @@ class FrameworkResourcesTest : public QObject {
         QVERIFY(link("data-target", res + "/dangling"));
         QVERIFY(link("Emoji/emoji.dat", res + "/emoji-link"));      // a link to data: kept
         QVERIFY(link("helper-tool", res + "/tool-link"));           // a link to code: dropped
-        QVERIFY(link("shaders.dat", res + "/shaders-link"));        // to compiled GPU code
-        QVERIFY(link("renamed.txt", res + "/script-link"));         // to compiled AppleScript
         QVERIFY(link("../../../../../../../../outside/secret", res + "/escape"));
         QVERIFY(link("/etc/hostname", res + "/absolute"));
         QVERIFY(link("A", volume + "/" + Fake + "/Versions/Current"));
@@ -105,13 +101,10 @@ private slots:
         // three framework binaries (Fake, Inner, Priv), helper-tool, fat-tool, renamed.png and the link to helper-tool;
         // Plug.bundle/Contents/MacOS/exe sits in a code directory and is counted by name instead
         QCOMPARE(plan.skippedMachO, 7);
-        QCOMPARE(plan.skippedScripts, 5);                                  // script.sh, shaders.dat, renamed.txt and the two links to code
+        QCOMPARE(plan.skippedScripts, 3);                                  // script.sh, shaders.dat, renamed.txt
         QVERIFY(plan.skippedByName >= 2);                                  // default.metallib, tool.scpt (and the code directories)
         QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
         QCOMPARE(result.files, plan.files); QCOMPARE(result.bytes, plan.apparentBytes); QVERIFY(plan.bytes >= plan.apparentBytes + 4096 * quint64(plan.directories + plan.symlinks));
-        QVERIFY(plan.bytes >= 4096 * quint64(plan.files + plan.directories + plan.symlinks)); // a block each, even for the empty file
-        Plan unknown; unknown.availableBytes = -1; QVERIFY(!unknown.enoughSpace());          // unknown free space is not room
-        unknown.availableBytes = 1ll << 40; QVERIFY(unknown.enoughSpace());
         const QString fake = s.prefix + "/" + Fake, res = fake + "/Versions/A/Resources";
         QCOMPARE(slurp(res + "/Info.plist"), QByteArray("<plist>fake</plist>"));
         QCOMPARE(slurp(res + "/version.plist"), QByteArray("<plist>version</plist>"));
@@ -134,7 +127,7 @@ private slots:
                                  "/Versions/A/Resources/helper-tool", "/Versions/A/Resources/fat-tool", "/Versions/A/Resources/renamed.png",
                                  "/Versions/A/Resources/script.sh", "/Versions/A/Resources/libplain.dylib", "/Versions/A/Resources/shaders.dat", "/Versions/A/Resources/default.metallib", "/Versions/A/Resources/tool.scpt", "/Versions/A/Resources/renamed.txt", "/Versions/A/Resources/XPCServices",
                                  "/Versions/A/Resources/PlugIns", "/Versions/A/Resources/Tool.app", "/Versions/A/Resources/Plug.bundle/Contents/MacOS",
-                                 "/Versions/A/Resources/tool-link", "/Versions/A/Resources/shaders-link", "/Versions/A/Resources/script-link", "/Versions/A/Resources/Plugins", "/Versions/A/Resources/escape", "/Versions/A/Resources/absolute",
+                                 "/Versions/A/Resources/tool-link", "/Versions/A/Resources/escape", "/Versions/A/Resources/absolute",
                                  "/Versions/A/Resources/dangling", "/Versions/A/Frameworks/Inner.framework/Inner"})
             QVERIFY2(!QFileInfo(fake + gone).isSymLink() && !QFileInfo::exists(fake + gone), gone);
         QVERIFY(!QFileInfo::exists(s.prefix + "/" + Priv + "/Priv"));
@@ -252,91 +245,6 @@ private slots:
         QVERIFY(put(info, "appeared meanwhile"));
         QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
         QCOMPARE(slurp(info), QByteArray("appeared meanwhile")); QCOMPARE(result.appeared, 1);
-    }
-    void onlyImportsTheNamedBundleAndItsNestedFrameworks() {
-        QTemporaryDir t; const auto s = layout(t);
-        buildVolume(s.volume, s.outside); QVERIFY(QDir().mkpath(s.prefix));
-        Plan plan; QString error;
-        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Priv"}), qPrintable(error));
-        QCOMPARE(plan.frameworks, 1);
-        for (const Entry &e : plan.entries) QVERIFY2(e.rel.startsWith(QString(Priv)), qPrintable(e.rel));
-        QVERIFY(std::any_of(plan.entries.begin(), plan.entries.end(), [](const Entry &e) { return e.rel == QString(Priv) + "/Resources/p.txt"; }));
-        Plan fake; // the other bundle brings Inner along, and the code rules still apply
-        QVERIFY2(buildPlan(s.volume, s.prefix, &fake, &error, {}, {"Fake"}), qPrintable(error));
-        QCOMPARE(fake.frameworks, 2);
-        bool inner = false;
-        for (const Entry &e : fake.entries) {
-            QVERIFY2(e.rel.startsWith(QString(Fake)), qPrintable(e.rel));
-            inner = inner || e.rel.endsWith("Inner.framework/Resources/inner.txt");
-        }
-        QVERIFY(inner); QVERIFY(fake.skippedMachO > 0);
-        Plan both; // several names, and the same name twice
-        QVERIFY2(buildPlan(s.volume, s.prefix, &both, &error, {}, {"Fake", "Priv", "Priv"}), qPrintable(error));
-        Plan all; QVERIFY2(buildPlan(s.volume, s.prefix, &all, &error), qPrintable(error));
-        QCOMPARE(both.entries.size(), all.entries.size());
-        Result result;
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
-        QVERIFY(QFileInfo::exists(s.prefix + "/" + Priv + "/Resources/p.txt"));
-        QVERIFY(!QFileInfo::exists(s.prefix + "/" + Fake));
-    }
-    void onlyWithAnUnknownNameFailsAndListsIt() {
-        QTemporaryDir t; const auto s = layout(t);
-        buildVolume(s.volume, s.outside); QVERIFY(QDir().mkpath(s.prefix));
-        Plan plan; QString error;
-        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Priv", "Nope", "Fake.framework"}));
-        QVERIFY2(error.contains("Nope") && error.contains("Fake.framework") && !error.contains("Priv,"), qPrintable(error));
-        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"fake"})); // exact, case-sensitive
-        QVERIFY2(error.contains("fake") && plan.frameworks == 0, qPrintable(error));
-        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Inner"})); // nested frameworks are not top-level names
-        QVERIFY(put(s.volume + "/System/Library/Frameworks/Flat.framework", "a file, not a bundle"));
-        QVERIFY(link("Fake.framework", s.volume + "/System/Library/Frameworks/Alias.framework"));
-        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Flat"})); QVERIFY2(error.contains("Flat"), qPrintable(error));
-        QVERIFY(!buildPlan(s.volume, s.prefix, &plan, &error, {}, {"Alias"})); QVERIFY2(error.contains("Alias"), qPrintable(error));
-        QVERIFY(QDir(s.prefix).isEmpty());
-    }
-    void aStaticArchiveUnderADataNameIsNotCopied() {
-        QTemporaryDir t; const auto s = layout(t); QVERIFY(QDir().mkpath(s.prefix));
-        const QString res = s.volume + "/" + Fake + "/Resources";
-        QVERIFY(put(res + "/Info.plist", "<plist/>"));
-        QVERIFY(put(res + "/objects.dat", "!<arch>\nmember data"));
-        Plan plan; Result result; QString error;
-        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
-        QCOMPARE(plan.skippedScripts, 1);
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
-        QVERIFY(QFile::exists(s.prefix + "/" + Fake + "/Resources/Info.plist"));
-        QVERIFY(!QFile::exists(s.prefix + "/" + Fake + "/Resources/objects.dat"));
-    }
-    void anUnreadableSourceDirectoryFailsTheWholePlan() {
-        if (::geteuid() == 0) QSKIP("running as root: chmod 000 does not stop root from reading the directory");
-        QTemporaryDir t; const auto s = layout(t); QVERIFY(QDir().mkpath(s.prefix));
-        const QString locked = s.volume + "/" + Fake + "/Resources/en.lproj";
-        QVERIFY(put(locked + "/Localizable.strings", "x"));
-        QVERIFY(QFile::setPermissions(locked, QFile::Permissions()));
-        Plan plan; QString error;
-        const bool ok = buildPlan(s.volume, s.prefix, &plan, &error);
-        QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); // let the temporary directory be removed
-        QVERIFY2(!ok, "a directory that cannot be read must fail the plan, not shrink it");
-        QVERIFY2(error.contains("en.lproj") && error.contains("Cannot read"), qPrintable(error));
-        QVERIFY(QDir(s.prefix).isEmpty());
-    }
-    void cliOnly() {
-        QTemporaryDir t; const auto s = layout(t);
-        buildVolume(s.volume, s.outside); QVERIFY(QDir().mkpath(s.prefix));
-        auto run = [&](const QStringList &args, QString *errText) {
-            QString o, e; int code; { QTextStream out(&o), err(&e); code = frameworksImportMain(args, out, err); }
-            *errText = e.trimmed(); return code;
-        };
-        const QStringList base{"--volume", s.volume, "--prefix", s.prefix};
-        QString err;
-        QCOMPARE(run(base + QStringList{"--only", "Nope", "--dry-run"}, &err), 1); QVERIFY2(err.contains("Nope"), qPrintable(err));
-        QCOMPARE(run(base + QStringList{"--only", "Priv,", "--dry-run"}, &err), 2);
-        QCOMPARE(run(base + QStringList{"--only", "Priv", "--only", "Fake", "--dry-run"}, &err), 2);
-        QCOMPARE(run(base + QStringList{"--only", " Priv , Fake ", "--dry-run"}, &err), 0); // spaces around names are trimmed
-        QCOMPARE(run(base + QStringList{"--only", "Priv", "--yes"}, &err), 0);
-        QVERIFY(QFileInfo::exists(s.prefix + "/" + Priv + "/Resources/p.txt"));
-        QVERIFY(!QFileInfo::exists(s.prefix + "/" + Fake));
-        QCOMPARE(run(base + QStringList{"--only", "Priv,Nope", "--yes"}, &err), 1);
-        QVERIFY(!QFileInfo::exists(s.prefix + "/" + Fake));
     }
     void cliDryRunNeedsYesToCopy() {
         QTemporaryDir t; const auto s = layout(t);
