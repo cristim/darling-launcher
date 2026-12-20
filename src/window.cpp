@@ -599,7 +599,7 @@ void Window::importFrameworkResources() {
         if (plan->entries.isEmpty()) { stop("Framework resources are already present; nothing to copy.", false); return; }
         if (!plan->enoughSpace()) { stop("Not enough free space in the prefix.\n\n" + summary, true); return; }
         const auto answer = QMessageBox::question(this, "Import framework resources",
-            "Copy framework resource files (about " + FrameworkResources::formatBytes(plan->bytes) + " on disk) from the macOS volume into the prefix?\n\n" + summary +
+            "Copy " + FrameworkResources::formatBytes(plan->bytes) + " of framework resource files from the macOS volume into the prefix?\n\n" + summary +
             "\nExisting files in the prefix are never replaced. No executable code is copied.");
         if (answer != QMessageBox::Yes) { stop("Framework resource import cancelled; nothing was copied.", false); return; }
         auto *copy = new QFutureWatcher<Copy>(this);
