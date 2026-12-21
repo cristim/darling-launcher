@@ -2,7 +2,11 @@
 #include "manifest.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
@@ -29,6 +33,29 @@ struct Scan {
         ok = Manifest::scan(root, options, [this](const Entry &e) { entries.insert(e.path, e); return true; }, &problems, &error);
     }
 };
+auto produce(const QVector<Entry> &entries) {
+    return [entries](const Manifest::Sink &sink) {
+        for (const Entry &e : entries)
+            if (!sink(e)) return false;
+        return true;
+    };
+}
+auto scanned(const QString &root, const Manifest::ScanOptions &options, QString *error) {
+    return [root, options, error](const Manifest::Sink &sink) {
+        QVector<Manifest::Problem> problems;
+        return Manifest::scan(root, options, sink, &problems, error);
+    };
+}
+bool ignore(const Entry &) { return true; }
+Entry fileEntry(const QByteArray &path) {
+    Entry e;
+    e.path = path; e.mode = S_IFREG | 0644;
+    return e;
+}
+// Body lines plus a trailer that matches them, so only the rule under test can reject the file.
+QByteArray sealed(const QByteArray &body, int count) {
+    return body + QJsonDocument(QJsonObject{{"entries", count}, {"sha256", QString(sha(body))}}).toJson(QJsonDocument::Compact) + '\n';
+}
 qint64 memoryKiB(const char *key) {
     const QByteArray status = slurp("/proc/self/status");
     const int at = status.indexOf(key);
@@ -40,6 +67,9 @@ class ManifestTest : public QObject {
     Q_OBJECT
     QScopedPointer<QTemporaryDir> dir;
     QString root, out;
+    bool loads(const QByteArray &bytes, QString *error) {
+        return put(out + "/m", bytes) && Manifest::load(out, "m", ignore, error);
+    }
 private slots:
     void init() {
         dir.reset(new QTemporaryDir);
@@ -217,6 +247,137 @@ private slots:
         QCOMPARE(s.error, QString("Cancelled"));
         QVERIFY(s.entries.isEmpty());
         QVERIFY(s.problems.isEmpty());
+    }
+    void roundTripKeepsBytesAndReservedFields() {
+        const QByteArray odd("n\xff\xfe \n\"%"), target("..\x80/t");
+        QVERIFY(put(root + "/plain", "p"));
+        const int fd = ::open((native(root) + "/" + odd).constData(), O_WRONLY | O_CREAT, 0600);
+        QVERIFY(fd >= 0);
+        ::close(fd);
+        QVERIFY(::symlink(target.constData(), (native(root) + "/l").constData()) == 0);
+        Scan s(root);
+        QVERIFY2(s.ok, qPrintable(s.error));
+        QVERIFY(s.entries.contains(odd));
+        Entry &plain = s.entries["plain"];
+        plain.cls = Manifest::Class::Library;
+        plain.neededBy = QJsonArray{"App.app"};
+        plain.mtimeNs = Q_INT64_C(1790000000123456789); // not representable as a double
+        plain.rdev = 259;
+        QString error;
+        QByteArray written, read;
+        QVector<Entry> entries;
+        for (const QByteArray &key : {QByteArray("l"), odd, QByteArray("plain")}) entries << s.entries[key];
+        QVERIFY2(Manifest::save(out, "sub/m", produce(entries), &error, &written), qPrintable(error));
+        QVector<Entry> back;
+        QVERIFY2(Manifest::load(out, "sub/m", [&](const Entry &e) { back << e; return true; }, &error, &read), qPrintable(error));
+        QCOMPARE(read, written);
+        QCOMPARE(written, sha(slurp(out + "/sub/m")));
+        QCOMPARE(back.size(), 3);
+        QCOMPARE(back[0].target, target);
+        QCOMPARE(back[1].path, odd);
+        QCOMPARE(back[2].cls, Manifest::Class::Library);
+        QCOMPARE(back[2].neededBy, QJsonValue(QJsonArray{"App.app"}));
+        QCOMPARE(back[2].mtimeNs, plain.mtimeNs);
+        QCOMPARE(back[2].ctimeNs, plain.ctimeNs);
+        QCOMPARE(back[2].inode, plain.inode);
+        QCOMPARE(back[2].rdev, quint64(259));
+        QCOMPARE(back[2].mode, plain.mode);
+        QCOMPARE(back[2].uid, plain.uid);
+        QCOMPARE(back[2].sha256, plain.sha256);
+    }
+    void saveIsPrivateAndAtomic() {
+        QString error;
+        QVERIFY2(Manifest::save(out, "m", produce({fileEntry("a")}), &error), qPrintable(error));
+        struct stat st;
+        QVERIFY(::stat(native(out + "/m").constData(), &st) == 0);
+        QCOMPARE(st.st_mode & 07777, 0600u);
+        const QByteArray old = slurp(out + "/m");
+        QVERIFY(!Manifest::save(out, "m", [](const Manifest::Sink &sink) { sink(fileEntry("b")); return false; }, &error));
+        QCOMPARE(slurp(out + "/m"), old);
+        // a scan with problems must not replace a good manifest
+        QVERIFY(put(root + "/a", "a") && put(root + "/b", "b"));
+        Manifest::ScanOptions options;
+        options.afterStatx = [](const QByteArray &path, struct statx &sx) { if (path == "a") ++sx.stx_mnt_id; };
+        QVERIFY(!Manifest::save(out, "m", scanned(root, options, &error), &error));
+        QVERIFY2(error.contains("could not be scanned"), qPrintable(error));
+        QCOMPARE(slurp(out + "/m"), old);
+        QCOMPARE(QDir(out).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"m"});
+    }
+    void saveRefusesBadPaths() {
+        QString error;
+        for (const QVector<Entry> &entries : {QVector<Entry>{fileEntry("a"), fileEntry("a")}, QVector<Entry>{fileEntry("b"), fileEntry("a")},
+                                              QVector<Entry>{fileEntry("../a")}, QVector<Entry>{fileEntry("/a")}}) {
+            QVERIFY(!Manifest::save(out, "m", produce(entries), &error));
+            QVERIFY(!QFile::exists(out + "/m"));
+        }
+    }
+    void walkOrderIsAccepted() {
+        QVERIFY(QDir().mkpath(root + "/a") && put(root + "/a/z", "1") && put(root + "/a.b", "2") && put(root + "/a-", "3"));
+        QString error;
+        QVERIFY2(Manifest::save(out, "m", scanned(root, {}, &error), &error), qPrintable(error));
+        QVERIFY2(Manifest::load(out, "m", ignore, &error), qPrintable(error));
+    }
+    void loadRefusesDamagedFiles() {
+        QString error;
+        QVERIFY(Manifest::save(out, "m", produce({fileEntry("a"), fileEntry("b")}), &error));
+        const QByteArray good = slurp(out + "/m");
+        QVERIFY(loads(good, &error));
+        const QList<QByteArray> lines = good.split('\n');
+        const QByteArray header = lines[0] + '\n', a = lines[1] + '\n', b = lines[2] + '\n', trailer = lines[3] + '\n';
+
+        QByteArray future = header;
+        future.replace("\"version\":1", "\"version\":2");
+        QVERIFY(!loads(sealed(future + a + b, 2), &error));
+        QCOMPARE(error, QString("Unknown manifest version"));
+        for (const int cut : {0, int(header.size()), int(good.size() - trailer.size()), int(good.size() - 1)})
+            QVERIFY2(!loads(good.left(cut), &error), qPrintable(QString::number(cut)));
+        QByteArray flipped = good;
+        flipped.replace("\"path\":\"b\"", "\"path\":\"c\"");
+        QVERIFY(!loads(flipped, &error));
+        QVERIFY(!loads(header + a + trailer, &error));
+        QVERIFY(!loads(good + a, &error));
+        QVERIFY(!loads(sealed(header + a + b, 3), &error));
+        QVERIFY(!loads(sealed(header + a + a, 2), &error));
+        QCOMPARE(error, QString("Manifest has a duplicate or misordered path"));
+        QByteArray escape = a;
+        escape.replace("\"path\":\"a\"", "\"path\":\"../a\"");
+        QVERIFY(!loads(sealed(header + escape, 1), &error));
+        QCOMPARE(error, QString("Manifest has an invalid entry: bad path"));
+        // fields a newer version might add, in each kind of line
+        QByteArray extra = a;
+        extra.replace("{", "{\"acl\":1,");
+        QVERIFY(!loads(sealed(header + extra, 1), &error));
+        QCOMPARE(error, QString("Manifest has an invalid entry: unknown field acl"));
+        QByteArray head = header;
+        head.replace("{", "{\"acl\":1,");
+        QVERIFY(!loads(sealed(head + a, 1), &error));
+        QCOMPARE(error, QString("Manifest header has an unknown field acl"));
+        QByteArray tail = sealed(header + a, 1).mid(header.size() + a.size());
+        tail.replace("{", "{\"acl\":1,");
+        QVERIFY(!loads(header + a + tail, &error));
+        QCOMPARE(error, QString("Manifest trailer has an unknown field acl"));
+    }
+    void boundedMemoryOnALargeTree() {
+        constexpr int dirs = 440, files = 99; // 44,000 entries, the files empty so the test writes no data
+        for (int d = 0; d < dirs; ++d) {
+            const QString sub = root + QString("/usr-lib-directory-%1").arg(d, 4, 10, QChar('0'));
+            QVERIFY(QDir().mkdir(sub));
+            for (int f = 0; f < files; ++f) QVERIFY(put(sub + QString("/a-reasonably-long-file-name-%1.dylib").arg(f), {}));
+        }
+        QVERIFY(put("/proc/self/clear_refs", "5")); // resets the peak
+        const qint64 start = memoryKiB("VmRSS:");
+        QString error;
+        QElapsedTimer timer;
+        timer.start();
+        QVERIFY2(Manifest::save(out, "m", scanned(root, {}, &error), &error), qPrintable(error));
+        const qint64 saveMs = timer.restart();
+        int count = 0;
+        QVERIFY2(Manifest::load(out, "m", [&](const Entry &) { ++count; return true; }, &error), qPrintable(error));
+        const qint64 loadMs = timer.elapsed(), grownKiB = memoryKiB("VmHWM:") - start;
+        QCOMPARE(count, dirs * (files + 1));
+        qInfo("entries %d, scan+save %lld ms, load %lld ms, peak growth %lld KiB, manifest %lld bytes", count,
+              saveMs, loadMs, grownKiB, QFileInfo(out + "/m").size());
+        QVERIFY2(grownKiB < 8 * 1024, "streaming must not hold the manifest in memory");
     }
 };
 QTEST_GUILESS_MAIN(ManifestTest)

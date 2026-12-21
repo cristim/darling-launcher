@@ -8,7 +8,7 @@
 #include <functional>
 #include <sys/stat.h>
 
-// File manifest of a runtime or a prefix: a no-follow scan.
+// File manifest of a runtime or a prefix: a no-follow scan and its on-disk form.
 namespace Manifest {
 enum class Type { File, Directory, Link, Other };
 enum class Class { None, App, Library, Runtime, Other };
@@ -47,4 +47,11 @@ struct ScanOptions {
 // while it or its subtree is read fails the scan, but an entry moved ahead of the walk can still be missed. An entry that cannot be read completely and unchanged goes to *problems, the walk continues, and the
 // result is false, so a partial scan is never saved.
 bool scan(const QString &root, const ScanOptions &options, const Sink &sink, QVector<Problem> *problems, QString *error);
+
+// Atomically writes <root>/<relPath> (mode 0600) from whatever `produce` sends to its sink, typically scan().
+// Nothing is replaced when produce returns false. *sha256 is the digest of the file written.
+bool save(const QString &root, const QString &relPath, const std::function<bool(const Sink &)> &produce,
+          QString *error, QByteArray *sha256 = nullptr);
+// Streams a saved manifest. Entries are provisional until this returns true: damage can show only at the end.
+bool load(const QString &root, const QString &relPath, const Sink &sink, QString *error, QByteArray *sha256 = nullptr);
 }
