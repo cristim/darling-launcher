@@ -18,14 +18,19 @@ def emit(kind, **fields):
     print(json.dumps({"event": kind, **fields}), flush=True)
 
 
+def on_hardware_bus(item):
+    # Root parses these filesystems, and anyone can attach a loop device holding an image of their choosing.
+    # Loop, zram, nbd, md and device-mapper nodes report no bus below "block"; a missing value fails closed.
+    kind = item.get("type")
+    # A disk with children is partitioned or held by another device, so its whole node is not offered.
+    return (kind == "part" or kind == "disk" and not item.get("children")) and ":" in (item.get("subsystems") or "")
+
+
 def partitions(document):
     result = []
     def collect(items):
         for item in items:
-            # Root parses these filesystems, and anyone can attach a loop device holding an image of their choosing.
-            if item.get("type") == "loop":
-                continue
-            if item.get("fstype") in ("apfs", "hfs", "hfsplus"):
+            if on_hardware_bus(item) and item.get("fstype") in ("apfs", "hfs", "hfsplus"):
                 result.append(item)
             collect(item.get("children", []))
     collect(document.get("blockdevices", []))
@@ -226,12 +231,17 @@ def mount_batch(options, uid, gid, run_command=run, emit_event=emit, check_devic
 
 
 def mount_volumes(root, root_fd, options, uid, gid, run_command, emit_event, check_device):
-    inventory = partitions(json.loads(run_command(["/usr/bin/lsblk", "--json", "--output", "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS"])))
+    inventory = partitions(json.loads(run_command(["/usr/bin/lsblk", "--json", "--output", "NAME,PATH,TYPE,SUBSYSTEMS,FSTYPE,LABEL,MOUNTPOINTS"])))
     selected, index, kernel = getattr(options, "device", None), getattr(options, "volume", None), getattr(options, "kernel", False)
     if selected is not None:
         inventory = [p for p in inventory if p.get("path") == selected]
         if not inventory:
-            raise ValueError(f"{selected} is not a detected APFS/HFS partition")
+            raise ValueError(f"{selected} is not a detected APFS/HFS partition or disk")
+    else:
+        # An unpartitioned disk is mounted only when it is selected.
+        for disk in [p for p in inventory if p.get("type") == "disk"]:
+            emit_event("skip", device=disk.get("path", ""), reason="Unpartitioned disk; select it to mount it")
+            inventory.remove(disk)
     existing = mounted_records(run_command)
     owned = []
     for partition in inventory:

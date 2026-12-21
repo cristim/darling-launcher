@@ -89,7 +89,7 @@ darling-launcher system-resources-import --volume /path/to/macos --prefix /path/
 
 **Finding what a guest app needs.** A guest app that cannot find a resource says so in the Darling log, with lines such as `Resource lookup ... Request : X type: bundle Result : None` or `Couldn't locate catalog at path ...`. Read the name or path in the line, find it on your macOS volume (a bundle that is a symlink there, such as one under `System/Library/CoreServices`, usually points into a framework `Resources` folder: import that real path, not the link), and add that absolute path with `--path`, the list file or **Add path...**. If the app looks the data up through a framework's `Resources` directory, add the framework's `Versions/Current` and `Resources` links with `--link`. Run again; repeat until the lookups succeed. Only data is imported: a path that is code is refused.
 
-**Mount macOS source** lists detected APFS/HFS partitions using `lsblk`. Choose a partition, a kernel driver or APFS FUSE, and an APFS volume index (required for the kernel driver). It runs the same root-owned helper as the batch mount (`tools/mount-macos.py --device ... --volume ... [--kernel]`) through `pkexec`, which mounts under `/run/darling-launcher/<uid>/` with read-only, nodev, nosuid and noexec options. The kernel path requires an installed filesystem module; APFS FUSE requires `apfs-fuse`. Authorization cancellation and denial stop the action. The source field is updated only after verifying the mount and macOS layout. You can explicitly unmount a source the helper mounted during this launcher session (only mount points under that root-owned directory are accepted); it is not unmounted on exit. Encrypted APFS unlocking is outside this workflow. Driver option references: [APFS FUSE](https://github.com/sgan81/apfs-fuse) and [Linux APFS](https://github.com/eafer/linux-apfs-rw).
+**Mount macOS source** lists APFS/HFS partitions detected by `lsblk`. Only partitions and unpartitioned disks on a hardware bus (the `SUBSYSTEMS` column names one beyond `block`, as for NVMe, SATA, USB or virtio) are offered or mounted, also when selected with `--device`: loop, nbd, zram, md, LVM and crypt devices and devices without that value are ignored. **Mount all** takes partitions only; select an unpartitioned disk to mount it. Choose a partition, a kernel driver or APFS FUSE, and an APFS volume index (required for the kernel driver). It runs the same root-owned helper as the batch mount (`tools/mount-macos.py --device ... --volume ... [--kernel]`) through `pkexec`, which mounts under `/run/darling-launcher/<uid>/` with read-only, nodev, nosuid and noexec options. The kernel path requires an installed filesystem module; APFS FUSE requires `apfs-fuse`. Authorization cancellation and denial stop the action. The source field is updated only after verifying the mount and macOS layout. You can explicitly unmount a source the helper mounted during this launcher session (only mount points under that root-owned directory are accepted); it is not unmounted on exit. Encrypted APFS unlocking is outside this workflow. Driver option references: [APFS FUSE](https://github.com/sgan81/apfs-fuse) and [Linux APFS](https://github.com/eafer/linux-apfs-rw).
 
 The source browser reads bundle display names, `CFBundleIconFile` resources and total file sizes in the background. List view uses 32-pixel icons and shows sizes in decimal units; grid view uses 64-pixel icons. Ctrl+A, Ctrl-click and Shift-click select sets. Drag a set into the imported-apps area or use **Import selected apps**. Missing or unreadable icon resources use a generic icon; no executable code is read to obtain icons.
 
@@ -255,7 +255,7 @@ This does not install over the system runtime or change other checkouts.
 ### Mount every detected macOS volume
 
 **Settings → Mount macOS source… → Mount all detected volumes read-only** scans
-APFS/HFS partitions detected by `lsblk`. For APFS it uses `apfsutil` metadata to
+APFS/HFS partitions on a hardware bus, detected by `lsblk`. For APFS it uses `apfsutil` metadata to
 obtain actual volume indices, then mounts each unencrypted volume with APFS FUSE.
 It does not guess indices or unlock FileVault. The complete batch uses one `pkexec` authorization request and
 `ro,nodev,nosuid,noexec`; cancelling or denying authorization stops the batch.
@@ -358,8 +358,8 @@ only for step 2.
    `apfs-fuse -o allow_other,uid=<you>,gid=<you> -v <index> <partition> /run/darling-launcher/<uid>/macos-preboot`.
    The partition and volume index are found by running `apfsutil` on APFS partitions
    of real disks that no other driver has mounted (volumes of the same container that
-   apfs-fuse already mounted, for example by the batch action, are fine) (loop devices and other non-disk parents are never examined, even when
-   selected) and selecting the volume named `Preboot`. Select a partition to restrict the
+   apfs-fuse already mounted, for example by the batch action, are fine) (only partitions on a hardware bus are examined, so never a loop
+   or device-mapper device, even when selected) and selecting the volume named `Preboot`. Select a partition to restrict the
    search to it. A Preboot mount whose apfs-fuse daemon has died is unmounted and replaced in
    the same request.
 2. As you, without privileges, it mounts

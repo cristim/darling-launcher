@@ -27,6 +27,7 @@
 #include <QVBoxLayout>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 
 namespace {
 // Test builds run user-owned fake helpers; production accepts only root-owned ones.
@@ -99,6 +100,9 @@ MountDialog::MountDialog(QWidget *parent, std::function<QList<SourceMount>()> pr
     allButton = new QPushButton("Mount all detected volumes read-only"); allButton->setObjectName("mountAllVolumes"); actions->addWidget(allButton);
     connect(allButton, &QPushButton::clicked, this, [this] {
         if (detected.isEmpty()) { output->append("No macOS partitions detected. Refresh first."); return; }
+        if (std::all_of(detected.cbegin(), detected.cend(), [](const MacPartition &part) { return part.wholeDisk; })) {
+            output->append("Mount all takes partitions only. Select an unpartitioned disk and use Mount read-only."); return;
+        }
         runHelper({});
     });
     cryptexButton = new QPushButton("Mount cryptex OS (Preboot + os.dmg)"); cryptexButton->setObjectName("mountCryptexOs"); actions->addWidget(cryptexButton);
@@ -162,7 +166,7 @@ void MountDialog::discover() {
     if (discovery.state() != QProcess::NotRunning) return;
     QString tool = QStandardPaths::findExecutable("lsblk");
     if (tool.isEmpty()) { output->append("lsblk is unavailable."); return; }
-    discovery.start(tool, {"--json", "--output", "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS"});
+    discovery.start(tool, {"--json", "--output", "NAME,PATH,TYPE,SUBSYSTEMS,FSTYPE,LABEL,MOUNTPOINTS"});
 }
 void MountDialog::mountSelected() {
     int selected = partitions->currentData().toInt();
@@ -245,6 +249,7 @@ void MountDialog::mountCryptex(const QString &requestedRoot, const QString &apfs
     if (root.isEmpty() && !requestedRoot.isEmpty()) { output->append("Your home directory passes through a dangling symlink; fix it before mounting."); return; }
     const int selected = partitions->currentData().toInt();
     const QString device = selected >= 0 && selected < detected.size() ? detected[selected].device : QString();
+    if (!device.isEmpty() && detected[selected].wholeDisk) { output->append("The cryptex OS mount needs a partition; " + device + " is an unpartitioned disk."); return; }
     MountCommand command; QString error, python;
     if (!cryptexCommandReady(&python)) return;
     if (!LauncherMount::makeCryptexCommand(python, QStringLiteral(LAUNCHER_MOUNT_CRYPTEX_SCRIPT),

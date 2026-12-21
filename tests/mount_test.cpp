@@ -15,17 +15,35 @@ class MountTest : public QObject {
 private slots:
     void partitionDiscovery() {
         QString error;
-        auto partitions = LauncherMount::parsePartitions(R"({"blockdevices":[{"path":"/dev/disk","fstype":null,"children":[{"path":"/dev/disk1","fstype":"apfs","mountpoints":[null]},{"path":"/dev/disk2","fstype":"hfsplus","label":"macOS","mountpoints":["/mnt/mac"]},{"path":"/dev/disk3","fstype":"ext4","mountpoints":[]}]}]})", &error);
+        auto partitions = LauncherMount::parsePartitions(R"({"blockdevices":[{"path":"/dev/disk","fstype":null,"children":[{"path":"/dev/disk1","type":"part","subsystems":"block:scsi:pci","fstype":"apfs","mountpoints":[null]},{"path":"/dev/disk2","type":"part","subsystems":"block:scsi:pci","fstype":"hfsplus","label":"macOS","mountpoints":["/mnt/mac"]},{"path":"/dev/disk3","type":"part","subsystems":"block:scsi:pci","fstype":"ext4","mountpoints":[]}]}]})", &error);
         QVERIFY(error.isEmpty()); QCOMPARE(partitions.size(), 2);
         QCOMPARE(partitions[0].device, "/dev/disk1"); QVERIFY(!partitions[0].mounted);
         QCOMPARE(partitions[1].label, "macOS"); QVERIFY(partitions[1].mounted); QCOMPARE(partitions[1].mountPoints, QStringList{"/mnt/mac"});
         QVERIFY(LauncherMount::parsePartitions("bad JSON", &error).isEmpty()); QVERIFY(!error.isEmpty());
     }
     // Anyone can attach a loop device with an image of their choosing, which root would then parse.
-    void loopDevicesAreNotOffered() {
-        QString error;
-        const auto partitions = LauncherMount::parsePartitions(R"({"blockdevices":[{"path":"/dev/loop0","type":"loop","fstype":"apfs"},{"path":"/dev/loop1","type":"loop","fstype":null,"children":[{"path":"/dev/loop1p1","type":"part","fstype":"hfsplus"}]},{"path":"/dev/sda","type":"disk","fstype":null,"children":[{"path":"/dev/sda2","type":"part","fstype":"apfs"}]}]})", &error);
-        QVERIFY(error.isEmpty()); QCOMPARE(partitions.size(), 1); QCOMPARE(partitions[0].device, "/dev/sda2");
+    void onlyPartitionsOnAHardwareBusAreOffered() {
+        const auto row = [](const QString &name, const QString &type, const QJsonValue &subsystems) {
+            return QJsonObject{{"name", name}, {"path", "/dev/" + name}, {"type", type}, {"subsystems", subsystems}, {"fstype", "apfs"}};
+        };
+        const QString bus = "block:nvme:platform";
+        const QJsonArray real{row("nvme0n1p1", "part", bus), row("sda1", "part", "block:scsi:pci"), row("sdb1", "part", "block:scsi:usb:pci"), row("vda1", "part", "block:virtio:pci"),
+                              row("sdc", "disk", "block:scsi:usb:pci")};
+        const QJsonArray virtualRows{row("loop0p1", "part", "block"), row("loop1", "loop", "block"), row("nbd0p1", "part", "block"), row("zram0", "disk", "block"),
+                                     row("mapper/crypt", "crypt", "block"), row("mapper/kpartx1", "part", "block"), row("mapper/lv", "lvm", "block"), row("md1", "raid1", "block"), row("nobus1", "part", QJsonValue::Null)};
+        QJsonArray flat = real;
+        for (const auto &value : virtualRows) flat.append(value);
+        auto partitioned = row("sdd", "disk", "block:scsi:pci");
+        partitioned["children"] = QJsonArray{row("mapper/holder", "crypt", "block")};
+        flat.append(partitioned);
+        auto disk = row("nvme0n1", "disk", bus);
+        disk["children"] = flat;
+        for (const QJsonArray &devices : {flat, QJsonArray{disk}}) {
+            QString error;
+            const auto partitions = LauncherMount::parsePartitions(QJsonDocument(QJsonObject{{"blockdevices", devices}}).toJson(), &error);
+            QVERIFY(error.isEmpty()); QCOMPARE(partitions.size(), real.size());
+            for (int i = 0; i < real.size(); ++i) QCOMPARE(partitions[i].device, real[i].toObject().value("path").toString());
+        }
     }
     // Every component of the resolved path must be root-owned (or extraOwner) and not group/other writable.
     void writeBitsOnAnyComponentRefuseTheHelper() {

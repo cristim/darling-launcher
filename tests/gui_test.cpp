@@ -355,7 +355,7 @@ private slots:
         QFile executable(first + "/System/Applications/Utilities/Fixture.app/Contents/MacOS/Fixture"); QVERIFY(executable.open(QIODevice::WriteOnly)); executable.write("synthetic private fixture"); executable.close();
         QList<SourceMount> records{{first, "/dev/synthetic1", "fuse", true}, {second, "/dev/synthetic1", "fuse", true}};
         QFile lsblk(temporary.path() + "/lsblk"); QVERIFY(lsblk.open(QIODevice::WriteOnly));
-        QByteArray json = QJsonDocument(QJsonObject{{"blockdevices", QJsonArray{QJsonObject{{"path", "/dev/synthetic1"}, {"fstype", "apfs"}, {"mountpoints", QJsonArray{first, second}}}}}}).toJson(QJsonDocument::Compact);
+        QByteArray json = QJsonDocument(QJsonObject{{"blockdevices", QJsonArray{QJsonObject{{"path", "/dev/synthetic1"}, {"type", "part"}, {"subsystems", "block:scsi:pci"}, {"fstype", "apfs"}, {"mountpoints", QJsonArray{first, second}}}}}}).toJson(QJsonDocument::Compact);
         lsblk.write("#!/bin/sh\nprintf '%s' '" + json + "'\n"); lsblk.close(); QVERIFY(lsblk.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
         auto originalPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", originalPath); });
         qputenv("PATH", temporary.path().toUtf8() + ':' + originalPath);
@@ -552,7 +552,7 @@ private slots:
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8()); QSettings("cristim", "darling-launcher").clear(); QSettings("cristim", "darling-launcher").setValue("recovery/remember", true);
         QFile lsblk(temporary.path() + "/lsblk"); QVERIFY(lsblk.open(QIODevice::WriteOnly));
-        lsblk.write("#!/bin/sh\nprintf '%s' '{\"blockdevices\":[{\"path\":\"/dev/synthetic\",\"fstype\":\"apfs\",\"mountpoints\":[]}]}'\n"); lsblk.close();
+        lsblk.write("#!/bin/sh\nprintf '%s' '{\"blockdevices\":[{\"path\":\"/dev/synthetic\",\"type\":\"part\",\"subsystems\":\"block:scsi:pci\",\"fstype\":\"apfs\",\"mountpoints\":[]}]}'\n"); lsblk.close();
         QVERIFY(lsblk.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
         // The launcher runs the fixed LAUNCHER_PYTHON, never a PATH lookup; this test build points it at a fake.
         QVERIFY(QDir().mkpath(QFileInfo(LAUNCHER_PYTHON).absolutePath()));
@@ -570,6 +570,30 @@ private slots:
         QFile count(temporary.path() + "/count"); QVERIFY(count.open(QIODevice::ReadOnly)); QCOMPARE(count.readAll(), QByteArray("x"));
         QVERIFY(dialog->findChild<QTextEdit *>("mountOutput")->toPlainText().contains("One batch authorized"));
         dialog->reject(); QVERIFY(!dialog->isVisible()); window.close(); QVERIFY(!window.isVisible());
+    }
+    void wholeDiskNeverAsksForAuthorization() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8()); QSettings("cristim", "darling-launcher").clear();
+        QFile lsblk(temporary.path() + "/lsblk"); QVERIFY(lsblk.open(QIODevice::WriteOnly));
+        lsblk.write("#!/bin/sh\nprintf '%s' '{\"blockdevices\":[{\"path\":\"/dev/synthetic\",\"type\":\"disk\",\"subsystems\":\"block:scsi:usb:pci\",\"fstype\":\"apfs\",\"mountpoints\":[]}]}'\n"); lsblk.close();
+        QVERIFY(lsblk.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner));
+        QVERIFY(QDir().mkpath(QFileInfo(LAUNCHER_PYTHON).absolutePath()));
+        QFile::remove(LAUNCHER_PYTHON); QFile fakePython(LAUNCHER_PYTHON); QVERIFY(fakePython.open(QIODevice::WriteOnly));
+        fakePython.write("#!/bin/sh\nexit 0\n"); fakePython.close();
+        QVERIFY(fakePython.setPermissions(QFile::ReadOwner|QFile::WriteOwner|QFile::ExeOwner|QFile::ReadOther|QFile::ExeOther));
+        const QByteArray originalPath = qgetenv("PATH"); auto restore = qScopeGuard([originalPath] { qputenv("PATH", originalPath); });
+        qputenv("PATH", temporary.path().toUtf8() + ':' + originalPath);
+        Window window({}, false, [] { return QList<SourceMount>(); }); window.show();
+        window.findChild<QPushButton *>("Mount macOS source…")->click();
+        auto *dialog = window.findChild<MountDialog *>(); QVERIFY(dialog);
+        auto *partitions = dialog->findChild<QComboBox *>("mountPartitions"); QTRY_COMPARE(partitions->count(), 2); partitions->setCurrentIndex(1);
+        auto *output = dialog->findChild<QTextEdit *>("mountOutput");
+        auto *cryptex = dialog->findChild<QPushButton *>("mountCryptexOs"); QVERIFY(cryptex->isEnabled()); cryptex->click();
+        QVERIFY2(output->toPlainText().contains("needs a partition"), qPrintable(output->toPlainText()));
+        dialog->findChild<QPushButton *>("mountAllVolumes")->click();
+        QVERIFY(output->toPlainText().contains("Mount all takes partitions only"));
+        // Both refusals come before any helper is started.
+        QVERIFY(!output->toPlainText().contains("Waiting for")); QVERIFY(!dialog->isMounting());
     }
     void explicitMountBatchStartup() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());

@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import privileged_guard  # noqa: F401  (before the scripts under test)
+
 spec = importlib.util.spec_from_file_location("mount_cryptex", Path(__file__).resolve().parents[1] / "tools/mount-cryptex.py")
 cryptex = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cryptex)
@@ -29,8 +31,8 @@ UID = os.getuid()
 
 def lsblk(*devices):
     """One real disk with the given APFS partitions."""
-    return {"blockdevices": [{"path": "/dev/sda", "type": "disk", "children": [
-        {"path": d, "type": "part", "fstype": "apfs", "mountpoints": m} for d, m in devices]}]}
+    return {"blockdevices": [{"path": "/dev/sda", "type": "disk", "subsystems": "block:scsi:pci", "children": [
+        {"path": d, "type": "part", "subsystems": "block:scsi:pci", "fstype": "apfs", "mountpoints": m} for d, m in devices]}]}
 
 
 def make_dmg(preboot, uuid=UUID_A):
@@ -138,22 +140,40 @@ class DiscoveryTest(unittest.TestCase):
                 cryptex.find_preboot(crafted, run, "/util", [], lambda _: None, pinned)
         self.assertEqual(probed, [])
 
-    def test_only_partitions_of_real_disks_are_examined(self):
-        def tree(path, kind, parent_kind, fstype="apfs"):
-            return {"blockdevices": [{"path": "/dev/x", "type": parent_kind, "children": [{"path": path, "type": kind, "fstype": fstype, "mountpoints": []}]}]}
+    def test_only_partitions_on_a_hardware_bus_are_examined(self):
+        def row(path, kind="part", subsystems="block", **extra):
+            return {"path": path, "type": kind, "subsystems": subsystems, "fstype": "apfs", "mountpoints": [], **extra}
+        disk = row("/dev/nvme0n1", "disk", "block:nvme:platform", fstype=None)
+        real = row("/dev/nvme0n1p2", subsystems="block:nvme:platform")
+        virtual = [row("/dev/loop0p1"), row("/dev/nbd0p1"), row("/dev/zram0", "disk"), row("/dev/mapper/crypt", "crypt"),
+                   row("/dev/mapper/kpartx1"), row("/dev/nobus1", subsystems=None),
+                   row("/dev/md0", "raid1"), row("/dev/mapper/lv", "lvm"),
+                   row("/dev/sdc", "disk", "block:scsi:usb:pci")]
+        shapes = {"flat": lambda rows: {"blockdevices": [disk, *rows]},
+                  "nested": lambda rows: {"blockdevices": [dict(disk, children=rows)]}}
         probed = []
         def run(argv):
-            probed.append(argv)
+            probed.append(argv[1])
             return LIST
-        rejected = [tree("/dev/mapper/crypt", "crypt", "disk"), tree("/dev/sda2", "part", "lvm"), tree("/dev/sda2", "part", "loop"),
-                    tree("/dev/sda2", "part", None), tree("/dev/loop1p1", "part", "disk"),
-                    {"blockdevices": [{"path": "/dev/sda", "type": "disk", "fstype": "apfs", "mountpoints": []}]},
-                    {"blockdevices": [{"path": "/dev/loop2", "type": "disk", "children": [{"path": "/dev/loop2p1", "type": "part", "fstype": "apfs"}]}]}]
-        for inventory in rejected:
-            with self.assertRaises(ValueError):
-                cryptex.find_preboot(inventory, run, "/util", [], lambda _: None)
-        self.assertEqual(probed, [])
-        self.assertEqual(cryptex.find_preboot(tree("/dev/sda2", "part", "disk"), run, "/util", [], lambda _: None), ("/dev/sda2", 3))
+        for shape, inventory in shapes.items():
+            with self.subTest(shape):
+                for pinned in [None] + [v["path"] for v in virtual]:
+                    with self.assertRaises(ValueError):
+                        cryptex.find_preboot(inventory(virtual), run, "/util", [], lambda _: None, pinned)
+                self.assertEqual(probed, [])
+                self.assertEqual(cryptex.find_preboot(inventory(virtual + [real]), run, "/util", [], lambda _: None), ("/dev/nvme0n1p2", 3))
+                self.assertEqual(probed, ["/dev/nvme0n1p2"])
+                probed.clear()
+
+    def test_hfs_partitions_never_reach_apfsutil(self):
+        inventory = lsblk(("/dev/sda2", []), ("/dev/sda3", []))
+        inventory["blockdevices"][0]["children"][1]["fstype"] = "hfsplus"
+        probed = []
+        def run(argv):
+            probed.append(argv[1])
+            return LIST
+        cryptex.find_preboot(inventory, run, "/util", [], lambda _: None)
+        self.assertEqual(probed, ["/dev/sda2"])
 
     def test_inventory_without_type_information_is_refused(self):
         untyped = {"blockdevices": [{"path": "/dev/sda", "children": [{"path": "/dev/sda2", "fstype": "apfs"}]}]}
@@ -500,7 +520,7 @@ class MountTest(unittest.TestCase):
 
     def test_preboot_step_builds_exact_argv_and_verifies(self):
         destination = self.preboot()
-        self.assertIn(["/usr/bin/lsblk", "--json", "--output", "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS"], self.calls)
+        self.assertIn(["/usr/bin/lsblk", "--json", "--output", "NAME,PATH,TYPE,SUBSYSTEMS,FSTYPE,LABEL,MOUNTPOINTS"], self.calls)
         fuse = [c for c in self.calls if c[0] == self.trusted[0]]
         self.assertEqual(fuse, [[self.trusted[0], "-o", f"allow_other,uid={UID},gid={self.gid}", "-v", "3", "/dev/synthetic2", str(destination)]])
         self.assertEqual(destination, self.preboot_dir)
@@ -862,7 +882,7 @@ class MainTest(unittest.TestCase):
             self.assertIn("owned by root", emit.call_args.kwargs["message"])
 
     def authorize(self, code=0, extra=()):
-        return (patch.object(cryptex.shutil, "which", return_value="/usr/bin/pkexec"),
+        return (patch.object(cryptex.shutil, "which", return_value="/planted/pkexec"),
                 patch.object(cryptex, "require_root_owned", return_value="/trusted/python3"),
                 patch.object(cryptex.base, "mounted_records", return_value=[]),
                 patch.object(cryptex.subprocess, "call", return_value=code))
@@ -891,16 +911,14 @@ class MainTest(unittest.TestCase):
                 step.assert_not_called()
 
     def test_untrusted_interpreter_is_refused_before_pkexec(self):
-        with patch.object(cryptex.shutil, "which", return_value="/usr/bin/pkexec"), \
-             patch.object(cryptex.base, "mounted_records", return_value=[]), \
+        with patch.object(cryptex.base, "mounted_records", return_value=[]), \
              patch.object(cryptex, "require_root_owned", side_effect=ValueError("must be owned by root")), \
              patch.object(cryptex.subprocess, "call") as call, patch.object(cryptex, "emit"):
             self.assertEqual(cryptex.main(self.args), 1)
             call.assert_not_called()
 
     def test_untrusted_interpreter_message_tells_how_to_fix_it(self):
-        with patch.object(cryptex.shutil, "which", return_value="/usr/bin/pkexec"):
-            with self.assertRaisesRegex(ValueError, r"owned by root.*Python 3\.8\+.*-DLAUNCHER_PYTHON"):
+        with self.assertRaisesRegex(ValueError, r"owned by root.*Python 3\.8\+.*-DLAUNCHER_PYTHON"):
                 cryptex.authorization_command(SimpleNamespace(device="", unmount=False), fake_lstat({os.path.realpath(sys.executable): (1000, False)}))
 
     def test_mount_root_outside_home_is_refused_before_pkexec(self):
@@ -919,8 +937,7 @@ class MainTest(unittest.TestCase):
             self.assertEqual(step.call_count, 1)
 
     def authorized_main(self, argv, state, code=0):
-        with patch.object(cryptex.shutil, "which", return_value="/usr/bin/pkexec"), \
-             patch.object(cryptex, "require_root_owned", return_value="/trusted/python3"), \
+        with patch.object(cryptex, "require_root_owned", return_value="/trusted/python3"), \
              patch.object(cryptex.base, "mounted_records", return_value=[]), patch.object(cryptex, "mount_state", return_value=state), \
              patch.object(cryptex.subprocess, "call", return_value=code) as call, patch.object(cryptex, "mount_cryptex") as step, \
              patch.object(cryptex, "emit") as emit:
@@ -963,10 +980,12 @@ class MainTest(unittest.TestCase):
         mount.assert_not_called()
 
     def test_missing_pkexec_fails_loudly(self):
-        with patch.object(cryptex.shutil, "which", return_value=None), patch.object(cryptex.base, "mounted_records", return_value=[]), \
-             patch.object(cryptex, "emit") as emit:
+        missing = FileNotFoundError(2, "No such file or directory", "/usr/bin/pkexec")
+        with patch.object(cryptex, "require_root_owned", return_value="/trusted/python3"), patch.object(cryptex.base, "mounted_records", return_value=[]), \
+             patch.object(cryptex.subprocess, "call", side_effect=missing) as call, patch.object(cryptex, "emit") as emit:
             self.assertEqual(cryptex.main(self.args), 1)
-            self.assertIn("pkexec", emit.call_args.kwargs["message"])
+        self.assertEqual(call.call_args.args[0][0], "/usr/bin/pkexec")
+        self.assertIn("/usr/bin/pkexec", emit.call_args.kwargs["message"])
 
 
 class InstallTest(unittest.TestCase):

@@ -14,6 +14,8 @@ import unittest
 from unittest.mock import patch
 from contextlib import contextmanager
 
+import privileged_guard  # noqa: F401  (before the scripts under test)
+
 spec = importlib.util.spec_from_file_location("mount_macos", Path(__file__).resolve().parents[1] / "tools/mount-macos.py")
 mount = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mount)
@@ -23,6 +25,37 @@ VOLUMES = "Volume 0 12345678-1234-1234-1234-123456789ABC\nName: macOS\nFileVault
 
 
 CHOWNS = []
+
+BUS = "block:nvme:platform"
+
+
+def row(name, kind="part", subsystems="block", **extra):
+    return {"name": name, "path": "/dev/" + name, "type": kind, "subsystems": subsystems, "fstype": "apfs", "mountpoints": [], **extra}
+
+
+# Partitions on a hardware bus, which root may parse.
+REAL_ROWS = [row("nvme0n1p1", subsystems=BUS), row("nvme1n1p1", subsystems="block:nvme:pci"), row("sda1", subsystems="block:scsi:pci"),
+             row("sdb1", subsystems="block:scsi:usb:pci"), row("vda1", subsystems="block:virtio:pci")]
+# A disk without a partition table: mounted only when selected.
+WHOLE_DISK = row("sdc", "disk", "block:scsi:usb:pci")
+# Everything else: a loop partition is TYPE=part, so only its bus tells it apart.
+VIRTUAL_ROWS = [row("loop0p1"), row("loop1", "loop"), row("nbd0p1"), row("nbd1", "disk"), row("zram0", "disk"), row("md0p1"),
+                row("mapper/crypt", "crypt"), row("mapper/kpartx1"),
+                row("sdd", "disk", "block:scsi:pci", children=[row("mapper/holder", "crypt")]), row("mapper/lv", "lvm"), row("md1", "raid1"),
+                row("nobus1", subsystems=None), {"name": "old1", "path": "/dev/old1", "type": "part", "fstype": "apfs", "mountpoints": []}]
+
+
+def inventories():
+    """The rows as lsblk lists them without the NAME column (flat) and with it (nested under their parents)."""
+    rows = REAL_ROWS + [WHOLE_DISK] + VIRTUAL_ROWS
+    parent = row("nvme0n1", "disk", BUS, fstype=None)
+    loop = row("loop0", "loop", fstype=None, children=[r for r in rows if r["name"].startswith("loop0")])
+    # A device-mapper node stacked on a real partition stays virtual.
+    stacked = dict(REAL_ROWS[0], children=[r for r in rows if r["name"].startswith("mapper/")])
+    nested = [dict(parent, children=[stacked, *REAL_ROWS[1:]]), loop, WHOLE_DISK,
+              *[r for r in VIRTUAL_ROWS if not r["name"].startswith(("loop0", "mapper/"))]]
+    return {"flat": {"blockdevices": [parent, *rows]}, "nested": {"blockdevices": nested}}
+
 
 
 @contextmanager
@@ -55,6 +88,8 @@ class Fixture:
         self.umount_failures = 0
         self.lsblk_path = "/dev/synthetic"
         self.lsblk_type = "part"
+        self.lsblk_subsystems = BUS
+        self.extra_rows = []
         self.volume_listing = VOLUMES
 
     def tools(self):
@@ -63,8 +98,8 @@ class Fixture:
     def run(self, arguments):
         self.calls.append(arguments)
         if arguments[0] == "/usr/bin/lsblk":
-            return json.dumps({"blockdevices": [{"path": self.lsblk_path, "type": self.lsblk_type, "fstype": self.fstype, "mountpoints": []},
-                                                {"path": "/dev/already", "fstype": "apfs", "mountpoints": ["/existing"]}]})
+            return json.dumps({"blockdevices": [{"path": self.lsblk_path, "type": self.lsblk_type, "subsystems": self.lsblk_subsystems, "fstype": self.fstype, "mountpoints": []},
+                                                row("already", subsystems=BUS, mountpoints=["/existing"]), *self.extra_rows]})
         if arguments[0] == "/usr/bin/findmnt":
             if self.findmnt_broken and self.mounts():
                 raise RuntimeError("findmnt failed with exit status 1")
@@ -101,6 +136,18 @@ class Fixture:
 
 
 class MountScriptTest(unittest.TestCase):
+    def test_tests_cannot_reach_real_privileged_tools(self):
+        # Paths that do not exist, so a broken guard fails here without running anything.
+        for name in ("pkexec", "sudo", "mount", "umount", "losetup", "cryptsetup"):
+            program = "/nonexistent/" + name
+            for start in (lambda: mount.subprocess.run([program]), lambda: mount.subprocess.call([program]), lambda: os.execv(program, [program]),
+                          lambda: os.system(program), lambda: mount.subprocess.run(program, shell=True),
+                          lambda: mount.subprocess.run(["/bin/sh", "-c", f"true; {program}"]), lambda: mount.subprocess.run(["/usr/bin/env", program]),
+                          lambda: mount.subprocess.run([sys.executable, "-c", f"import os; os.execv('{program}', ['x'])"])):
+                with self.subTest(name), self.assertRaisesRegex(AssertionError, "tried to run the real"):
+                    start()
+        self.assertEqual(mount.subprocess.call(["umount"]), 97)
+
     def test_one_authorization_and_no_retry(self):
         for code in (0, 126, 127):
             with patch.object(mount, "trusted", side_effect=lambda path: path), patch.object(mount.subprocess, "call", return_value=code) as call, patch.object(mount, "emit"):
@@ -283,6 +330,33 @@ class MountScriptTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "not a detected"):
                 fixture.batch(SimpleNamespace(device="/dev/synthetic", volume=0, kernel=False))
         self.assertEqual(mount.partitions({"blockdevices": [{"path": "/dev/loop1", "type": "loop", "fstype": None, "children": [{"path": "/dev/loop1p1", "type": "part", "fstype": "apfs"}]}]}), [])
+
+    def test_only_partitions_on_a_hardware_bus_are_listed(self):
+        for shape, inventory in inventories().items():
+            with self.subTest(shape):
+                self.assertEqual(sorted(p["path"] for p in mount.partitions(inventory)), sorted(r["path"] for r in REAL_ROWS + [WHOLE_DISK]))
+
+    def test_an_unpartitioned_disk_is_mounted_only_when_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, fstype="hfsplus")
+            fixture.lsblk_path, fixture.lsblk_type, fixture.lsblk_subsystems = "/dev/sdc", "disk", "block:scsi:usb:pci"
+            self.assertEqual(fixture.batch(), [])
+            self.assertEqual(fixture.mounts(), [])
+            self.assertIn({"event": "skip", "device": "/dev/sdc", "reason": "Unpartitioned disk; select it to mount it"}, fixture.events)
+            owned = fixture.batch(SimpleNamespace(device="/dev/sdc", volume=None, kernel=False))
+            self.assertEqual([Path(p).name for p in owned], ["sdc-volume--1"])
+
+    def test_virtual_devices_are_never_mounted_even_when_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Fixture(directory, fstype="hfsplus")
+            fixture.lsblk_path, fixture.lsblk_subsystems, fixture.extra_rows = "/dev/loop9p1", "block", VIRTUAL_ROWS
+            self.assertEqual(fixture.batch(), [])
+            for device in [fixture.lsblk_path] + [r["path"] for r in VIRTUAL_ROWS]:
+                with self.subTest(device), self.assertRaisesRegex(ValueError, "not a detected"):
+                    fixture.batch(SimpleNamespace(device=device, volume=None, kernel=False))
+            self.assertEqual(fixture.mounts(), [])
+            query = next(c for c in fixture.calls if c[0] == "/usr/bin/lsblk")[-1].split(",")
+            self.assertLessEqual({"NAME", "SUBSYSTEMS"}, set(query))
 
     def test_a_second_volume_of_a_mounted_container_still_mounts(self):
         # The dialog mounts one volume per run; a record naming the device must only skip that volume.

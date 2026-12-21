@@ -267,35 +267,23 @@ def caller_identity():
 
 def authorization_command(options, lstat=os.lstat):
     """The request carries only the optional device; root chooses helper binaries and the mount point."""
-    pkexec = shutil.which("pkexec")
-    if not pkexec:
-        raise ValueError("pkexec is unavailable")
     try:
         interpreter = require_root_owned(sys.executable, lstat)
     except ValueError as error:
         raise ValueError(f"{error}; the interpreter run as root must be a root-owned Python {MINIMUM_PYTHON[0]}.{MINIMUM_PYTHON[1]}+ "
                          "(reconfigure the launcher with -DLAUNCHER_PYTHON=<path>)") from None
-    command = [pkexec, interpreter, "-I", str(Path(__file__).resolve()), "--privileged"]
+    command = [base.PKEXEC, interpreter, "-I", str(Path(__file__).resolve()), "--privileged"]
     if options.unmount:
         return command + ["--unmount"]
     return command + (["--device", options.device] if options.device else [])
 
 
-LSBLK = ["/usr/bin/lsblk", "--json", "--output", "PATH,TYPE,FSTYPE,LABEL,MOUNTPOINTS"]
+LSBLK = ["/usr/bin/lsblk", "--json", "--output", "NAME,PATH,TYPE,SUBSYSTEMS,FSTYPE,LABEL,MOUNTPOINTS"]
 
 
 def real_apfs_partitions(inventory):
-    """APFS partitions of real disks only. Root parses these, and anyone can attach a loop device holding a
-    crafted image, so loop (and any other non-disk) parents, and devices without a type, are never examined.
-    lsblk reports TYPE=loop for loop devices; the partition path test is kept because it names the node root parses."""
-    result = []
-    for disk in inventory.get("blockdevices", []):
-        if disk.get("type") != "disk":
-            continue
-        for partition in disk.get("children", []):
-            if partition.get("type") == "part" and partition.get("fstype") == "apfs" and not partition.get("path", "").startswith("/dev/loop"):
-                result.append(partition)
-    return result
+    """APFS partitions of real disks only, by mount-macos.py's on_hardware_bus rule. Root parses these."""
+    return [p for p in base.partitions(inventory) if p.get("fstype") == "apfs" and p.get("type") == "part"]
 
 
 FINDMNT = ["/usr/bin/findmnt", "--json", "--list", "--output", "SOURCE,TARGET,FSTYPE,OPTIONS"]
@@ -325,7 +313,7 @@ def find_preboot(inventory, run_command, apfsutil, existing, check_device, pinne
     """Return (device, volume index) of the single Preboot volume; refuse zero or several."""
     candidates = real_apfs_partitions(inventory)
     if pinned and pinned not in [c.get("path") for c in candidates]:
-        raise ValueError(f"{pinned} is not an APFS partition of a real disk (loop devices are never examined)")
+        raise ValueError(f"{pinned} is not an APFS partition of a real disk (only partitions on a hardware bus are examined, never loop or device-mapper devices)")
     found = []
     for partition in candidates:
         device = partition.get("path", "")

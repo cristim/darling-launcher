@@ -37,17 +37,21 @@ bool hasDanglingSymlink(const QString &path) {
 bool validRoot(const QString &root) {
     return QDir::isAbsolutePath(root) && QDir::cleanPath(root) == root && root != "/";
 }
+// Mirrors on_hardware_bus in tools/mount-macos.py.
+bool onHardwareBus(const QJsonObject &item) {
+    const QString type = item.value("type").toString();
+    // A disk with children is partitioned or held by another device, so its whole node is not offered.
+    return (type == "part" || (type == "disk" && item.value("children").toArray().isEmpty())) && item.value("subsystems").toString().contains(':');
+}
 void collect(const QJsonArray &devices, QList<MacPartition> *result) {
     for (const auto &value : devices) {
         const auto item = value.toObject();
-        // Root parses these filesystems, and anyone can attach a loop device holding an image of their choosing.
-        if (item.value("type").toString() == "loop") continue;
         const QString fs = item.value("fstype").toString().toLower();
-        if (fs == "apfs" || fs == "hfs" || fs == "hfsplus") {
+        if (onHardwareBus(item) && (fs == "apfs" || fs == "hfs" || fs == "hfsplus")) {
             QStringList points;
             for (const auto &point : item.value("mountpoints").toArray())
                 if (!point.toString().isEmpty()) points << point.toString();
-            result->append({item.value("path").toString(), fs, item.value("label").toString(), !points.isEmpty(), points});
+            result->append({item.value("path").toString(), fs, item.value("label").toString(), !points.isEmpty(), points, item.value("type").toString() == "disk"});
         }
         collect(item.value("children").toArray(), result);
     }

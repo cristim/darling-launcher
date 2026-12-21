@@ -11,6 +11,7 @@ struct MacPartition {
     QString label;
     bool mounted = false;
     QStringList mountPoints;
+    bool wholeDisk = false;  // unpartitioned: mounted only when selected, never by the cryptex action
 };
 
 struct MountCommand { QString program; QStringList arguments; };
