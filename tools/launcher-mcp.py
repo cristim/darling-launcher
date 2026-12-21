@@ -357,6 +357,14 @@ def read_settings(config):
     return result
 
 
+def is_macos_mount(fstype, source):
+    """apfs-fuse reports the plain type "fuse", so that one counts only when it mounts a block device or a disk image."""
+    if fstype in ("apfs", "hfs", "hfsplus") or fstype.startswith("fuse.apfs"):
+        return True
+    # Mirrors candidates() in src/sources.cpp. "/dev/fuse" is the kernel's placeholder for an unnamed FUSE mount.
+    return fstype == "fuse" and source != "/dev/fuse" and (source.startswith("/dev/") or source.endswith(".dmg"))
+
+
 def resolve_prefix(config, value):
     """Returns the prefix directory for a bare name or an absolute path, which must be a direct,
     non-symlink child of the launcher's prefix root (the same set the GUI's prefix selector lists)."""
@@ -413,6 +421,7 @@ def resolve_under(root, value, label, allow_root):
 
 
 TRUSTED_DIRECTORIES = ("/usr/local/bin", "/usr/bin")
+MOUNT_KINDS = ("launcher", "selected_volume", "macos")
 LSTAT = os.lstat  # replaced by the tests, which cannot create root-owned files
 
 
@@ -902,20 +911,49 @@ def build_tools(server):
             records = json.loads(output).get("filesystems", [])
         except (ValueError, AttributeError):
             raise ToolError("findmnt did not return valid JSON")
-        roots = {str(config.mount_root)}
+        roots = {str(config.mount_root), f"/run/darling-launcher/{os.getuid()}"}
         try:
             roots.add(os.path.realpath(config.mount_root))
         except OSError:
             pass
+        records = [r for r in records if isinstance(r, dict) and isinstance(r.get("target"), str)] if isinstance(records, list) else []
+        selected, volume, volume_error = None, "", ""
+        try:
+            volume = read_settings(config).get("volume", "")
+            if volume and (not volume.startswith("/") or "\0" in volume):
+                volume, volume_error = "", "the volume setting is not a usable absolute path"
+        except ToolError as error:
+            volume_error = str(error)
+        except OSError as error:
+            volume_error = f"cannot read launcher settings file: {error.strerror}"
+        if volume:
+            # Lexical only: touching a wedged FUSE mount would hang this single-threaded server.
+            volume = "/" + os.path.normpath(volume).lstrip("/")
+            # The deepest mount holds the volume; of stacked mounts on one target the last listed is on top.
+            holders = [(len(r["target"]), i) for i, r in enumerate(records) if volume == r["target"] or volume.startswith(r["target"].rstrip("/") + "/")]
+            selected = max(holders)[1] if holders else None
         mounts = []
-        for record in records if isinstance(records, list) else []:
-            target = record.get("target") if isinstance(record, dict) else None
-            if isinstance(target, str) and any(target == r or target.startswith(r + "/") for r in roots):
-                options = [o for o in str(record.get("options", "")).split(",") if o]
-                mounts.append({"source": str(record.get("source", "")), "target": target, "fstype": str(record.get("fstype", "")),
-                               "options": options, "read_only": "ro" in options})
+        for index, record in enumerate(records):
+            target, source, fstype = record["target"], str(record.get("source", "")), str(record.get("fstype", ""))
+            if target == "/":
+                continue
+            if any(target == r or target.startswith(r + "/") for r in roots):
+                kind = "launcher"
+            elif index == selected and (is_macos_mount(fstype, source) or fstype == "fuse" or fstype.startswith("fuse.")):
+                kind = "selected_volume"
+            elif is_macos_mount(fstype, source):
+                kind = "macos"
+            else:
+                continue
+            options = [o for o in str(record.get("options", "")).split(",") if o]
+            mounts.append({"source": source, "target": target, "fstype": fstype, "options": options, "read_only": "ro" in options, "kind": kind})
+        mounts.sort(key=lambda m: m["kind"] == "macos")
         mounts = mounts[:200]
-        return {"mount_root": str(config.mount_root), "mounts": mounts}, f"{len(mounts)} mount(s) under the launcher mount root."
+        counts = ", ".join(f"{sum(m['kind'] == k for m in mounts)} {k}" for k in MOUNT_KINDS)
+        summary = f"{len(mounts)} macOS-related mount(s): {counts}."
+        if volume_error:
+            summary += f" The selected volume could not be read: {volume_error}."
+        return {"mount_root": str(config.mount_root), "mounts": mounts, "selected_volume_error": volume_error}, summary
 
     def tail_log(args):
         lines = args.get("lines", 50)
@@ -1151,8 +1189,11 @@ def build_tools(server):
              {"prefix": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Prefix name, or absolute path of a direct child of the prefix root (see list_prefixes)."}},
              ["prefix"], list_apps, True, {"apps": {"type": "array"}, "prefix": {"type": "string"}}),
         Tool("mount_status", "Mount status",
-             read_only_note + "Runs findmnt (no privileges) and returns the mounts under the launcher's mount root with source, filesystem, options and a read_only flag. Never mounts or unmounts.",
-             {}, [], mount_status, True, {"mounts": {"type": "array"}, "mount_root": {"type": "string"}}),
+             read_only_note + "Runs findmnt (no privileges) and returns macOS-related mounts with source, filesystem, options, a read_only flag and a kind: "
+             "'launcher' (under the launcher's mount root or /run/darling-launcher/<uid>), 'selected_volume' (the FUSE, APFS or HFS mount holding the volume chosen "
+             "in the launcher) or 'macos' (other APFS, HFS or apfs-fuse mounts). A selected volume under a launcher root is reported as 'launcher'. The volume "
+             "setting is compared as text, so one that goes through a symlink does not match. selected_volume_error says why the setting could not be read. Never mounts or unmounts.",
+             {}, [], mount_status, True, {"mounts": {"type": "array", "items": {"type": "object", "properties": {"kind": {"type": "string", "enum": list(MOUNT_KINDS)}}}}, "mount_root": {"type": "string"}, "selected_volume_error": {"type": "string"}}),
         Tool("tail_log", "Tail launcher log",
              read_only_note + "Returns the last lines of the launcher log (source 'launcher') or of the newest app started by this server (source 'mcp-launch'), "
              "with home directory paths and token-like strings redacted.",

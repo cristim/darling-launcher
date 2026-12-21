@@ -477,6 +477,113 @@ class ReadOnlyToolsTest(ToolTestCase):
         self.assertEqual([m["read_only"] for m in data["mounts"]], [True, False])
         self.assertEqual(data["mounts"][0]["options"], ["ro", "nodev", "nosuid", "noexec"])
 
+    def mounted(self, *rows):
+        self.fx.fake_findmnt([{"source": s, "target": t, "fstype": f, "options": "ro"} for s, t, f in rows])
+        return [(m["target"], m["kind"]) for m in self.ok("mount_status")["mounts"]]
+
+    def test_mount_status_reports_apfs_fuse_mounts_outside_the_mount_root(self):
+        home = str(self.fx.home)
+        image = f"{home}/mnt/macos-preboot/root/uuid/cryptex1/current/os.dmg"
+        self.assertEqual(self.mounted(("/dev/nvme0n1p2", f"{home}/mnt/macos-system", "fuse"),
+                                      ("/dev/nvme0n1p2", f"{home}/mnt/macos-preboot", "fuse"),
+                                      (image, f"{home}/mnt/macos-cryptex-os", "fuse"),
+                                      ("/dev/sda1", "/mnt/hfs", "hfsplus"),
+                                      ("x", f"/run/darling-launcher/{os.getuid()}/macos-preboot", "fuse")),
+                         [("/run/darling-launcher/%d/macos-preboot" % os.getuid(), "launcher"),
+                          ("~/mnt/macos-system", "macos"), ("~/mnt/macos-preboot", "macos"),
+                          ("~/mnt/macos-cryptex-os", "macos"), ("/mnt/hfs", "macos")])
+
+    def test_mount_status_reports_the_mount_holding_the_selected_volume(self):
+        home = str(self.fx.home)
+        self.fx.settings(volume=f"{home}/mnt/remote/root")
+        rows = [("/dev/sda1", "/", "ext4"), ("/dev/sda2", home, "btrfs"), ("mac:", f"{home}/mnt", "fuse.sshfs")]
+        self.assertEqual(self.mounted(*rows, ("mac:/", f"{home}/mnt/remote", "fuse.sshfs")), [("~/mnt/remote", "selected_volume")])
+        # A deeper ordinary filesystem holds the volume, so the FUSE mount above it does not.
+        self.assertEqual(self.mounted(*rows, ("/dev/sda3", f"{home}/mnt/remote", "ext4")), [])
+
+    def test_mount_status_never_reports_the_root_filesystem(self):
+        self.fx.settings(volume="/Users/x")
+        for source, fstype in (("/dev/sda1", "hfsplus"), ("/dev/sda1", "fuse"), ("x", "fuse.sshfs"), ("/dev/sda1", "apfs")):
+            self.assertEqual(self.mounted((source, "/", fstype)), [])
+
+    def test_mount_status_classifies_types_outside_the_roots(self):
+        self.assertEqual(self.mounted(("/dev/sda1", "/mnt/hfs", "hfs"), ("x", "/mnt/fa", "fuse.apfs-fuse"), ("/dev/fuse", "/mnt/anon", "fuse")),
+                         [("/mnt/hfs", "macos"), ("/mnt/fa", "macos")])
+
+    def test_mount_status_selected_volume_matching(self):
+        self.fx.settings(volume="//mnt/./mac//root/")
+        self.assertEqual(self.mounted(("encfs", "/mnt/mac", "fuse"), ("encfs", "/mnt/mac2", "fuse")), [("/mnt/mac", "selected_volume")])
+        for fstype in ("apfs", "hfs"):
+            self.assertEqual(self.mounted(("/dev/sda1", "/mnt/mac", fstype)), [("/mnt/mac", "selected_volume")])
+        self.fx.settings(volume="/mnt/mac2/root")
+        self.assertEqual(self.mounted(("encfs", "/mnt/mac", "fuse")), [])
+        self.fx.settings(volume="/mnt/mac/root")
+        # Stacked on one target, the last listed is on top.
+        self.assertEqual(self.mounted(("a", "/mnt/mac", "fuse"), ("b", "/mnt/mac", "ext4")), [])
+        self.assertEqual(self.mounted(("a", "/mnt/mac", "ext4"), ("b", "/mnt/mac", "fuse")), [("/mnt/mac", "selected_volume")])
+        inside = f"{self.fx.data}/mounts/v"
+        self.fx.settings(volume=f"{inside}/root")
+        self.assertEqual(self.mounted(("x", inside, "fuse")), [("~/.darling-launcher/mounts/v", "launcher")])
+
+    def test_mount_status_never_touches_the_volume(self):
+        self.fx.settings(volume="/mnt/wedged/root")
+        touched = []
+
+        def guard(real):
+            def call(path, *args, **kwargs):
+                if str(path).startswith("/mnt/wedged"):
+                    touched.append(path)
+                return real(path, *args, **kwargs)
+            return call
+
+        with patch.object(os, "stat", guard(os.stat)), patch.object(os, "lstat", guard(os.lstat)), \
+                patch.object(os, "readlink", guard(os.readlink)), patch.object(os, "open", guard(os.open)), \
+                patch.object(os.path, "realpath", guard(os.path.realpath)):
+            self.assertEqual(self.mounted(("x", "/mnt/wedged", "fuse")), [("/mnt/wedged", "selected_volume")])
+        self.assertEqual(touched, [])
+
+    def test_mount_status_reports_unreadable_settings(self):
+        fx = self.fx
+        fx.fake_findmnt([{"source": "/dev/sda1", "target": "/mnt/hfs", "fstype": "hfs"}, {"source": "x", "target": f"{fx.data}/mounts/a", "fstype": "fuse"}])
+
+        def check(fragment):
+            data = self.ok("mount_status")
+            self.assertEqual([m["kind"] for m in data["mounts"]], ["launcher", "macos"])
+            self.assertIn(fragment, data["selected_volume_error"])
+            self.assertIn("could not be read", fx.call("mount_status")["content"][0]["text"])
+
+        fx.settings(volume="/mnt/a\0b")
+        check("not a usable absolute path")
+        fx.settings(volume="relative/path")
+        check("not a usable absolute path")
+        fx.config_file.write_text("x" * (mcp.MAX_SETTINGS_BYTES + 1))
+        check("larger than")
+        fx.config_file.unlink()
+        fx.config_file.mkdir()
+        check("launcher settings file")
+        fx.config_file.rmdir()
+        fx.settings()
+        with patch.object(mcp, "read_regular_file", side_effect=mcp.ToolError("cannot open launcher settings file: Permission denied")):
+            check("Permission denied")
+        self.assertEqual(self.ok("mount_status")["selected_volume_error"], "")
+
+    def test_mount_status_ignores_ordinary_mounts(self):
+        home = str(self.fx.home)
+        self.fx.settings(volume=f"{home}/macOS")
+        self.assertEqual(self.mounted(("/dev/sda1", "/", "ext4"), ("/dev/sda2[/@home]", home, "btrfs"),
+                                      ("/dev/sdb1", "/mnt/win", "fuseblk"), ("mac:/", "/mnt/ssh", "fuse.sshfs"),
+                                      ("portal", "/run/user/1000/doc", "fuse.portal"), ("gvfsd-fuse", "/run/user/1000/gvfs", "fuse.gvfsd-fuse"),
+                                      ("encfs", "/mnt/plain", "fuse"), ("/dev/sdc1", f"{self.fx.data}/mounts-evil", "ext4"),
+                                      ("x", f"/run/darling-launcher/{os.getuid()}0/v", "ext4")), [])
+
+    def test_mount_status_cap_drops_other_mounts_first(self):
+        home = str(self.fx.home)
+        self.fx.settings(volume=f"{home}/selected/root")
+        rows = [("/dev/sda1", f"/mnt/other{i}", "apfs") for i in range(205)]
+        found = self.mounted(*rows, ("/dev/sda2", f"{home}/selected", "fuse"), ("x", f"{self.fx.data}/mounts/a", "fuse"))
+        self.assertEqual(len(found), 200)
+        self.assertEqual(found[:2], [("~/selected", "selected_volume"), ("~/.darling-launcher/mounts/a", "launcher")])
+
     def test_mount_status_errors(self):
         fx = self.fx
         with patch.object(mcp, "find_tool", return_value=None):
