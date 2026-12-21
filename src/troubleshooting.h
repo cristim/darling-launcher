@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QStringList>
 #include <QProcess>
+#include "prsubmit.h"
 class QLabel;
 class QPushButton;
 class QCheckBox;
@@ -23,7 +24,8 @@ signals:
 };
 struct PrProposal {
     QJsonObject fields;
-    QString patch, commit, error;
+    QByteArray patch;
+    QString commit, error;
     bool valid() const { return error.isEmpty() && !patch.isEmpty(); }
 };
 namespace LauncherTroubleshooting {

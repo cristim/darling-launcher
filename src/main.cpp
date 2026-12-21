@@ -5,6 +5,7 @@
 #include "displayprobe.h"
 #include "log.h"
 #include "nightlystore.h"
+#include "prsubmit.h"
 #include "stagesupervisor.h"
 #include <QApplication>
 #include <QByteArray>
@@ -37,6 +38,7 @@ int main(int argc, char **argv) {
     }
     if (entry.kind != LauncherCli::EntryKind::Gui) return LauncherCli::run(entry.arguments, entry.error);
     LauncherCli::prepareGuiEnvironment(entry);
+    PrSubmission::sweep();
     QApplication app(argc, argv);
     app.setApplicationName("Darling Launcher");
     LauncherLog::installQtHandler();

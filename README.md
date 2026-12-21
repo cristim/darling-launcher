@@ -228,7 +228,7 @@ user edits and require an explicit refresh before approving a stale draft.
 A stalled launch requires explicit prefix shutdown before importing. Copied-library
 outcomes and contribution explanations remain in the popup.
 
-Report prepares a completed editable issue draft targeting **VibeDarling/Darling**
+Report prepares a completed editable issue draft targeting **darlinghq/darling**
 for central triage. The target is fixed. The authenticated GitHub account
 is used only after **Approve completed issue and submit**. Saving or selecting a
 report option alone never submits it.

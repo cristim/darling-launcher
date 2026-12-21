@@ -229,7 +229,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
     auto *choices = new QLabel("Local workaround: import the exact missing library into this private prefix and retry from the launcher.\nIssue draft: save reproduction steps and dependency provenance for your review; saving does not submit it.\nSource fix: start an installed agent in a separate workspace using the troubleshooting data shown below."); choices->setObjectName("contributionChoices"); choices->setWordWrap(true); layout->addWidget(choices);
     auto *saveIssue = new QPushButton("Save local issue draft…"); saveIssue->setObjectName("saveFailureIssue"); layout->addWidget(saveIssue);
     connect(saveIssue, &QPushButton::clicked, this, [this] {
-        const QString file = QFileDialog::getSaveFileName(this, "Save proposed issue", "proposed-vibedarling-issue.md", "Markdown (*.md)");
+        const QString file = QFileDialog::getSaveFileName(this, "Save proposed issue", "proposed-darling-issue.md", "Markdown (*.md)");
         if (file.isEmpty()) return;
         QSaveFile output(file);
         const AppEntry app{diagnostic.value("app").toString(), diagnostic.value("bundle").toString(), diagnostic.value("executable").toString(), diagnostic.value("sourceBundle").toString()};
@@ -379,7 +379,7 @@ void TroubleshootingDialog::reviewIssue() {
     auto *dialog = new IssueApprovalDialog(this); dialog->setObjectName("issueApprovalDialog"); dialog->setWindowTitle("Review completed issue draft"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(820, 650);
     auto *layout = new QVBoxLayout(dialog);
     auto *notice = new QLabel("Review the complete draft and redact local paths. Selecting Report prepares this draft; only approving this completed draft submits it."); notice->setWordWrap(true); layout->addWidget(notice);
-    auto *repo = new QLineEdit("VibeDarling/Darling"); repo->setObjectName("issueRepository"); repo->setReadOnly(true); layout->addWidget(repo);
+    auto *repo = new QLineEdit("darlinghq/darling"); repo->setObjectName("issueRepository"); repo->setReadOnly(true); layout->addWidget(repo);
     auto *title = new QLineEdit(diagnostic.value("app").toString() + " missing loader dependency"); title->setObjectName("issueTitle"); layout->addWidget(title);
     auto *body = new QTextEdit; body->setObjectName("issueBody"); body->setPlainText(issueBody()); layout->addWidget(body); dialog->setProperty("latestBody", issueBody());
     auto *result = new QLabel; result->setObjectName("issueSubmissionStatus"); result->setWordWrap(true); layout->addWidget(result);
@@ -391,12 +391,14 @@ void TroubleshootingDialog::reviewIssue() {
     if (!authenticated) result->setText("GitHub CLI is not authenticated. You can save the draft locally.");
     connect(approve, &QPushButton::clicked, dialog, [=] {
         if (!authenticated || dialog->property("draftStale").toBool()) return;
-        if (title->text().trimmed().isEmpty() || body->toPlainText().trimmed().isEmpty()) { result->setText("Complete the title and body for VibeDarling/Darling."); return; }
+        if (title->text().trimmed().isEmpty() || body->toPlainText().trimmed().isEmpty()) { result->setText("Complete the title and body for darlinghq/darling."); return; }
+        const QString found = PrSubmission::personalData(title->text() + '\n' + body->toPlainText());
+        if (!found.isEmpty()) { result->setText("Not sent: the issue contains " + found + ". Remove it and approve again."); return; }
         auto *file = new QTemporaryFile(dialog); if (!file->open() || file->write(body->toPlainText().toUtf8()) < 0 || !file->flush()) { result->setText("Cannot prepare approved draft."); return; }
         auto *submit = new QProcess(dialog); dialog->setProperty("submitted", true); approve->setEnabled(false); result->setText("Submitting approved issue…");
         connect(submit, &QProcess::finished, dialog, [=](int code, QProcess::ExitStatus exit) { result->setText(code == 0 && exit == QProcess::NormalExit ? "Issue submitted: " + QString::fromUtf8(submit->readAllStandardOutput()).trimmed() : "Issue submission failed: " + QString::fromUtf8(submit->readAllStandardError()).trimmed()); submit->deleteLater(); file->deleteLater(); });
         connect(submit, &QProcess::errorOccurred, dialog, [=](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) { result->setText("Cannot start GitHub CLI. No issue submitted."); submit->deleteLater(); file->deleteLater(); } });
-        submit->start(gh, {"issue", "create", "--repo", "VibeDarling/Darling", "--title", title->text(), "--body-file", file->fileName()});
+        submit->start(gh, {"issue", "create", "--repo", "darlinghq/darling", "--title", title->text(), "--body-file", file->fileName()});
     });
     auto *close = new QPushButton("Close"); layout->addWidget(close); connect(close, &QPushButton::clicked, dialog, &QDialog::reject); dialog->show();
 }

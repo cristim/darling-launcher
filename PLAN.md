@@ -83,7 +83,7 @@ usable/mounted, offer the existing explicit mount chooser. Keep unknown discover
 results distinct from confirmed absence. Mounted sources override absent disk results.
 
 Central triage: always target completed issue drafts and approved issue submissions
-at VibeDarling/Darling; display the target read-only. Verify exact target/body with
+at darlinghq/darling; display the target read-only. Verify exact target/body with
 fake gh and retain separate approval of completed issue and PR drafts.
 
 Multi-library recovery: keep one accepted action set throughout automatic dependency
