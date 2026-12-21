@@ -51,7 +51,7 @@ DEVICE_RE = re.compile(r"^/dev/[A-Za-z0-9_/-]+$")
 MOUNT_PLAN_ARGUMENTS = {
     "batch": set(),
     "cryptex": {"mount_root", "device"},
-    "partition": {"device", "filesystem", "backend", "volume_index", "directory"},
+    "partition": {"device", "backend", "volume_index"},
     "unmount": {"directory"},
 }
 
@@ -438,6 +438,7 @@ def check_root_chain(path):
 # Where `cmake --install` puts mount-macos.py and mount-cryptex.py: <libexecdir>/darling-launcher for the /usr/local and /usr
 # prefixes. Mirrors CMakeLists.txt; nothing is imported from it.
 INSTALLED_SCRIPT_DIRECTORIES = ("/usr/local/libexec/darling-launcher", "/usr/libexec/darling-launcher")
+MOUNT_PARENT = "/run/darling-launcher"  # mirrors MOUNT_PARENT in tools/mount-macos.py
 
 
 def trusted_file(directories, name, executable):
@@ -911,7 +912,7 @@ def build_tools(server):
             records = json.loads(output).get("filesystems", [])
         except (ValueError, AttributeError):
             raise ToolError("findmnt did not return valid JSON")
-        roots = {str(config.mount_root), f"/run/darling-launcher/{os.getuid()}"}
+        roots = {str(config.mount_root), f"{MOUNT_PARENT}/{os.getuid()}"}
         try:
             roots.add(os.path.realpath(config.mount_root))
         except OSError:
@@ -1059,7 +1060,7 @@ def build_tools(server):
         prefix = resolve_prefix(config, args["prefix"])
         volume = None
         # Only volumes the launcher mounted: under its mount root, or under /run/darling-launcher/<uid> where the pinned helper mounts.
-        for root in (config.mount_root, Path(f"/run/darling-launcher/{os.getuid()}")):
+        for root in (config.mount_root, Path(f"{MOUNT_PARENT}/{os.getuid()}")):
             try:
                 volume = str(resolve_under(root, args["volume"], "volume", True))
                 break
@@ -1081,25 +1082,27 @@ def build_tools(server):
         return {"prefix": str(prefix), "exit_code": code, "output": output, "truncated": truncated}, f"Language data for {prefix.name}: {output.strip()}."
 
     def mount_plan(args):
-        """Builds, and never runs, the commands for the user. The shapes mirror tools/mount-macos.py (batch: no arguments),
-        tools/mount-cryptex.py (cryptex: --mount-root, --apfs-fuse, --device) and the per-partition mount of the launcher
-        helper; nothing is imported from them."""
+        """Builds, and never runs, the commands for the user. The shapes mirror tools/mount-macos.py (batch: no arguments;
+        partition: --device, --volume, --kernel, as src/mountdialog.cpp passes them), tools/mount-cryptex.py (cryptex:
+        --mount-root, --apfs-fuse, --device) and the launcher's unmount of a helper mount; nothing is imported from them."""
         kind = args["kind"]
         extra = sorted(set(args) - {"kind"} - MOUNT_PLAN_ARGUMENTS[kind])
         if extra:
             raise ToolError(f"argument(s) {', '.join(extra)} are not used by kind {kind!r}; it takes {', '.join(sorted(MOUNT_PLAN_ARGUMENTS[kind]))}")
         warnings, commands = [], []
 
-        def directory_warnings(path, must_be_empty):
+        def directory_warnings(path):
             if not path.exists():
-                warnings.append(f"{path} does not exist yet; create it (mkdir -p) before running the command" if must_be_empty else f"{path} does not exist")
-            elif must_be_empty and any(path.iterdir()):
-                warnings.append(f"{path} is not empty; the mount will be refused")
+                warnings.append(f"{path} does not exist")
 
-        if kind in ("batch", "cryptex"):
-            if "device" in args and (not DEVICE_RE.match(args["device"]) or ".." in args["device"]):
-                raise ToolError("device must be a detected device path under /dev")
-            script_name = "mount-macos.py" if kind == "batch" else "mount-cryptex.py"
+        if "device" in args and (not DEVICE_RE.match(args["device"]) or ".." in args["device"]):
+            raise ToolError("device must be a detected device path under /dev")
+        if kind == "partition":
+            for name in ("device", "backend"):
+                if name not in args:
+                    raise ToolError(f"kind 'partition' needs {name}")
+        if kind in ("batch", "partition", "cryptex"):
+            script_name = "mount-cryptex.py" if kind == "cryptex" else "mount-macos.py"
             # The script asks pkexec to run ITSELF as root, so it is offered only from a root-owned install location,
             # never from the checkout or any directory the user (or a guest) can write.
             script = trusted_file(INSTALLED_SCRIPT_DIRECTORIES, script_name, False)
@@ -1107,7 +1110,7 @@ def build_tools(server):
                 warnings.append(f"No command is offered for kind {kind!r}: {script_name} is not installed in {' or '.join(INSTALLED_SCRIPT_DIRECTORIES)}. "
                                 "The script runs as root through pkexec, so a copy in a checkout or home directory is never used. "
                                 "Run `sudo cmake --install <build directory>` from a launcher build to install it. "
-                                "The per-partition kinds 'partition' and 'unmount' need no script and work now.")
+                                "The kind 'unmount' needs no script and works now.")
             else:
                 argv = [system_tool("python3"), "-I", script]
                 if kind == "cryptex":
@@ -1116,43 +1119,63 @@ def build_tools(server):
                     if "device" in args:
                         argv += ["--device", args["device"]]
                     description = "Mount the Preboot volume (one pkexec request) and then the cryptex OS image read-only. Run it in a desktop terminal."
-                    directory_warnings(root, False)
+                    directory_warnings(root)
                 else:
                     # The helper takes no paths: it finds apfs-fuse and apfsutil in fixed root-owned locations and mounts under
                     # /run/darling-launcher/<uid>. A missing tool only affects APFS partitions.
-                    for tool in ("apfs-fuse", "apfsutil"):
-                        if trusted_file(TRUSTED_DIRECTORIES, tool, True) is None:
-                            warnings.append(f"{tool} was not found in {' or '.join(TRUSTED_DIRECTORIES)}; APFS partitions will report an error (HFS partitions are unaffected)")
-                    description = ("Mount every detected macOS partition read-only under /run/darling-launcher/<your uid>. "
+                    if kind == "batch" or args["backend"] == "apfs-fuse":
+                        for tool in ("apfs-fuse", "apfsutil"):
+                            if trusted_file(TRUSTED_DIRECTORIES, tool, True) is None:
+                                warnings.append(f"{tool} was not found in {' or '.join(TRUSTED_DIRECTORIES)}; APFS partitions will report an error (HFS partitions are unaffected)")
+                    if kind == "batch":
+                        selected = "every detected macOS partition"
+                    else:
+                        selected = args["device"]
+                        argv.append(f"--device={args['device']}")
+                        if "volume_index" in args:
+                            argv.append(f"--volume={args['volume_index']}")
+                        if args["backend"] == "kernel":
+                            argv.append("--kernel")
+                            if "volume_index" not in args:
+                                warnings.append(f"If {selected} is an APFS container, add volume_index: with the kernel driver the helper refuses "
+                                                "without one, only after you have authorized.")
+                    description = (f"Mount {selected} read-only under /run/darling-launcher/<your uid>. "
                                    "The script asks for one pkexec authorization itself; run it in a desktop terminal.")
                 commands.append({"description": description, "run_as": "you (the script requests pkexec itself)", "argv": argv})
-        elif kind == "partition":
-            for name in ("device", "filesystem", "backend"):
-                if name not in args:
-                    raise ToolError(f"kind 'partition' needs {name}")
-            device, filesystem, backend = args["device"], args["filesystem"], args["backend"]
-            if not DEVICE_RE.match(device) or ".." in device:
-                raise ToolError("device must be a detected device path under /dev")
-            if filesystem == "apfs" and "volume_index" not in args:
-                raise ToolError("select an APFS container volume index explicitly with volume_index")
-            if backend == "apfs-fuse" and filesystem != "apfs":
-                raise ToolError("the apfs-fuse backend only supports APFS partitions")
-            directory = resolve_under(config.mount_root, args.get("directory", f"{config.mount_root}/{os.path.basename(device)}-manual"), "directory", False)
-            directory_warnings(directory, True)
-            options = f"ro,nodev,nosuid,noexec,uid={os.getuid()},gid={os.getgid()}"
-            if backend == "apfs-fuse":
-                argv = [system_tool("pkexec"), system_tool("apfs-fuse"), "-v", str(args["volume_index"]), "-o", options + ",allow_other", device, str(directory)]
-            else:
-                if filesystem == "apfs":
-                    options += f",vol={args['volume_index']}"
-                argv = [system_tool("pkexec"), system_tool("mount"), "-i", "-t", filesystem, "-o", options, "--", device, str(directory)]
-            commands.append({"description": f"Mount {device} read-only at {directory} (nodev, nosuid, noexec).", "run_as": "root via pkexec", "argv": argv})
         else:
             if "directory" not in args:
                 raise ToolError("kind 'unmount' needs directory")
-            directory = resolve_under(config.mount_root, args["directory"], "directory", False)
-            directory_warnings(directory, False)
-            commands.append({"description": f"Unmount {directory}.", "run_as": "root via pkexec", "argv": [system_tool("pkexec"), system_tool("umount"), "--", str(directory)]})
+            value = args["directory"]
+            parent = f"{MOUNT_PARENT}/{os.getuid()}"
+            head, _, name = value.rpartition("/")
+            if head == parent and name not in ("", ".", ".."):
+                # Only root can create or replace entries here, so the path cannot be re-pointed before root unmounts it.
+                try:
+                    if os.path.realpath(parent) != parent:
+                        raise ToolError(f"refusing symlink in {parent}")
+                    check_root_chain(parent)
+                except OSError as error:
+                    raise ToolError(f"cannot check {parent}: {error.strerror}; nothing is mounted there")
+                try:
+                    mode = os.lstat(value).st_mode
+                except FileNotFoundError:
+                    warnings.append(f"{value} does not exist")
+                except OSError as error:
+                    warnings.append(f"{value} cannot be inspected ({error.strerror}); a mount whose apfs-fuse process has died can still be unmounted")
+                else:
+                    if stat.S_ISLNK(mode):
+                        raise ToolError(f"refusing symlink at {value}")
+                    if not stat.S_ISDIR(mode):
+                        raise ToolError("directory is not a directory")
+                commands.append({"description": f"Unmount {value}.", "run_as": "root via pkexec", "argv": [system_tool("pkexec"), system_tool("umount"), "--", value]})
+            elif value.startswith((f"{config.mount_root}/", f"{os.path.realpath(config.mount_root)}/")):
+                resolve_under(config.mount_root, value, "directory", False)
+                warnings.append(f"No command is offered for a mount under {config.mount_root}: your processes can swap a directory there for a symlink "
+                                "between this plan and a root unmount. If you mounted it yourself with apfs-fuse (such as the cryptex OS image), "
+                                "`fusermount -u <directory>` needs no authorization. If root mounted it, restart the computer, or check with `findmnt` "
+                                "that the directory is that mount and that no component is a symlink, then unmount it as root yourself.")
+            else:
+                raise ToolError(f"directory must be a mount point directly inside {parent}")
         homes = home_expansions(config.home)
         notes = ['The "shell" strings use "$HOME" for your home directory: paste them into your own shell. The "argv" lists are for reading and show ~ instead.']
         for command in commands:
@@ -1202,21 +1225,22 @@ def build_tools(server):
              [], tail_log, True, {"lines": {"type": "array"}, "source": {"type": "string"}}),
         Tool("mount_plan", "Plan a macOS volume mount",
              read_only_note + "Returns, and never runs, the exact command line the launcher would use so the USER can run it: kind 'batch' (mount all detected partitions), "
-             "'partition' (one partition with pkexec mount or apfs-fuse), 'cryptex' (Preboot plus os.dmg) or 'unmount'. All mounts are read-only with nodev, nosuid and "
-             "noexec. This server never calls sudo or pkexec. Helper programs (pkexec, mount, umount, python3, apfs-fuse, apfsutil) are only taken from root-owned "
-             "files in /usr/local/bin or /usr/bin and cannot be chosen by the caller. The mount scripts of kinds 'batch' and 'cryptex' run as root through pkexec, so those kinds "
+             "'partition' (one partition), 'cryptex' (Preboot plus os.dmg) or 'unmount'. All mounts are read-only with nodev, nosuid and "
+             "noexec. This server never calls sudo or pkexec. Helper programs (pkexec, umount, python3, apfs-fuse, apfsutil) are only taken from root-owned "
+             "files in /usr/local/bin or /usr/bin and cannot be chosen by the caller. The mount scripts of kinds 'batch', 'partition' and 'cryptex' run as root through pkexec, so those kinds "
              "return a command only when the script is installed root-owned in <libexecdir>/darling-launcher, which `sudo cmake --install <build directory>` installs (until then "
-             "they return a warning and no command; kinds 'partition' and 'unmount' need no script). Directories must be inside the launcher mount root; any other argument is rejected. "
+             "they return a warning and no command; kind 'unmount' needs no script). 'batch' and 'partition' mount under /run/darling-launcher/<uid>, and 'unmount' returns a command "
+             "only for a mount point directly inside it; for an older mount under the launcher mount root it explains how to unmount it instead. The cryptex mount_root must be "
+             "inside the launcher mount root. Any other argument is rejected. "
              "Fields are redacted like every result (home paths shown as ~); the 'shell' string of each command is the copy-paste form for the user's own terminal "
              "and refers to the home directory as \"$HOME\", so run it in the user's shell. A user-name component that had to be hidden appears as the quoted "
              "placeholder '<user>' and is listed in notes.",
              {"kind": {"type": "string", "enum": list(MOUNT_PLAN_ARGUMENTS)},
               "mount_root": {"type": "string", "maxLength": 1024, "description": "kind cryptex: mount root, default the launcher mount root."},
               "device": {"type": "string", "maxLength": 256, "description": "kinds partition, cryptex: block device such as /dev/nvme0n1p5."},
-              "filesystem": {"type": "string", "enum": ["apfs", "hfs", "hfsplus"], "description": "kind partition."},
               "backend": {"type": "string", "enum": ["kernel", "apfs-fuse"], "description": "kind partition."},
-              "volume_index": {"type": "integer", "minimum": 0, "maximum": 99, "description": "kind partition: APFS container volume index (required for apfs)."},
-              "directory": {"type": "string", "maxLength": 1024, "description": "kinds partition (mount directory) and unmount (directory to unmount), inside the mount root."}},
+              "volume_index": {"type": "integer", "minimum": 0, "maximum": 99, "description": "kind partition: APFS container volume index (required for APFS with the kernel driver)."},
+              "directory": {"type": "string", "maxLength": 1024, "description": "kind unmount: mount point directly inside /run/darling-launcher/<uid> (see mount_status)."}},
              ["kind"], mount_plan, True, {"executed": {"type": "boolean"}, "commands": {"type": "array"}, "warnings": {"type": "array"}}, shell_fields=("shell",)),
         Tool("launch_app", "Launch imported app",
              disabled_note + "Starts an imported app like the launcher's Launch button, with the `darling` selected in the launcher settings "

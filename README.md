@@ -397,7 +397,7 @@ when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` ch
 | `list_apps` | Read-only. Apps in a prefix's import catalog. |
 | `mount_status` | Read-only. `findmnt` entries that concern macOS, each with a `kind`: `launcher` (under the launcher mount root or `/run/darling-launcher/<uid>`), `selected_volume` (the FUSE, APFS or HFS mount holding the launcher's selected volume) or `macos` (other `apfs`, `hfs`, `hfsplus`, `fuse.apfs*` mounts, and `fuse` mounts of a `/dev/` device or `.dmg` image). A selected volume under a launcher root is reported as `launcher`. The volume setting is compared as text, so one that goes through a symlink does not match. |
 | `tail_log` | Read-only. Last lines of `launcher.log` or of the newest app this server started (`mcp-launch`). |
-| `mount_plan` | Read-only. Returns the `pkexec`/`mount`/script command lines for you to run; runs nothing. |
+| `mount_plan` | Read-only. Returns the script or `pkexec umount` command lines for you to run; runs nothing. |
 | `launch_app` | Not read-only. `darling exec` of an imported app, with the `darling` selected in the launcher settings (or the first on `PATH`). Needs the opt-in and `confirm: true`. |
 | `import_langid_data` | Not read-only. Copies `/usr/share/langid` from a macOS volume under the launcher mount root or `/run/darling-launcher/<uid>` into a managed prefix by running the first `darling-launcher` on `PATH` as `darling-launcher langid-import --volume V --prefix P` (the Import language data button's code, same checks). Needs the opt-in and `confirm: true`. |
 | `stop_prefix` | Not read-only. `darling shutdown` for a prefix, with the same `darling`. Needs the opt-in and `confirm: true`. |
@@ -407,22 +407,26 @@ Safety model:
 - Action tools are refused unless the server was started with
   `DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1`, and each call must also pass `confirm: true`.
 - The server never calls `sudo` or `pkexec` and never mounts anything. `mount_plan` only
-  returns commands, and it takes `pkexec`, `mount`, `umount`, `python3`, `apfs-fuse` and
+  returns commands, and it takes `pkexec`, `umount`, `python3`, `apfs-fuse` and
   `apfsutil` only from root-owned files in `/usr/local/bin` or `/usr/bin` (the file and every
   parent root-owned and not group- or world-writable, as in the cryptex mount script). The
   caller cannot choose these paths; a missing tool is an error that says where to install it.
-  The `batch` and `cryptex` plans run a launcher script that asks `pkexec` to run itself as
-  root, so they are offered only when that script is installed root-owned in
+  The `batch`, `partition` and `cryptex` plans run a launcher script that asks `pkexec` to run
+  itself as root, so they are offered only when that script is installed root-owned in
   `/usr/local/libexec/darling-launcher` or `/usr/libexec/darling-launcher` (`sudo cmake --install
   <build directory>` puts it there); a copy in a checkout is never used, and until it is installed
-  these two kinds return a warning and no command. The per-partition `pkexec mount` and `umount`
-  plans need no script.
+  these kinds return a warning and no command.
   The `batch` plan is the bare helper command: `mount-macos.py` takes no mount root and no tool paths,
   finds `apfs-fuse` and `apfsutil` in `/usr/bin` or `/usr/local/bin` itself and mounts under
   `/run/darling-launcher/<uid>`. If a tool is missing the plan warns; HFS-only machines still work.
+  The `partition` plan is the same helper with `--device`, and optionally `--volume` and `--kernel`,
+  as the mount dialog runs it.
+  The `unmount` plan returns `pkexec umount` only for a mount point directly inside your
+  `/run/darling-launcher/<uid>`, where only root can rename entries. For an older mount under
+  `~/.darling-launcher/mounts` it returns no command, only how to unmount it yourself.
   The `cryptex` plan passes `--mount-root`, `--apfs-fuse` and an optional `--device` to `mount-cryptex.py`.
 - A prefix is a bare name or an absolute path of a direct, non-symlink child of
-  `~/.darling-launcher/prefixes`. Mount directories must be inside
+  `~/.darling-launcher/prefixes`. The cryptex mount root must be inside
   `~/.darling-launcher/mounts` without symlink components. `..` is refused everywhere.
 - Subprocesses run as argument lists (no shell) with a fixed environment allowlist, a
   timeout and a cap on captured output. A running app or a slow `darling shutdown` is left

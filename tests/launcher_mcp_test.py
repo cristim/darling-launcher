@@ -3,6 +3,7 @@
 """Tests for tools/launcher-mcp.py. Fixture based: temp dirs and fake executables only, no Darling, pkexec or network."""
 import ast
 import calendar
+import errno
 import importlib.util
 import json
 import os
@@ -1390,7 +1391,7 @@ class MountPlanBase(ToolTestCase):
 
     def setUp(self):
         super().setUp()
-        for name in ("pkexec", "sudo", "mount", "umount", "apfs-fuse", "apfsutil", "python3"):
+        for name in ("pkexec", "sudo", "mount", "umount", "fusermount", "apfs-fuse", "apfsutil", "python3"):
             self.fx.executable(name, f'touch "$(dirname "$0")/ran-{name}"\n')
         self.mounts = self.fx.data / "mounts"
         self.not_root = set()
@@ -1399,7 +1400,11 @@ class MountPlanBase(ToolTestCase):
         self.libexec.mkdir(parents=True)
         for name in ("mount-macos.py", "mount-cryptex.py"):
             (self.libexec / name).write_text("raise SystemExit(0)\n")
-        patcher = patch.multiple(mcp, TRUSTED_DIRECTORIES=(str(self.fx.bin),), INSTALLED_SCRIPT_DIRECTORIES=(str(self.libexec),), LSTAT=self.fake_lstat)
+        self.run_parent = self.fx.root / "run/darling-launcher"
+        self.owned = self.run_parent / str(os.getuid())
+        self.owned.mkdir(parents=True)
+        patcher = patch.multiple(mcp, TRUSTED_DIRECTORIES=(str(self.fx.bin),), INSTALLED_SCRIPT_DIRECTORIES=(str(self.libexec),), LSTAT=self.fake_lstat,
+                                 MOUNT_PARENT=str(self.run_parent))
         patcher.start()
         self.addCleanup(patcher.stop)
 
@@ -1441,47 +1446,83 @@ class MountPlanTest(MountPlanBase):
         self.assertIn('"$HOME"\'/.darling-launcher/mounts/my disks\'', data["commands"][0]["shell"])
         self.assertTrue(any("does not exist" in w for w in data["warnings"]))
 
-    def test_partition_plan_with_apfs_fuse(self):
-        directory = self.mounts / "disk1"
-        directory.mkdir()
-        data = self.plan(kind="partition", device="/dev/nvme0n1p5", filesystem="apfs", backend="apfs-fuse", volume_index=1, directory=str(directory))
-        argv = data["commands"][0]["argv"]
-        self.assertTrue(argv[0].endswith("/bin/pkexec"))
-        self.assertTrue(argv[1].endswith("/bin/apfs-fuse"))
-        self.assertEqual(argv[2:5], ["-v", "1", "-o"])
-        self.assertEqual(argv[5], f"ro,nodev,nosuid,noexec,uid={os.getuid()},gid={os.getgid()},allow_other")
-        self.assertEqual(argv[6:], ["/dev/nvme0n1p5", "~/.darling-launcher/mounts/disk1"])
-        self.assertEqual(data["commands"][0]["run_as"], "root via pkexec")
+    def test_partition_plan_runs_the_installed_helper_as_the_gui_does(self):
+        data = self.plan(kind="partition", device="/dev/nvme0n1p5", backend="apfs-fuse", volume_index=1)
+        (command,) = data["commands"]
+        argv = command["argv"]
+        self.assertTrue(argv[0].endswith("/bin/python3"))
+        self.assertTrue(argv[1] == "-I" and argv[2].endswith("/libexec/darling-launcher/mount-macos.py"))
+        self.assertEqual(argv[3:], ["--device=/dev/nvme0n1p5", "--volume=1"])
+        self.assertEqual(command["run_as"], "you (the script requests pkexec itself)")
+        self.assertIn("/run/darling-launcher/", command["description"])
         self.assertEqual(data["warnings"], [])
+        kernel = self.plan(kind="partition", device="/dev/sda2", backend="kernel", volume_index=0)["commands"][0]["argv"]
+        self.assertEqual(kernel[3:], ["--device=/dev/sda2", "--volume=0", "--kernel"])
+        hfs = self.plan(kind="partition", device="/dev/sda3", backend="kernel")["commands"][0]["argv"]
+        self.assertEqual(hfs[3:], ["--device=/dev/sda3", "--kernel"])
+        for arguments in (argv, kernel, hfs):
+            self.assertNotIn(".darling-launcher/mounts", " ".join(arguments))
         self.never_ran()
 
-    def test_partition_plan_with_the_kernel_driver(self):
-        apfs = self.plan(kind="partition", device="/dev/sda2", filesystem="apfs", backend="kernel", volume_index=0)["commands"][0]["argv"]
-        self.assertTrue(apfs[1].endswith("/bin/mount"))
-        self.assertEqual(apfs[2:5], ["-i", "-t", "apfs"])
-        self.assertEqual(apfs[6], f"ro,nodev,nosuid,noexec,uid={os.getuid()},gid={os.getgid()},vol=0")
-        self.assertEqual(apfs[7:], ["--", "/dev/sda2", "~/.darling-launcher/mounts/sda2-manual"])
-        hfs = self.plan(kind="partition", device="/dev/sda3", filesystem="hfsplus", backend="kernel")["commands"][0]["argv"]
-        self.assertNotIn("vol=", hfs[6])
-        self.assertTrue(hfs[6].startswith("ro,nodev,nosuid,noexec"))
+    def test_kernel_partition_plan_without_a_volume_index_warns(self):
+        data = self.plan(kind="partition", device="/dev/sda2", backend="kernel")
+        self.assertEqual(len(data["commands"]), 1)
+        (warning,) = data["warnings"]
+        self.assertTrue("APFS container" in warning and "volume_index" in warning)
+        for arguments in ({"backend": "kernel", "volume_index": 0}, {"backend": "apfs-fuse"}):
+            self.assertEqual(self.plan(kind="partition", device="/dev/sda2", **arguments)["warnings"], [])
 
-    def test_partition_plan_warns_about_the_directory(self):
-        data = self.plan(kind="partition", device="/dev/sda3", filesystem="hfs", backend="kernel")
-        self.assertTrue(any("does not exist yet" in w for w in data["warnings"]))
-        (self.mounts / "sda3-manual").mkdir()
-        (self.mounts / "sda3-manual/file").write_text("x")
-        self.assertTrue(any("not empty" in w for w in self.plan(kind="partition", device="/dev/sda3", filesystem="hfs", backend="kernel")["warnings"]))
+    def test_unmount_still_plans_when_the_mount_point_cannot_be_inspected(self):
+        target, real_lstat = str(self.owned / "dead"), os.lstat
+
+        def dead_fuse(path, *args, **kwargs):
+            if str(path) == target:
+                raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+            return real_lstat(path, *args, **kwargs)
+
+        with patch.object(mcp.os, "lstat", dead_fuse):
+            data = self.plan(kind="unmount", directory=target)
+        self.assertEqual(len(data["commands"]), 1)
+        (warning,) = data["warnings"]
+        self.assertTrue("cannot be inspected" in warning and "Transport endpoint" in warning)
+
+    def test_mount_parent_matches_the_mount_helper(self):
+        helper = (Path(SCRIPT).parent / "mount-macos.py").read_text()
+        # setUp patches MOUNT_PARENT, so read the value the module was written with.
+        source = Path(SCRIPT).read_text()
+        pattern = re.compile(r'^MOUNT_PARENT = "([^"]+)"', re.M)
+        self.assertEqual(pattern.findall(source), pattern.findall(helper))
+        self.assertEqual(len(pattern.findall(helper)), 1)
+
+    def test_partition_plan_warns_about_apfs_tools_only_for_apfs_fuse(self):
+        (self.fx.bin / "apfsutil").unlink()
+        data = self.plan(kind="partition", device="/dev/sda2", backend="apfs-fuse", volume_index=0)
+        self.assertEqual(len(data["commands"]), 1)
+        self.assertTrue(len(data["warnings"]) == 1 and "apfsutil" in data["warnings"][0])
+        self.assertEqual(self.plan(kind="partition", device="/dev/sda2", backend="kernel", volume_index=0)["warnings"], [])
+
+    def test_partition_without_a_root_owned_installed_helper_is_refused_like_batch(self):
+        script = self.libexec / "mount-macos.py"
+        arguments = {"kind": "partition", "device": "/dev/sda2", "backend": "kernel"}
+        for victim in (script, self.libexec, self.libexec.parent):
+            for attribute in ("not_root", "writable"):
+                setattr(self, attribute, {str(victim)})
+                self.refused("mount_plan", arguments, "must be owned by root and not group- or world-writable")
+                setattr(self, attribute, set())
+        script.unlink()
+        data = self.plan(**arguments)
+        self.assertEqual(data["commands"], [])
+        self.assertEqual(data["warnings"], [self.plan(kind="batch")["warnings"][0].replace("batch", "partition")])
+        self.assertIn("cmake --install", data["warnings"][0])
+        self.assertIn("mount-macos.py is not installed", data["warnings"][0])
+        self.never_ran()
 
     def test_partition_argument_errors(self):
-        base = {"kind": "partition", "device": "/dev/sda2", "filesystem": "apfs", "backend": "kernel", "volume_index": 0}
+        base = {"kind": "partition", "device": "/dev/sda2", "backend": "kernel", "volume_index": 0}
         cases = [({"device": "sda2"}, "under /dev"), ({"device": "/dev/../etc/passwd"}, "under /dev"), ({"device": "/dev/sda2;reboot"}, "under /dev"),
-                 ({"device": "/dev/sda 2"}, "under /dev"), ({"volume_index": None}, "volume index"), ({"filesystem": "hfs", "backend": "apfs-fuse"}, "only supports APFS"),
-                 ({"filesystem": "ext4"}, "must be one of"), ({"backend": "fuse"}, "must be one of"), ({"volume_index": 100}, "between 0 and 99"),
-                 ({"device": None}, "needs device"), ({"filesystem": None}, "needs filesystem"), ({"backend": None}, "needs backend"),
-                 ({"directory": "relative"}, "absolute path"), ({"directory": "/etc"}, "outside the launcher mount root"),
-                 ({"directory": str(self.mounts)}, "not the root itself"), ({"directory": f"{self.mounts}/../x"}, "'.', '..'"),
-                 ({"directory": f"{self.mounts}/a/./b"}, "'.', '..'"), ({"directory": str(self.fx.root / "elsewhere")}, "outside the launcher mount root"),
-                 ({"directory": f"{self.mounts}x/disk"}, "outside the launcher mount root"), ({"mount_root": str(self.mounts)}, "not used by kind")]
+                 ({"device": "/dev/sda 2"}, "under /dev"), ({"backend": "fuse"}, "must be one of"), ({"volume_index": 100}, "between 0 and 99"),
+                 ({"device": None}, "needs device"), ({"backend": None}, "needs backend"), ({"filesystem": "hfs"}, "unknown argument"),
+                 ({"directory": str(self.mounts / "d")}, "not used by kind"), ({"mount_root": str(self.mounts)}, "not used by kind")]
         for change, fragment in cases:
             arguments = {k: v for k, v in {**base, **change}.items() if v is not None}
             self.refused("mount_plan", arguments, fragment)
@@ -1491,10 +1532,26 @@ class MountPlanTest(MountPlanBase):
         outside = self.fx.root / "outside"
         outside.mkdir()
         (self.mounts / "link").symlink_to(outside)
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "link")}, "refusing symlink")
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "link/inner")}, "refusing symlink")
+        (self.owned / "link").symlink_to(outside)
+        for directory in (self.mounts / "link", self.mounts / "link/inner", self.owned / "link"):
+            self.refused("mount_plan", {"kind": "unmount", "directory": str(directory)}, "refusing symlink")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "link/inner")}, "directly inside")
         self.refused("mount_plan", {"kind": "cryptex", "mount_root": str(self.mounts / "link")}, "refusing symlink")
-        self.refused("mount_plan", {"kind": "partition", "device": "/dev/sda1", "filesystem": "hfs", "backend": "kernel", "directory": str(self.mounts / "link/x")}, "refusing symlink")
+
+    def test_unmount_refuses_a_symlinked_or_untrusted_mount_parent(self):
+        arguments = {"kind": "unmount", "directory": str(self.owned / "d")}
+        for victim in (self.owned, self.run_parent, self.run_parent.parent):
+            for attribute in ("not_root", "writable"):
+                setattr(self, attribute, {str(victim)})
+                self.refused("mount_plan", arguments, "must be owned by root and not group- or world-writable")
+                setattr(self, attribute, set())
+        real = self.fx.root / "real-run"
+        self.run_parent.rename(real)
+        self.run_parent.symlink_to(real)
+        self.refused("mount_plan", arguments, "symlink")
+        self.run_parent.unlink()
+        self.refused("mount_plan", arguments, "cannot check")
+        self.never_ran()
 
     def test_mount_root_behind_a_symlink_is_accepted_by_either_spelling(self):
         real = self.fx.root / "real-mounts"
@@ -1502,18 +1559,44 @@ class MountPlanTest(MountPlanBase):
         shutil.rmtree(self.mounts)
         self.mounts.symlink_to(real)
         for spelling in (str(self.mounts / "disk"), str(real / "disk")):
-            argv = self.plan(kind="unmount", directory=spelling)["commands"][0]["argv"]
-            self.assertTrue(argv[-1].endswith("/real-mounts/disk"))
+            argv = self.plan(kind="cryptex", mount_root=spelling)["commands"][0]["argv"]
+            self.assertTrue(argv[4].endswith("/real-mounts/disk"))
+            self.assertEqual(self.plan(kind="unmount", directory=spelling)["commands"], [])
 
     def test_unmount_plan(self):
+        target = self.owned / "sda2-volume-0"
+        target.mkdir()
+        data = self.plan(kind="unmount", directory=str(target))
+        (command,) = data["commands"]
+        argv = command["argv"]
+        self.assertTrue(argv[0].endswith("/bin/pkexec") and argv[1].endswith("/bin/umount"))
+        self.assertEqual((argv[2], command["run_as"], data["warnings"]), ("--", "root via pkexec", []))
+        self.assertTrue(argv[3].endswith(f"/run/darling-launcher/{os.getuid()}/sda2-volume-0"))
+        self.assertTrue(any("does not exist" in w for w in self.plan(kind="unmount", directory=str(self.owned / "gone"))["warnings"]))
+        (self.owned / "file").write_text("x")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "file")}, "not a directory")
+        self.refused("mount_plan", {"kind": "unmount"}, "needs directory")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(target), "device": "/dev/sda2"}, "not used by kind")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(target), "force": True}, "unknown argument")
+        self.never_ran()
+
+    def test_unmount_refuses_everything_outside_the_callers_helper_directory(self):
+        other = self.run_parent / str(os.getuid() + 1)
+        (other / "d").mkdir(parents=True)
+        owned = str(self.owned)
+        for directory in ("/mnt/other", str(other / "d"), owned, owned + "/", str(self.run_parent), str(self.mounts), owned + "/a/b", owned + "/d/",
+                          owned + "/..", owned + "/.", owned + f"/../{os.getuid() + 1}/d", f"{owned}x/d", "d"):
+            self.refused("mount_plan", {"kind": "unmount", "directory": directory}, "directly inside")
+        self.refused("mount_plan", {"kind": "unmount", "directory": f"{self.mounts}/../x"}, "'.', '..'")
+        self.never_ran()
+
+    def test_a_legacy_mount_gets_instructions_and_no_command(self):
         (self.mounts / "disk1").mkdir()
         data = self.plan(kind="unmount", directory=str(self.mounts / "disk1"))
-        argv = data["commands"][0]["argv"]
-        self.assertTrue(argv[0].endswith("/bin/pkexec") and argv[1].endswith("/bin/umount"))
-        self.assertEqual(argv[2:], ["--", "~/.darling-launcher/mounts/disk1"])
-        self.refused("mount_plan", {"kind": "unmount"}, "needs directory")
-        self.refused("mount_plan", {"kind": "unmount", "directory": "/mnt/other"}, "outside the launcher mount root")
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts)}, "not the root itself")
+        self.assertEqual(data["commands"], [])
+        (warning,) = data["warnings"]
+        for fragment in ("No command is offered", "fusermount -u", "findmnt", "symlink"):
+            self.assertIn(fragment, warning)
         self.never_ran()
 
     def test_cryptex_plan_mirrors_the_branch_command(self):
@@ -1539,13 +1622,13 @@ class MountPlanTest(MountPlanBase):
             self.assertEqual(data["commands"], [])
             self.assertEqual(len(data["warnings"]), 1)
             self.assertIn("cmake --install", data["warnings"][0])
-            self.assertIn("'partition' and 'unmount' need no script and work now", data["warnings"][0])
+            self.assertIn("'unmount' needs no script and works now", data["warnings"][0])
             self.assertIn(str(self.libexec).replace(str(self.fx.root), ""), data["warnings"][0])
             self.assertNotIn(str(checkout), json.dumps(data))
         description = self.fx.server.tools["mount_plan"].description
         self.assertNotIn("PR #24", description)
         self.assertIn("cmake --install", description)
-        self.plan(kind="partition", device="/dev/sda2", filesystem="hfs", backend="kernel")["commands"][0]
+        self.assertEqual(self.plan(kind="partition", device="/dev/sda2", backend="kernel")["commands"], [])
         self.never_ran()
 
     def test_the_second_install_location_is_used_when_the_first_has_no_script(self):
@@ -1582,9 +1665,9 @@ class MountPlanTest(MountPlanBase):
         self.refused("mount_plan", {"kind": "batch"}, "is not a regular file")
 
     def test_missing_system_tools_fail_loudly(self):
-        for tool, arguments in (("apfs-fuse", {"kind": "cryptex"}), ("python3", {"kind": "batch"}), ("pkexec", {"kind": "unmount", "directory": str(self.mounts / "d")}),
-                                ("umount", {"kind": "unmount", "directory": str(self.mounts / "d")}), ("mount", {"kind": "partition", "device": "/dev/sda2", "filesystem": "hfs", "backend": "kernel"}),
-                                ("apfs-fuse", {"kind": "partition", "device": "/dev/sda2", "filesystem": "apfs", "backend": "apfs-fuse", "volume_index": 0})):
+        unmount = {"kind": "unmount", "directory": str(self.owned / "d")}
+        for tool, arguments in (("apfs-fuse", {"kind": "cryptex"}), ("python3", {"kind": "batch"}), ("pkexec", unmount), ("umount", unmount),
+                                ("python3", {"kind": "partition", "device": "/dev/sda2", "backend": "kernel"})):
             hidden = self.fx.bin / f"{tool}.hidden"
             (self.fx.bin / tool).rename(hidden)
             self.refused("mount_plan", arguments, f"{tool} was not found in ")
@@ -1615,7 +1698,7 @@ class MountPlanTest(MountPlanBase):
         (self.fx.bin / "pkexec").unlink()
         self.not_root = {str(other)}
         with patch.dict(os.environ, {"PATH": f"{other}:{self.fx.bin}:/usr/bin:/bin"}):
-            self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "d")}, "pkexec was not found in ")
+            self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "d")}, "pkexec was not found in ")
 
     def test_caller_supplied_tool_paths_are_rejected_as_unknown_arguments(self):
         evil = self.fx.data / "prefixes/default/evil"
@@ -1628,7 +1711,7 @@ class MountPlanTest(MountPlanBase):
         self.never_ran()
 
     def test_system_tools_must_be_root_owned_and_not_writable_in_the_whole_chain(self):
-        arguments = {"kind": "unmount", "directory": str(self.mounts / "d")}
+        arguments = {"kind": "unmount", "directory": str(self.owned / "d")}
         tool = os.path.realpath(self.fx.bin / "pkexec")
         for label, victim in (("the file", tool), ("the directory", str(self.fx.bin)), ("an ancestor", str(self.fx.root))):
             self.not_root = {victim}
@@ -1645,21 +1728,21 @@ class MountPlanTest(MountPlanBase):
         (self.fx.bin / "pkexec").symlink_to(real.name)
         self.assertEqual(stat.S_IMODE(os.lstat(self.fx.bin / "pkexec").st_mode), 0o777)
         self.assertEqual(stat.S_IMODE(self.fake_lstat(self.fx.bin / "pkexec").st_mode), 0o777)
-        argv = self.plan(kind="unmount", directory=str(self.mounts / "d"))["commands"][0]["argv"]
+        argv = self.plan(kind="unmount", directory=str(self.owned / "d"))["commands"][0]["argv"]
         self.assertTrue(argv[0].endswith("/bin/pkexec.real"))
 
     def test_a_symlinked_directory_in_the_chain_is_accepted_when_root_owned(self):
         real_dir = self.fx.root / "usr-bin"
         self.fx.bin.rename(real_dir)
         self.fx.bin.symlink_to(real_dir)
-        self.assertTrue(self.plan(kind="unmount", directory=str(self.mounts / "d"))["commands"][0]["argv"][0].endswith("/usr-bin/pkexec"))
+        self.assertTrue(self.plan(kind="unmount", directory=str(self.owned / "d"))["commands"][0]["argv"][0].endswith("/usr-bin/pkexec"))
 
     def test_a_user_owned_symlink_is_refused_even_if_its_target_is_fine(self):
         real = self.fx.bin / "pkexec.real"
         (self.fx.bin / "pkexec").rename(real)
         (self.fx.bin / "pkexec").symlink_to(real.name)
         self.not_root = {str(self.fx.bin / "pkexec")}
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "d")}, "must be owned by root")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "d")}, "must be owned by root")
 
     def test_a_symlink_to_a_user_writable_or_user_owned_target_is_refused(self):
         real = self.fx.bin / "pkexec.real"
@@ -1667,9 +1750,9 @@ class MountPlanTest(MountPlanBase):
         (self.fx.bin / "pkexec").symlink_to(real.name)
         for victims in ("writable", "not_root"):
             setattr(self, victims, {str(real)})
-            self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "d")}, "must be owned by root and not group- or world-writable")
+            self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "d")}, "must be owned by root and not group- or world-writable")
             setattr(self, victims, set())
-        self.plan(kind="unmount", directory=str(self.mounts / "d"))
+        self.plan(kind="unmount", directory=str(self.owned / "d"))
 
     def test_a_symlink_in_a_system_directory_is_judged_by_its_target(self):
         guest = self.fx.data / "prefixes/default/evil"
@@ -1679,11 +1762,11 @@ class MountPlanTest(MountPlanBase):
         (self.fx.bin / "pkexec").unlink()
         (self.fx.bin / "pkexec").symlink_to(guest)
         self.not_root = {str(guest)}
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "d")}, "must be owned by root")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "d")}, "must be owned by root")
 
     def test_system_tool_must_be_an_executable_file(self):
         (self.fx.bin / "pkexec").chmod(0o644)
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.mounts / "d")}, "is not an executable file")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "d")}, "is not an executable file")
 
     def test_real_system_directories_pass_the_ownership_rule(self):
         with patch.multiple(mcp, TRUSTED_DIRECTORIES=("/usr/local/bin", "/usr/bin"), LSTAT=os.lstat):
@@ -1738,13 +1821,11 @@ class MountPlanShellTest(MountPlanBase):
 
     def test_argv_description_and_warnings_are_redacted(self):
         directory = self.directory("disk 1")
-        (directory / "f").write_text("x")
-        result = self.fx.call("mount_plan", {"kind": "partition", "device": "/dev/sda1", "filesystem": "hfs", "backend": "kernel", "directory": str(directory)})
+        result = self.fx.call("mount_plan", {"kind": "cryptex", "mount_root": str(directory / "sub")})
         data = result["structuredContent"]
         command = data["commands"][0]
-        self.assertEqual(command["argv"][-1], "~/.darling-launcher/mounts/disk 1")
-        self.assertIn("~/.darling-launcher/mounts/disk 1", command["description"])
-        self.assertIn("~/.darling-launcher/mounts/disk 1 is not empty", data["warnings"][0])
+        self.assertEqual(command["argv"][4], "~/.darling-launcher/mounts/disk 1/sub")
+        self.assertIn("~/.darling-launcher/mounts/disk 1/sub does not exist", data["warnings"][0])
         for place in (command["argv"], command["description"], data["warnings"], data["notes"]):
             self.assertNotIn("My Mac", json.dumps(place))
         self.assertNotIn(str(self.fx.home), json.dumps(result))
@@ -1752,9 +1833,9 @@ class MountPlanShellTest(MountPlanBase):
 
     def test_shell_string_uses_dollar_home_and_names_neither_home_nor_user(self):
         directory = self.directory("disk 1")
-        result = self.fx.call("mount_plan", {"kind": "unmount", "directory": str(directory)})
+        result = self.fx.call("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})
         shell = result["structuredContent"]["commands"][0]["shell"]
-        self.assertTrue(shell.endswith("""-- "$HOME"'/.darling-launcher/mounts/disk 1'"""), shell)
+        self.assertIn("""--mount-root "$HOME"'/.darling-launcher/mounts/disk 1' --apfs-fuse""", shell)
         for secret in ("My Mac", str(self.fx.home), "/home/cristi"):
             self.assertNotIn(secret, json.dumps(result))
         self.assertTrue(any('"$HOME"' in note for note in result["structuredContent"]["notes"]))
@@ -1764,12 +1845,12 @@ class MountPlanShellTest(MountPlanBase):
         with tempfile.TemporaryDirectory() as cwd:
             for name in names:
                 directory = self.directory(name)
-                raw = self.raw(kind="unmount", directory=str(directory))["commands"][0]
-                self.assertEqual(shell_words(raw["shell"], self.fx.home, cwd)[-1], str(directory), name)
+                raw = self.raw(kind="cryptex", mount_root=str(directory))["commands"][0]
+                self.assertEqual(shell_words(raw["shell"], self.fx.home, cwd)[4], str(directory), name)
                 self.assertEqual(os.listdir(cwd), [], name)
             for arguments in ({"kind": "batch"},
                               {"kind": "cryptex", "mount_root": str(self.fx.data / "mounts/p q"), "device": "/dev/sda1"},
-                              {"kind": "partition", "device": "/dev/sda1", "filesystem": "apfs", "backend": "kernel", "volume_index": 2, "directory": str(self.fx.data / "mounts/p q/d")}):
+                              {"kind": "partition", "device": "/dev/sda1", "backend": "kernel", "volume_index": 2}):
                 command = self.raw(**arguments)["commands"][0]
                 self.assertTrue(syntax_ok(command["shell"]))
                 self.assertEqual(shell_words(command["shell"], self.fx.home, cwd), [hide_user(a) if not a.startswith(str(self.fx.home)) else a for a in command["argv"]])
@@ -1784,51 +1865,52 @@ class MountPlanShellTest(MountPlanBase):
         with tempfile.TemporaryDirectory() as cwd:
             for name in self.ADVERSARIAL:
                 directory = self.directory(name)
-                raw = self.raw(kind="unmount", directory=str(directory))["commands"][0]
+                raw = self.raw(kind="cryptex", mount_root=str(directory))["commands"][0]
                 shell = raw["shell"]
                 final = [hide_user(redact.text(a, paths=False)) if not a.startswith(str(self.fx.home)) else redact.text(a, paths=False) for a in raw["argv"]]
                 self.assertTrue(syntax_ok(shell), name)
                 self.assertEqual(shell_words(shell, self.fx.home, cwd), final, name)
                 self.assertEqual(os.listdir(cwd), [], name)
                 self.assertEqual(shlex.split(shell.replace('"$HOME"', "'" + str(self.fx.home).replace("'", "'\"'\"'") + "'")), final, name)
-                self.assertEqual(self.fx.call("mount_plan", {"kind": "unmount", "directory": str(directory)})["structuredContent"]["commands"][0]["shell"], shell,
+                self.assertEqual(self.fx.call("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})["structuredContent"]["commands"][0]["shell"], shell,
                                  f"{name}: nothing may rewrite the shell string after it was quoted")
 
     def test_secret_like_text_in_a_path_is_removed_before_quoting_not_after(self):
         for name, absent in (("ghp_" + "A1b2C3d4E5" * 3, "ghp_"), ("password=hunter2hunter2", "hunter2"), ("Bearer abcdef123", "abcdef123"), ("password hunter2xyz", "hunter2")):
-            command = self.raw(kind="unmount", directory=str(self.directory(name)))["commands"][0]
+            command = self.raw(kind="cryptex", mount_root=str(self.directory(name)))["commands"][0]
             self.assertNotIn(absent, command["shell"])
             self.assertIn("REDACTED", command["shell"])
             self.assertNotIn("<redacted>", command["shell"])
-        result = self.fx.call("mount_plan", {"kind": "unmount", "directory": str(self.directory("password=zzzzzz"))})["structuredContent"]
+        result = self.fx.call("mount_plan", {"kind": "cryptex", "mount_root": str(self.directory("password=zzzzzz"))})["structuredContent"]
         self.assertTrue(any("REDACTED" in note and "will not work" in note for note in result["notes"]))
 
     def test_the_builder_refuses_a_plan_whose_shell_string_would_not_match_the_argv(self):
         directory = self.directory("d")
         with patch.object(mcp, "shell_word", lambda arg, homes: arg):
             spaced = self.directory("has space")
-            self.refused("mount_plan", {"kind": "unmount", "directory": str(spaced)}, "cannot build a safe shell string")
+            self.refused("mount_plan", {"kind": "cryptex", "mount_root": str(spaced)}, "cannot build a safe shell string")
         with patch.object(mcp, "shlex") as fake:
             fake.quote = lambda arg: "'" + arg + "'"
             fake.split = mcp.shlex.split
-            self.refused("mount_plan", {"kind": "unmount", "directory": str(self.directory("q'uote"))}, "cannot build a safe shell string")
-        self.ok("mount_plan", {"kind": "unmount", "directory": str(directory)})
+            self.refused("mount_plan", {"kind": "cryptex", "mount_root": str(self.directory("q'uote"))}, "cannot build a safe shell string")
+        self.ok("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})
 
     def test_newlines_and_control_characters_in_names_are_refused(self):
         directory = self.fx.data / "mounts" / "bad\nname"
         directory.mkdir(parents=True)
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(directory)}, "control characters")
-        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.fx.data / "mounts/a\tb")}, "control characters")
+        self.refused("mount_plan", {"kind": "cryptex", "mount_root": str(directory)}, "control characters")
+        self.refused("mount_plan", {"kind": "unmount", "directory": str(self.owned / "a\nb")}, "control characters")
+        self.refused("mount_plan", {"kind": "cryptex", "mount_root": str(self.fx.data / "mounts/a\tb")}, "control characters")
 
     def test_every_plan_kind_has_a_syntactically_valid_shell_string(self):
-        for arguments in ({"kind": "batch"}, {"kind": "cryptex"}, {"kind": "unmount", "directory": str(self.directory("d"))},
-                          {"kind": "partition", "device": "/dev/sda1", "filesystem": "hfs", "backend": "kernel"}):
+        for arguments in ({"kind": "batch"}, {"kind": "cryptex"}, {"kind": "unmount", "directory": str(self.owned / "d")},
+                          {"kind": "partition", "device": "/dev/sda1", "backend": "kernel"}):
             for command in self.ok("mount_plan", arguments)["commands"]:
                 self.assertTrue(syntax_ok(command["shell"]), command["shell"])
 
     def test_secrets_are_still_removed_from_the_shell_string(self):
         directory = self.directory("password=hunter2hunter2")
-        shell = self.ok("mount_plan", {"kind": "unmount", "directory": str(directory)})["commands"][0]["shell"]
+        shell = self.ok("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})["commands"][0]["shell"]
         self.assertNotIn("hunter2", shell)
         self.assertIn("password=REDACTED", shell)
         self.assertNotIn("<redacted>", shell)
@@ -1849,7 +1931,7 @@ class MountPlanOutsideHomeTest(MountPlanBase):
     def test_the_user_name_becomes_a_quoted_placeholder_and_a_note_says_to_replace_it(self):
         directory = self.fx.data / "mounts/d"
         directory.mkdir(parents=True)
-        result = self.ok("mount_plan", {"kind": "unmount", "directory": str(directory)})
+        result = self.ok("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})
         command = result["commands"][0]
         self.assertIn("/home/'<user>'/launcher/mounts/d", command["shell"])
         self.assertNotIn("bob", json.dumps(result))
@@ -1858,7 +1940,7 @@ class MountPlanOutsideHomeTest(MountPlanBase):
         self.assertTrue(any("placeholder '<user>'" in note and "replace it" in note for note in result["notes"]))
         with tempfile.TemporaryDirectory() as cwd:
             words = shell_words(command["shell"], self.fx.home, cwd)
-            self.assertEqual(words[-1], hide_user(str(directory)))
+            self.assertEqual(words[4], hide_user(str(directory)))
             self.assertEqual(os.listdir(cwd), [])
 
 
