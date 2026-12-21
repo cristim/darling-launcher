@@ -8,6 +8,37 @@ Licensed under the GNU General Public License, version 3 or any later version (`
 
 Requires CMake, a C++17 compiler, Qt 6 Core/Widgets/Concurrent/Test, Qt image format plugins (ICNS), and `libplist-2.0`.
 
+The executable also accepts `--help` and `--headless` without loading a
+Qt display plugin or creating launcher settings or logs. With no command it opens
+the GUI when an advertised XCB or Wayland display accepts a connection; otherwise
+it prints safe help. A display can disappear between that check and GUI startup.
+`DARLING_LAUNCHER_HEADLESS=1` forces CLI mode on a desktop, while `0` keeps automatic
+selection. Other values are rejected. `--mount-all` remains a GUI option and never
+mounts anything implicitly in headless mode. Arguments other than the commands below
+and `--help` go to the GUI, including Qt options such as `-style`. A platform named
+with `-platform` or `QT_QPA_PLATFORM` other than XCB or Wayland (for example
+`offscreen`) is used as given, without the display check.
+
+Help is text. For `apps list` and top-level CLI dispatch, unsupported commands,
+invalid options, lossy `argv`, and invalid `DARLING_LAUNCHER_HEADLESS` values return
+JSON on stdout with exit code 2, operational source-enumeration failures return JSON
+on stdout with exit code 3. When the command itself succeeded, output that cannot
+be written exits 4. Signals keep their default behavior: SIGINT, SIGTERM and a closed
+pipe (SIGPIPE) terminate the launcher.
+Display-probe reasons also go to stderr. The `libs`, `langid-import`, `frameworks-import`, `system-resources-import`
+and `dyld-cache` subcommands (also callable
+after a leading `--headless`) use their own documented command outputs and exit codes;
+pass `--help` after the subcommand name for details.
+The read-only app listing requires an explicitly named macOS-layout source directory:
+
+```sh
+darling-launcher apps list --volume /path/to/mounted-macos-volume
+```
+
+Use `--headless` or `DARLING_LAUNCHER_HEADLESS=1` to force this command through the
+CLI even when a desktop is available. It only lists discovered `.app` bundle paths;
+it does not mount the source or import, launch, or modify bundles.
+
 ```sh
 cmake -S . -B build -G Ninja
 cmake --build build
