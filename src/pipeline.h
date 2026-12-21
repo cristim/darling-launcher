@@ -75,6 +75,9 @@ private:
     void taint(const QString &reason, const QStringList &complianceRules = {});
     // Audit record, log line, status and signal, before any other state change; false = run aborted (stage moved aside).
     bool reportCompliance(const QStringList &rules, QString *report);
+    bool announceCompliance(const QStringList &rules, QString *report); // status, signal, launcher log; false if not logged
+    // For the stops that leave folders locked: reports hits in this stage's OUTPUT.md; problems: not checked or not logged.
+    QStringList reportLockedOutput(QStringList *problems);
     bool discard(const QString &reason, const QStringList &complianceRules); // TAINT record + move aside; false if the run ended
     QString releasedText(const HandoffStore::Release &release) const;
     void finish(State state, const QString &message);

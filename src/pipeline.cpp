@@ -17,6 +17,7 @@
 #include <QStringDecoder>
 #include <QUuid>
 #include <QtConcurrent>
+#include <cerrno>
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
@@ -45,8 +46,12 @@ bool openRegular(QFile &f, const QString &path) {
 }
 QStringList outputComplianceRules(const QString &path, QStringList *reasons) {
     QFile f;
-    // Symlinks, FIFOs and other special files are tainted by the caller.
-    if (!openRegular(f, path)) return {};
+    // No output is not a problem here; anything there that cannot be read (mode 0, symlink, FIFO) is.
+    if (!openRegular(f, path)) {
+        struct stat st {};
+        if (::lstat(QFile::encodeName(path).constData(), &st) == 0 || errno != ENOENT) *reasons << "OUTPUT.md cannot be read";
+        return {};
+    }
     const QByteArray data = f.read(HandoffStore::MaxInput + 1);
     if (data.size() > HandoffStore::MaxInput) { *reasons << "OUTPUT.md is too large to check"; return {}; }
     QStringList rules;
@@ -390,33 +395,25 @@ void MissingSymbolPipeline::stageExited(int code, QProcess::ExitStatus) {
     // An unmarked process may be the agent's (the marker is easy to drop). Everything stays locked so it cannot
     // reach the other stages; the audit log is locked too, so the report goes to the launcher log.
     if (!strays.isEmpty()) {
-        QStringList outputReasons;
-        const QStringList rules = outputComplianceRules(ws.stageDir(activeStage) + "/OUTPUT.md", &outputReasons);
+        QStringList problems;
+        reportLockedOutput(&problems);
         QString note = ws.runId + " " + activeStage + ": processes still in the run folder: " + strays.join(", ") + "; all folders left locked";
-        if (!rules.isEmpty()) {
-            note += "; REPORT-TO-COMPLIANCE: rule " + rules.join(", rule ");
-            emit statusChanged("REPORT-TO-COMPLIANCE: rule " + rules.join(", rule ") + " (" + activeStage + " stage)");
-            emit complianceReport(activeStage, rules);
-        }
+        if (!problems.isEmpty()) note += "; " + problems.join("; ");
         LauncherLog::writeChecked("pipeline", note);
         keepLocked = true;
-        finish(State::Failed, "These processes still use the pipeline folder: " + strays.join(", ") + ". The run folders stay locked; close them and start the pipeline again.");
+        finish(State::Failed, "These processes still use the pipeline folder: " + strays.join(", ") + ". The run folders stay locked; close them and start the pipeline again." + (problems.isEmpty() ? QString() : " " + problems.join("; ") + "."));
         return;
     }
     bool tampered = false;
     if (const QString error = ws.unlock(&tampered); !error.isEmpty()) {
         // The other folders cannot be inspected, so the stage counts as tainted and the run stops. Its own
         // OUTPUT.md is still checked so compliance hits are reported with their rule ids.
-        QStringList ignored;
-        ::chmod(QFile::encodeName(ws.root).constData(), 0100); // traverse only, to reach this stage's own folder
-        const QStringList rules = outputComplianceRules(ws.stageDir(activeStage) + "/OUTPUT.md", &ignored);
-        if (!rules.isEmpty()) {
-            emit statusChanged("REPORT-TO-COMPLIANCE: rule " + rules.join(", rule ") + " (" + activeStage + " stage)");
-            emit complianceReport(activeStage, rules);
-            LauncherLog::writeChecked("pipeline", ws.runId + " " + activeStage + ": REPORT-TO-COMPLIANCE: rule " + rules.join(", rule "));
-        }
-        if (record("TAINT", {{"stage", activeStage}, {"agent", agentId}, {"reason", "cannot unlock the run folder: " + error}, {"report_to_compliance", true}, {"compliance_rules", QJsonArray::fromStringList(rules)}}))
-            finish(State::Failed, error);
+        QStringList problems;
+        const QStringList rules = reportLockedOutput(&problems);
+        ws.unlock(&tampered); // the folder is traversable again: restore the others so the audit log can be written
+        const QString reason = (QStringList{error} + problems).join("; ");
+        if (record("TAINT", {{"stage", activeStage}, {"agent", agentId}, {"reason", reason}, {"report_to_compliance", true}, {"compliance_rules", QJsonArray::fromStringList(rules)}}))
+            finish(State::Failed, reason);
         return;
     }
     if (tampered) reasons << "a folder locked during the stage was changed";
@@ -496,13 +493,23 @@ bool MissingSymbolPipeline::discard(const QString &reason, const QStringList &co
     if (!error.isEmpty()) { finish(State::Failed, error); return false; }
     return true;
 }
-bool MissingSymbolPipeline::reportCompliance(const QStringList &rules, QString *report) {
+bool MissingSymbolPipeline::announceCompliance(const QStringList &rules, QString *report) {
     *report = "REPORT-TO-COMPLIANCE: rule " + rules.join(", rule ");
     // The signal and status cannot fail; they go out first so the user always sees the report.
     emit statusChanged(*report + " (" + activeStage + " stage)");
     emit complianceReport(activeStage, rules);
     const auto log = opts.complianceLog ? opts.complianceLog : [](const QString &source, const QString &text) { return LauncherLog::writeChecked(source, text); };
-    const bool logged = log("pipeline", ws.runId + " " + activeStage + ": " + *report);
+    return log("pipeline", ws.runId + " " + activeStage + ": " + *report);
+}
+QStringList MissingSymbolPipeline::reportLockedOutput(QStringList *problems) {
+    ws.openForReport(activeStage);
+    const QStringList rules = outputComplianceRules(ws.stageDir(activeStage) + "/OUTPUT.md", problems);
+    QString report;
+    if (!rules.isEmpty() && !announceCompliance(rules, &report)) *problems << report + " could not be written to the launcher log";
+    return rules;
+}
+bool MissingSymbolPipeline::reportCompliance(const QStringList &rules, QString *report) {
+    const bool logged = announceCompliance(rules, report);
     const bool audited = logged && record("COMPLIANCE_REPORT", {{"stage", activeStage}, {"agent", agentId}, {"compliance_rules", QJsonArray::fromStringList(rules)}, {"report_to_compliance", true}});
     if (logged && audited) return true;
     // The report could not be recorded: stop fail-closed, with the stage moved aside and nothing released.

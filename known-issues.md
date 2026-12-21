@@ -19,6 +19,11 @@
   stack words: that depends on the tracer following the ruling (no stack capture in v1).
 - A process left in a run folder without the agent marker (or one started through systemd or a terminal
   multiplexer) is not killed; the run stops and names it.
+- A mode-0 OUTPUT.md on the normal path taints as unreadable, but its rule hits are not reported. Calling
+  `openForReport` there is unsafe: a mode-0 stage folder would become 0100 and the "cannot be read" taint
+  would disappear.
+- An agent that sets the run folders' base folder to mode 0 ends the run as Failed without a compliance
+  signal or a TAINT record.
 
 ## Run engine (tools/darling_run)
 

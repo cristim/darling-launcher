@@ -242,10 +242,33 @@ QString PipelineWorkspace::lockFor(const QString &stage) {
     baseInode = quint64(st.st_ino);
     return error;
 }
+void PipelineWorkspace::openForReport(const QString &stage) const {
+    // Adds owner bits to our own folder or single-link file; a symlink is never followed.
+    auto grant = [](int at, const QByteArray &name, mode_t bits) {
+        struct stat st {};
+        if (::fstatat(at, name.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_uid != ::geteuid()) return;
+        if (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink == 1)) ::fchmodat(at, name.constData(), (st.st_mode & 07777) | bits, AT_SYMLINK_NOFOLLOW);
+    };
+    grant(AT_FDCWD, local(root), S_IXUSR);
+    const int rootFd = openPath(root);
+    if (rootFd < 0) return;
+    grant(rootFd, local(stage), S_IXUSR);
+    if (const int stageFd = ::openat(rootFd, local(stage).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); stageFd >= 0) {
+        grant(stageFd, "OUTPUT.md", S_IRUSR);
+        ::close(stageFd);
+    }
+    ::close(rootFd);
+}
 QString PipelineWorkspace::unlock(bool *tampered) {
     *tampered = false;
     const int rootFd = openPath(root);
     if (rootFd < 0) return "cannot open " + root;
+    // Without search permission no child can be checked or restored; keep `locked` so a retry can.
+    if (::faccessat(rootFd, ".", X_OK, 0) != 0) {
+        const QString reason = sysError();
+        ::close(rootFd);
+        return "cannot unlock the run folder: " + reason;
+    }
     QString error;
     for (auto it = locked.begin(); it != locked.end(); ++it) {
         struct stat st {};

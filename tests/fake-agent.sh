@@ -25,6 +25,14 @@ case $mode in
   r10sleep) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; sleep 600 ;;
   badverdicthit) printf 'VERDICT: maybe\nThe old code called sub_1A2B.\n' > OUTPUT.md ;;
   r10slow) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; sleep 2 ;;
+  r10lockroot) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 .. ;;
+  r10lockstage) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 .. . ;;
+  r10lockall) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 OUTPUT.md .. . ;;
+  r10lockwait) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md
+    i=0; while [ ! -e "$F/ready" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+    chmod 000 OUTPUT.md .. . ;;
+  r10mute) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 OUTPUT.md ;;
+  lockroot) out; chmod 000 .. ;;
   fifosleep) mkfifo OUTPUT.md; sleep 600 ;;
   crossrun)
     base=$(dirname "$(dirname "$PWD")"); prev=$(cat "$F/prev-root")

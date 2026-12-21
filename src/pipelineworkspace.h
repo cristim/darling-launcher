@@ -31,6 +31,8 @@ public:
     // Copies a released handoff into <stage>/inputs/ after re-checking its hash.
     QString deliver(const HandoffStore::Release &release, const QString &stage) const;
     QString lockFor(const QString &stage);
+    // Gives back just enough access to read <stage>/OUTPUT.md while the other folders stay locked.
+    void openForReport(const QString &stage) const;
     // Restores 0700 modes; tampered is set when a locked directory changed while locked.
     QString unlock(bool *tampered);
     // Moves the stage workspace to <stage>.tainted/<agentId>/ (never deleted) and recreates it empty.

@@ -249,6 +249,18 @@ private slots:
         QVERIFY(read(LauncherLog::path()).contains("REPORT-TO-COMPLIANCE: rule R10"));
         viewer.kill(); viewer.waitForFinished();
     }
+    void complianceHitReportedWhenAStrayProcessMeetsALockedRunFolder() {
+        plan("research 1 r10lockwait\n"); QStringList reported; QProcess viewer;
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [&](MissingSymbolPipeline &p) {
+            watchReports(p, &reported);
+            viewer.setWorkingDirectory(p.workspace().stageDir("research")); viewer.start("sleep", {"60"}); QVERIFY(viewer.waitForStarted());
+            QFile ready(fake + "/ready"); QVERIFY(ready.open(QIODevice::WriteOnly)); // the agent locks only after this
+        });
+        QCOMPARE(r.state, State::Failed); QCOMPARE(reported, QStringList{"research:R10"});
+        QVERIFY2(r.message.contains("still use the pipeline folder"), qPrintable(r.message));
+        QVERIFY(read(LauncherLog::path()).contains(r.ws.runId + " research: REPORT-TO-COMPLIANCE: rule R10"));
+        viewer.kill(); viewer.waitForFinished();
+    }
     void storeFailureAfterAComplianceHitIsReported() {
         plan("spec 1 r10\n"); QStringList reported;
         const auto failing = [](const QString &root, const QString &from, const QString &to, const QString &file, const QString &agent, const QStringList &in) {
@@ -299,25 +311,37 @@ private slots:
         QCOMPARE(r.state, State::TimedOut); QVERIFY(verdicts(r.ws).contains("TAINT"));
         QCOMPARE(QDir(r.ws.root + "/spec.tainted").entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
     }
-    // The run folder is made unusable mid-stage: the launcher sees the lock tampering and still reports the hit.
+    // The agent makes its folders unusable before it exits: the launcher still reads the output and reports the hit.
+    void lockTamperingStillReportsComplianceHits_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"r10lockroot", "r10lockstage", "r10lockall"}) QTest::newRow(mode) << mode;
+    }
     void lockTamperingStillReportsComplianceHits() {
-        plan("research 1 r10slow\n"); QStringList reported;
-        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [&](MissingSymbolPipeline &p) {
-            watchReports(p, &reported);
-            // once the agent has written its output (it then sleeps 2 s), make the run folder unusable
-            connect(&p, &MissingSymbolPipeline::statusChanged, &p, [&p](const QString &m) {
-                if (m.contains("working on the research stage")) QTimer::singleShot(700, &p, [&p] { ::chmod(p.workspace().root.toLocal8Bit().constData(), 0); });
-            });
-        });
+        QFETCH(QString, mode); plan("research 1 " + mode + "\n"); QStringList reported;
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [&](MissingSymbolPipeline &p) { watchReports(p, &reported); });
         QCOMPARE(reported, QStringList{"research:R10"}); QVERIFY(taintedWith(r.ws, "research", "R10"));
+        QVERIFY(read(LauncherLog::path()).contains(r.ws.runId + " research: REPORT-TO-COMPLIANCE: rule R10"));
+        if (::geteuid() == 0) return; // root ignores the modes, so the unlock succeeds and the run goes on
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("cannot unlock"), qPrintable(r.message));
+    }
+    void unreadableOutputIsATaintReason_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"r10mute", "symlink", "fifo"}) QTest::newRow(mode) << mode;
+    }
+    void unreadableOutputIsATaintReason() {
+        QFETCH(QString, mode);
+        if (mode == "r10mute" && ::geteuid() == 0) QSKIP("root can read a mode 0 file");
+        plan("research 1 " + mode + "\n");
+        const auto r = run();
+        const auto recs = audit(r.ws);
+        QVERIFY(std::any_of(recs.begin(), recs.end(), [](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("reason").toString().contains("OUTPUT.md cannot be read"); }));
     }
     void unlockFailureStopsTheRun() {
-        plan("research 1 slow\n");
-        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [](MissingSymbolPipeline &p) {
-            QTimer::singleShot(800, &p, [&p] { ::chmod(p.workspace().root.toLocal8Bit().constData(), 0); });
-        });
-        ::chmod(r.ws.root.toLocal8Bit().constData(), 0700);
-        QCOMPARE(r.state, State::Failed); QVERIFY(!read(fake + "/calls").contains(" spec "));
+        if (::geteuid() == 0) QSKIP("root ignores the folder mode, so the unlock cannot fail");
+        plan("research 1 lockroot\n");
+        const auto r = run();
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("cannot unlock"), qPrintable(r.message));
+        QVERIFY(!read(fake + "/calls").contains(" spec "));
     }
     // A report that cannot be recorded aborts the run fail-closed: stage moved aside, nothing released.
     void reportingFailureAbortsTheRun_data() {
