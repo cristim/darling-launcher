@@ -32,7 +32,8 @@ fails when the code touches a variable that is not in this table.
 
 No other variable is read or forwarded: tokens, `DYLD_*` and everything else in the server's
 environment never reach a child process. The server itself sets `DPREFIX` (the prefix) and,
-when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` children.
+when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` children. A selected nightly adds
+`DARLING_ROOTLESS=1`, and `launch_app` refuses with `prefix_needs_update` to start an initialized prefix that another runtime started, when either of the two is a nightly.
 
 | Tool | Effect |
 | --- | --- |

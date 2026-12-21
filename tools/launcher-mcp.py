@@ -26,7 +26,7 @@ import unicodedata
 
 # -I leaves the script's directory off sys.path; appended, so nothing beside the script can shadow the standard library.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
-from darling_run import mcp_tools  # noqa: E402
+from darling_run import mcp_tools, nightly as nightlies  # noqa: E402
 
 SERVER_NAME = "darling-launcher-mcp"
 SERVER_VERSION = "0.1.0"
@@ -71,8 +71,8 @@ def log(message):
     print(f"[{SERVER_NAME}] {message}", file=sys.stderr, flush=True)
 
 
-class ToolError(Exception):
-    """A tool-level failure: returned to the client as an isError result with this message."""
+# A tool-level failure: returned to the client as an isError result with this message.
+ToolError = nightlies.Refused
 
 
 class ConfigError(Exception):
@@ -559,6 +559,32 @@ def run_capped(argv, env, timeout, kill_on_timeout, cap=MAX_CHILD_OUTPUT):
     return code, data.decode("utf-8", "replace"), size > cap, proc
 
 
+def nightly_preflight(binary, env):
+    """Refuses to start a nightly that `darling status --json` says cannot run here."""
+    code, output, _, _ = run_capped([binary, "status", "--json"], env, 10, True)
+    try:
+        status = json.loads(output)
+        mode, userns = status["mode"]["selected"], status["host"]["userns_allowed"]
+        prefix, image, container = status["prefix"], status["image"]["exists"], status["container"]
+        problems = [] if mode == "rootless" else [f"it would run in mode {mode!r} instead of rootless"]
+        if not userns:
+            problems.append("this host does not allow unprivileged user namespaces")
+        if prefix.get("error"):
+            problems.append(str(prefix["error"]))
+        if prefix.get("state") == "uninitialized":
+            problems.append("the prefix is not empty and not an initialized Darling prefix; nothing in it was changed")
+        if prefix.get("state") == "inspection-error":
+            problems.append("the prefix cannot be inspected")
+        if not image:
+            problems.append("the system image is missing")
+        if container.get("running") and container.get("mode") != "rootless":
+            problems.append("a container started in another mode is running in this prefix")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        code, problems = code or 1, [output[:1000]]
+    if code != 0 or problems:
+        raise ToolError("Darling cannot use this prefix (status --json): " + "; ".join(problems))
+
+
 class Tool:
     def __init__(self, name, title, description, properties, required, handler, read_only, output_properties, destructive=False, shell_fields=()):
         self.name = name
@@ -978,10 +1004,16 @@ def build_tools(server):
         binary = settings.get("darling", "") or find_tool("darling") or ""
         if not binary:
             raise ToolError("no darling executable: select one in the launcher settings or put it on PATH")
+        dirs = nightlies.data_dirs(config.data_dir, config.home)
+        nightly = nightlies.locate(dirs, binary)[0]
+        nightlies.check(dirs, binary)
         if not binary.startswith("/") or not control_free(binary) or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
             raise ToolError(f"the configured darling is not an absolute path to an executable file: {binary}")
         extra = {"DPREFIX": str(prefix)}
-        runtime_root = settings.get("runtimeRoot", "")
+        # A nightly's root comes from its launcher, and only a nightly runs rootless; child_env() lets no mode switch through.
+        runtime_root = os.path.dirname(os.path.dirname(binary)) if nightly else settings.get("runtimeRoot", "")
+        if nightly:
+            extra["DARLING_ROOTLESS"] = "1"
         if runtime_root:
             if not runtime_root.startswith("/") or not control_free(runtime_root) or not os.path.isdir(runtime_root):
                 raise ToolError("the configured runtime install root is not an existing absolute directory")
@@ -1009,6 +1041,13 @@ def build_tools(server):
         prefix = resolve_prefix(config, args["prefix"])
         binary, env = darling_environment(read_settings(config), prefix)
         app, guest = find_app(prefix, args["app"])
+        dirs = nightlies.data_dirs(config.data_dir, config.home)
+        update = nightlies.prefix_update(dirs, binary, str(prefix))
+        if update:
+            raise ToolError(nightlies.update_message(update, prefix))
+        if nightlies.locate(dirs, binary)[0]:
+            nightly_preflight(binary, env)
+        nightlies.record(dirs, binary, str(prefix))
         server.launch_logs()  # refuses a symlinked logs directory
         log_dir = config.log_dir / LAUNCH_LOG_DIR
         log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -1258,7 +1297,9 @@ def build_tools(server):
              "(or, if none is selected, the first `darling` on PATH): `darling exec /Applications/<App>.app/Contents/MacOS/<executable>` with DPREFIX set. "
              "Waits up to wait_seconds, then reports whether it exited or is still running; a running app is left running and is never killed. "
              "Its output goes to its own file under logs/mcp-launch (newest: tail_log source 'mcp-launch'); the file grows without a size cap while the app runs, and "
-             "only files beyond the newest 20 that were last written over an hour ago are deleted.",
+             "only files beyond the newest 20 that were last written over an hour ago are deleted. "
+             "A darlinghq nightly is refused when it is damaged, too old to have `darling status`, or cannot use the prefix; a start is refused with a message "
+             "beginning prefix_needs_update when another runtime last started the initialized prefix and either of the two is a nightly.",
              {"prefix": prefix_property, "app": {"type": "string", "minLength": 1, "maxLength": 256, "description": "App name or bundle path from list_apps."},
               "confirm": confirm_property, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 60, "description": "How long to wait for an early exit, default 5."}},
              ["prefix", "app", "confirm"], launch_app, False, {"state": {"type": "string"}, "pid": {"type": "integer"}, "output": {"type": "string"}}),

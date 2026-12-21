@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The rules for running an installed darlinghq nightly, shared by the MCP server and the run engine. They mirror
+src/nightlyruntime.cpp, which the GUI uses; keep them alike. Standard library only."""
+import fcntl
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import stat
+import tempfile
+
+PARTS = ("libexec/darling/private/etc", "bin/darling", "bin/darlingserver")
+# Only a launcher that has `darling status` holds this string. An older one must not be run: it takes `status` for a
+# guest command.
+STATUS_MARKER = b"userns_allowed"
+
+
+class Refused(Exception):
+    """Why nothing was started."""
+
+
+def data_dirs(data_dir, home):
+    """The launcher data folders a nightly can be installed in, the configured one first."""
+    return list(dict.fromkeys([str(data_dir)] + ([str(home) + "/.darling-launcher"] if home else [])))
+
+
+def locate(dirs, launcher):
+    """(id, data folder) when launcher is an installed (or deleted) nightly's bin/darling, else (None, None)."""
+    for spell in (os.path.normpath, os.path.realpath):
+        for data in dirs:
+            match = re.fullmatch(re.escape(spell(data + "/runtimes")) + r"/(nightly-\d{8}-[0-9a-f]{10})/opt/darling/bin/darling",
+                                 spell(launcher))
+            if match:
+                return match.group(1), data
+    return None, None
+
+
+def check(dirs, launcher):
+    """Refuses a deleted, half-installed or too old nightly; does nothing for another runtime."""
+    nightly = locate(dirs, launcher)[0]
+    if not nightly:
+        return
+    root = os.path.realpath(os.path.dirname(os.path.dirname(launcher)))
+    for part in PARTS:
+        path = os.path.join(root, part)
+        info = os.lstat(path) if os.path.lexists(path) else None
+        whole = info is not None and os.path.realpath(path) == path and (
+            stat.S_ISDIR(info.st_mode) if part.endswith("etc") else
+            stat.S_ISREG(info.st_mode) and info.st_mode & stat.S_IXUSR and not info.st_mode & (stat.S_ISUID | stat.S_ISGID))
+        if not whole:
+            raise Refused(f"the Darling nightly {nightly} is deleted, incomplete or damaged ({part}); install it again "
+                          "or pick another runtime in the launcher")
+    try:
+        with open(os.path.join(root, "bin/darling"), "rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as content:
+            current = content.find(STATUS_MARKER) >= 0
+    except (OSError, ValueError):
+        current = False
+    if not current:
+        raise Refused(f"the Darling nightly {nightly} is too old: its launcher has no `darling status`, so it cannot be checked "
+                      "without running it. Use a nightly dated 2026-12-18 or later.")
+
+
+def _record_path(data, prefix):
+    return Path(data) / "prefix-records" / (hashlib.sha256(os.fsencode(os.path.realpath(prefix))).hexdigest() + ".json")
+
+
+def prefix_update(dirs, launcher, prefix):
+    """(recorded, selected) when the prefix needs an update before this launcher may start it, else None. Only a
+    change from or to a nightly counts, and only for an initialized prefix."""
+    if not os.path.isdir(os.path.join(prefix, "private/etc")):
+        return None
+    version = lambda runtime: locate(dirs, runtime)[0] or runtime
+    nightly, data = locate(dirs, launcher)
+    recorded = False
+    for folder in ([data] if data else []) + dirs:
+        path = _record_path(folder, prefix)
+        if not os.path.lexists(path):
+            continue
+        recorded = True
+        try:
+            last = json.loads(path.read_text("utf-8"))["launcher"]
+        except (OSError, ValueError, KeyError, TypeError):
+            break
+        if isinstance(last, str) and last:
+            same = last == launcher or not (nightly or locate(dirs, last)[0])
+            return None if same else (version(last), version(launcher))
+        break
+    return ("unknown", version(launcher)) if recorded or nightly else None
+
+
+def update_message(update, prefix):
+    again = "Initialize" if update[0] == "unknown" else f"Select {update[0]} again, or initialize"
+    return (f"prefix_needs_update: {prefix} was last started by {update[0]}, and the selected Darling runtime is {update[1]}. "
+            f"Nothing was started. {again} another, empty folder.")
+
+
+def record(dirs, launcher, prefix):
+    """Records the runtime about to start prefix, in the data folder a nightly comes from, so that the store keeps it."""
+    # The per-prefix start lock (a separate task) is to be taken here.
+    nightly, data = locate(dirs, launcher)
+    path = _record_path(data or dirs[0], prefix)
+    lock = None
+    try:
+        if nightly:
+            # `nightly remove` holds this exclusively and looks for records under it.
+            lock = os.open(os.path.join(data, "runtimes", ".archive.lock"), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+            try:
+                fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise Refused("a nightly is being removed; try again")
+            check(dirs, launcher)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+            json.dump({"prefix": str(prefix), "launcher": launcher}, handle)
+        os.replace(handle.name, path)
+    except OSError as error:
+        raise Refused(f"cannot record which Darling runtime starts this prefix: {error.strerror}")
+    finally:
+        if lock is not None:
+            os.close(lock)

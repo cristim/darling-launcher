@@ -5,6 +5,7 @@ import ast
 import calendar
 import errno
 import importlib.util
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -1032,6 +1033,85 @@ class ActionToolsTest(unittest.TestCase):
         result = self.fx.call(name, arguments)
         self.assertTrue(result.get("isError"), result)
         self.assertIn(fragment, result["content"][0]["text"])
+
+    def nightly(self, name="nightly-20261221-0123456789", status='{"mode":{"selected":"rootless"},"host":{"userns_allowed":true},"prefix":{},"image":{"exists":true},"container":{}}'):
+        root = self.fx.data / "runtimes" / name / "opt/darling"
+        (root / "libexec/darling/private/etc").mkdir(parents=True)
+        (root / "bin").mkdir()
+        for tool, body in (("darlingserver", ""), ("darling", f"""# userns_allowed: only a launcher with `status` holds it
+[ "$1" = status ] && {{ echo '{status}'; exit 0; }}
+echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$DPREFIX.calls"
+""")):
+            (root / "bin" / tool).write_text("#!/bin/sh\n" + body)
+            (root / "bin" / tool).chmod(0o700)
+        self.fx.settings(darling=root / "bin/darling", runtimeRoot="/stale")
+        return root
+
+    def test_a_nightly_runs_rootless_until_the_prefix_needs_an_update(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        root = self.nightly()
+        # The output shows the home folder as ~.
+        self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", self.ok("launch_app", launch)["output"])
+        self.nightly("nightly-20261222-abcdefabcd")
+        (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
+        self.refused("launch_app", launch, "prefix_needs_update")
+        self.refused("launch_app", launch, "Select nightly-20261221-0123456789 again, or initialize another, empty folder")
+        calls = Path(str(self.fx.data / "prefixes/default") + ".calls")
+        self.assertEqual(calls.read_text().count("exec"), 1)
+        self.ok("stop_prefix", {"prefix": "default", "confirm": True})  # stopping is still allowed
+        self.assertIn("shutdown rootless=1", calls.read_text())
+        # Another runtime does not match either, and only a nightly gets DARLING_ROOTLESS.
+        self.fx.settings(darling=self.darling)
+        self.refused("launch_app", launch, "prefix_needs_update")
+        self.assertFalse(self.ran())
+
+    def test_an_unknown_prefix_a_damaged_nightly_and_a_failed_preflight_start_nothing(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        root = self.nightly(status='{"mode":{"selected":"nonroot"}}')
+        (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
+        self.refused("launch_app", launch, "last started by unknown")
+        shutil.rmtree(self.fx.data / "prefixes/default/private")
+        self.refused("launch_app", launch, "status --json")
+        (root / "bin/darlingserver").unlink()
+        self.refused("launch_app", launch, "incomplete or damaged")
+        self.refused("stop_prefix", {"prefix": "default", "confirm": True}, "incomplete or damaged")
+        shutil.rmtree(root)
+        self.refused("launch_app", launch, "incomplete or damaged")
+        self.assertFalse(Path(str(self.fx.data / "prefixes/default") + ".calls").exists())
+
+    def test_no_nightly_starts_during_a_removal_or_in_a_folder_with_other_files(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        self.nightly()
+        with open(self.fx.data / "runtimes/.archive.lock", "w") as removal:
+            fcntl.flock(removal, fcntl.LOCK_EX)
+            self.refused("launch_app", launch, "being removed")
+        self.assertFalse((self.fx.data / "prefix-records").exists())
+        self.nightly("nightly-20261222-abcdefabcd", '{"mode":{"selected":"rootless"},"host":{"userns_allowed":true},'
+                     '"prefix":{"state":"uninitialized"},"image":{"exists":true},"container":{}}')
+        self.refused("launch_app", launch, "not empty")
+
+    def test_an_older_nightly_is_never_run(self):
+        root = self.nightly()
+        (root / "bin/darling").write_text('#!/bin/sh\n: > "$DPREFIX.ran"\n')
+        self.refused("launch_app", {"prefix": "default", "app": "Calc", "confirm": True}, "too old")
+        self.refused("stop_prefix", {"prefix": "default", "confirm": True}, "too old")
+        self.assertFalse(Path(str(self.fx.data / "prefixes/default") + ".ran").exists())
+
+    def test_a_nightly_is_held_in_the_data_folder_it_comes_from(self):
+        fx = Fixture(allow_actions=True, data_dir="elsewhere")
+        self.addCleanup(fx.close)
+        home = fx.home / ".darling-launcher"
+        (home / "runtimes").mkdir(parents=True)
+        launcher = str(home / "runtimes/nightly-20261221-0123456789/opt/darling/bin/darling")
+        dirs = mcp.nightlies.data_dirs(fx.data, fx.home)
+        with patch.object(mcp.nightlies, "check"), open(home / "runtimes/.archive.lock", "w") as removal:
+            fcntl.flock(removal, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(mcp.ToolError, "being removed"):
+                mcp.nightlies.record(dirs, launcher, str(fx.root))
+            fcntl.flock(removal, fcntl.LOCK_UN)
+            mcp.nightlies.record(dirs, launcher, str(fx.root))
+        self.assertEqual(len(list((home / "prefix-records").iterdir())), 1)
+        self.assertFalse((fx.data / "prefix-records").exists())
 
     def test_actions_are_refused_without_the_environment_opt_in(self):
         fx = Fixture(allow_actions=False)
