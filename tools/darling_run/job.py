@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The job the gate runs: every arm of a validated request on its slot, one darling session per arm or per app."""
+import os
+import resource
+import select
+import signal
+import subprocess
+import time
+import traceback
+
+from . import config as configuration, evidence, gates, outcome, paths, rundir, spec, teardown
+from .display import HeadlessDisplay
+
+POLL_S = 0.5
+SETUP_S, SLACK_S = 300, 5  # a session may take the sum of bound_s + SLACK_S, plus SETUP_S
+HOST_ENV_NAMES = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "DARLING_LAUNCHER_DATA_DIR")
+GUEST_SH = os.path.join(os.path.dirname(os.path.realpath(__file__)), "guest.sh")
+
+
+def host_env(environ):
+    """A fixed allowlist: GUEST_*, DYLD_* and tokens in the caller's environment never reach a child."""
+    env = {name: environ[name] for name in HOST_ENV_NAMES if name in environ}
+    env.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return env
+
+
+def _gate_chain(supervisor):
+    """The processes between the supervisor and this one; None when one is already gone."""
+    chain, pid = [], os.getppid()
+    while pid != supervisor:
+        if not pid or pid <= 1 or pid in chain:
+            return None
+        chain.append(pid)
+        pid = teardown.parent_of(pid)
+    return chain
+
+
+class Gate:
+    """The gate holds the slot's locks: once any process of it is gone, another job may take the slot."""
+
+    def __init__(self, supervisor):
+        chain = _gate_chain(supervisor)
+        self.lost, self.fds = chain is None, []
+        for pid in chain or ():
+            try:
+                self.fds.append(os.pidfd_open(pid))
+            except ProcessLookupError:
+                self.lost = True
+        self.lost = self.lost or chain != _gate_chain(supervisor)
+
+    def gone(self):
+        return self.lost or bool(select.select(self.fds, [], [], 0)[0])
+
+
+class Job:
+    def __init__(self, config, run, environ, gate=None):
+        self.config, self.run_dir, self.env, self.gate = config, run, host_env(environ), gate
+        self.req = run.read_request()
+        self.darling = self.req["install"] + "/bin/darling"
+        self.signal = None
+        self.end = None  # worst outcome so far; None means done
+        self.state = {"state": "running", "install": None, "teardown": [], "arms": outcome.blank_arms(self.req, "never started")}
+
+    def on_signal(self, signum, frame):
+        self.signal = signum
+
+    def _stop(self):
+        """(reason, the state the run ends in), or None to go on."""
+        if self.gate and self.gate.gone():
+            return "the gate is gone and its locks with it", "failed"
+        if self.signal:
+            return f"stopped by signal {self.signal}", "cancelled"
+        return ("cancelled", "cancelled") if self.run_dir.cancelled() else None
+
+    def _save(self):
+        self.run_dir.write_state(self.state)
+
+    def _abandon(self, arm_index, reason, end):
+        """Everything from arm_index on that never ran gets reason."""
+        self.end = end
+        for arm in self.state["arms"][arm_index:]:
+            for app in arm["apps"]:
+                if app.get("invalid_reason") == "never started":
+                    app["invalid_reason"] = reason
+
+    def run(self):
+        self._save()
+        try:
+            self._arms()
+        except Exception as error:
+            traceback.print_exc()
+            self.state["error"] = f"{type(error).__name__}: {error}"
+            self._abandon(0, self.state["error"], "failed")
+        stop = self._stop()
+        if stop:
+            self._abandon(0, *stop)
+            if stop[1] == "failed":
+                self.state["error"] = stop[0]
+        apps = [app for arm in self.state["arms"] for app in arm["apps"]]
+        ran = any("rc" in app for app in apps)
+        doubtful = any(app.get("status") == "INVALID" for app in apps)
+        partial = self.end == "failed" and ran and not (stop and stop[1] == "failed")
+        self.state["state"] = ("partial" if partial else self.end) or ("invalid" if doubtful else "done")
+        self._save()
+        return self.state
+
+    def _arms(self):
+        version = subprocess.run([self.darling, "--version"], env=self.env, capture_output=True, timeout=30).stdout
+        self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
+                                 "version": evidence.clean(version.decode("utf-8", "replace").partition("\n")[0])}
+        for index, arm in enumerate(self.req["arms"]):
+            if self._stop():
+                return
+            breach = gates.floor_reason(self.config, [self.req["slot"], self.config.data_dir])
+            if breach:
+                return self._abandon(index, breach, "partial" if index else "failed")
+            result = self.state["arms"][index]
+            # Checked again here: an earlier arm or another process may have changed the override directory.
+            dangling = next(filter(None, (paths.inspect_frameworks(d)[1] for d in arm["prepend"]["framework"])), None)
+            invalid = arm["invalid_reason"] or dangling
+            if invalid:
+                result["invalid_reason"] = invalid
+                for app in result["apps"]:
+                    app["invalid_reason"] = invalid
+                continue
+            result.update(outcome.describe_arm(arm))
+            apps = self.req["apps"]
+            for number, group in enumerate([apps] if arm["session"] == "shared" else [[app] for app in apps]):
+                if self._stop() or not self._session(index, number, group):
+                    return
+                self._save()
+
+    def _session(self, index, number, apps):
+        """False when the rest of the run must not start."""
+        # Looked at again right before a start: the install may have been rebuilt since the request was checked.
+        if not paths.shutdown_is_scoped(self.darling):
+            self._abandon(index, f"{self.darling} no longer has a scoped shutdown", "failed")
+            return False
+        dprefix = self.req["dprefix"]
+        foreign = teardown.find_servers(dprefix)
+        if foreign:
+            self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {dprefix}", "failed")
+            return False
+        os.makedirs(dprefix, exist_ok=True)
+        # Ids and arm names only ever name directories of their own, so none can collide with an engine file.
+        directory = os.path.join(self.run_dir.path, "arms", self.req["arms"][index]["name"])
+        for name in ["sessions", "display"] + [f"apps/{app['id']}" for app in apps]:
+            os.makedirs(f"{directory}/{name}", exist_ok=True)
+        if self.req["display"]["mode"] == "none":
+            return self._guest(index, number, apps, directory, None)
+        with HeadlessDisplay(directory + "/display", self.req["display"]["size"]) as display:
+            if not self.req["display"]["screenshots"]:
+                display.screenshot = lambda path: None
+            return self._guest(index, number, apps, directory, display)
+
+    def _app_env(self, arm, app, directory, display):
+        env = {"DARLING_CRASH_REPORT": "1"}
+        env.update({name: outcome.guest_value(name, value) for name, value in arm["env"].items()})
+        for key, name in (("framework", "DYLD_FRAMEWORK_PATH"), ("library", "DYLD_LIBRARY_PATH"), ("insert", "DYLD_INSERT_LIBRARIES")):
+            if arm["prepend"][key]:
+                env[name] = paths.host_and_guest(":".join(arm["prepend"][key]))["guest"]
+        if arm["expect_loaded"][app["id"]] or any(arm["prepend"].values()):
+            env["DYLD_PRINT_LIBRARIES"] = "1"
+        if self.req["collect_missing"]:
+            env["DARLING_DYLD_COLLECT_MISSING"] = paths.guest_path(f"{directory}/apps/{app['id']}/missing")
+        if display:
+            env.update(DARLING_APPKIT_BACKEND="wayland", XDG_RUNTIME_DIR=display.runtime_dir, WAYLAND_DISPLAY=display.wayland_display)
+        return env
+
+    def _guest(self, index, number, apps, directory, display):
+        arm = self.req["arms"][index]
+        spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
+        spec.write_spec(spec_path, [spec.GuestApp(app["id"], paths.guest_path(app["exe"]), tuple(app["args"]),
+                                                  self._app_env(arm, app, directory, display), app["bound_s"],
+                                                  paths.guest_path(f"{directory}/apps/{app['id']}/log")) for app in apps])
+        env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"], "DARLING_ROOTLESS": "1"}
+        if "DARLING_LAUNCHD_STDERR" in arm["env"]:
+            env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
+        watches, timed_out, broken = {}, False, False
+        deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
+        # stderr apart: launchd's messages must not mix into the records on stdout.
+        with open(out, "wb") as sink, open(errors, "wb") as noise:
+            guest = subprocess.Popen([self.darling, "shell", "/bin/bash", paths.guest_path(GUEST_SH), paths.guest_path(spec_path)],
+                                     env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=noise, start_new_session=True)
+        try:
+            while guest.poll() is None and not self._stop():
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                if display and not display.alive():
+                    broken = True
+                    break
+                if display:
+                    records = spec.read_records(out, [app["id"] for app in apps])
+                    for app in apps:
+                        record = records[app["id"]]
+                        if record.start and record.end is None:
+                            if app["id"] not in watches:
+                                watches[app["id"]] = display.watch_app(f"{directory}/apps/{app['id']}/screen", max(app["bound_s"] - 5, 1))
+                            watches[app["id"]].tick()
+                time.sleep(POLL_S)
+        finally:
+            if guest.poll() is None:
+                os.killpg(guest.pid, signal.SIGKILL)
+            guest.wait()
+            self.state["teardown"].append({"arm": arm["name"], **teardown.teardown(self.darling, env)})
+        records = spec.read_records(out, [app["id"] for app in apps])
+        stop = self._stop()
+        why = stop[0] if stop else ("overall timeout" if timed_out else "headless compositor died" if broken
+                                    else f"the guest session ended (rc={guest.returncode})")
+        results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
+        for app in apps:
+            record, result = records[app["id"]], results[app["id"]]
+            if record.end is None:
+                result["invalid_reason"] = f"not finished: {why}"
+                self.end = self.end or "partial"
+            else:
+                result.update(outcome.app_result(arm, app, record, f"{directory}/apps/{app['id']}",
+                                                 watches.get(app["id"]), self.req["collect_missing"]))
+        if timed_out:
+            self._abandon(index, "not reached: overall timeout", "partial")
+        return not timed_out
+
+
+def main(argv):
+    """argv: run directory, inherited lock fd, supervisor pid."""
+    os.set_inheritable(int(argv[1]), False)  # a daemonized darlingserver must not keep the run alive
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))  # inherited by everything started here: crash loops fill disks
+    run = rundir.RunDir(argv[0])
+    with run.job_lock():
+        # A gate that starts the job late, after the run was given up, must not start a guest.
+        if run.read_state()["state"] in rundir.TERMINAL_STATES or run.cancelled():
+            return 0
+        job = Job(configuration.load(os.environ), run, os.environ, Gate(int(argv[2])))
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, job.on_signal)
+        job.run()
+    return 0
