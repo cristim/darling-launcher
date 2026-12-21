@@ -4,6 +4,9 @@
 #include "prefixdialog.h"
 #include "mountdialog.h"
 #include "troubleshooting.h"
+#include "discovery.h"
+#include "nightly_fixture.h"
+#include <QSettings>
 #include <QCheckBox>
 #include <QCryptographicHash>
 #include <QSplitter>
@@ -50,11 +53,141 @@ class GuiTest : public QObject {
     static void launchSelected(Window *window) { launchSelected(*window); }
     static void dropSelected(Window &window, QListWidget *) { emit window.findChild<ImportedBrowser *>("importedApps")->bundlesDropped(window.findChild<AppBrowser *>("availableApps")->selectedBundles()); }
     QTemporaryDir isolatedHome;
+    // A window whose saved selection is an ordinary built runtime, beside an installed nightly.
+    static void isolateSettings(QTemporaryDir &temporary) {
+        qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings settings("cristim", "darling-launcher"); settings.clear(); settings.setValue("recovery/remember", true);
+    }
+    static QString makeOtherRuntime() {
+        const QString root = QDir::homePath() + "/.darling-launcher/workspaces/darling-ws";
+        QDir().mkpath(root + "/image/usr/local/libexec/darling/private/etc");
+        writeFile(root + "/build/src/startup/darling", fakeDarling("exit 0"), true);
+        return root + "/build/src/startup/darling";
+    }
+    static void pickRuntime(Window &window, const QString &launcher) {
+        auto *choices = window.findChild<QComboBox *>("runtimeChoices");
+        QVERIFY(choices->findData(launcher) >= 0);
+        choices->setCurrentIndex(choices->findData(launcher));
+        QVERIFY(QMetaObject::invokeMethod(choices, "activated", Q_ARG(int, choices->currentIndex())));
+    }
+    static QByteArray calls(const QString &prefix) { QFile file(prefix + ".calls"); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); }
 private slots:
     void initTestCase() {
         // No test may reach the developer's gh; the ones that need it to succeed put their own first.
         QVERIFY(isolatedHome.isValid()); QFile gh(isolatedHome.path() + "/gh"); QVERIFY(gh.open(QIODevice::WriteOnly)); gh.write("#!/bin/sh\nexit 1\n"); gh.close();
         QVERIFY(gh.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)); qputenv("PATH", isolatedHome.path().toUtf8() + ':' + qgetenv("PATH"));
+    }
+    void pickedNightlyIsSelectedOnceItsOwnPrefixInitializes() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString other = makeOtherRuntime();
+        const QString nightly = makeNightly(fakeDarling("[ \"$1\" = shell ] && /bin/mkdir -p \"$DPREFIX/private/etc\"; exit 0"));
+        const QString own = NightlyRuntime::sharedPrefix();
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        QCOMPARE(window.findChild<QLineEdit *>("darlingField")->text(), other); // never picked for the user
+        auto *choices = window.findChild<QComboBox *>("runtimeChoices");
+        QVERIFY(choices->itemText(choices->findData(nightly)).contains("unsigned"));
+        pickRuntime(window, nightly);
+        QTRY_COMPARE_WITH_TIMEOUT(window.findChild<QLineEdit *>("darlingField")->text(), nightly, 5000);
+        QCOMPARE(window.findChild<QLineEdit *>("prefixField")->text(), own);
+        QSettings settings("cristim", "darling-launcher");
+        QCOMPARE(settings.value("darling").toString(), nightly); QCOMPARE(settings.value("prefix").toString(), own);
+        QCOMPARE(calls(own), QByteArray("status rootless=1 nonroot=unset\nshell rootless=1 nonroot=unset\n"));
+        window.findChild<QPushButton *>("Stop selected prefix processes")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(calls(own).endsWith("shell rootless=1 nonroot=unset\nshutdown rootless=1 nonroot=unset\n"), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChildren<QProcess *>().isEmpty() || window.findChildren<QProcess *>().first()->state() == QProcess::NotRunning, 5000);
+        pickRuntime(window, other); // leaving the nightly leaves its prefix too
+        QCOMPARE(window.findChild<QLineEdit *>("prefixField")->text(), LauncherDiscovery::managedPrefix(LauncherDiscovery::dataRoot()));
+    }
+    void failedOrCancelledNightlyKeepsTheSelection_data() {
+        QTest::addColumn<QByteArray>("body"); QTest::addColumn<bool>("cancel"); QTest::addColumn<QString>("expected");
+        QTest::newRow("init-fails") << QByteArray("case $1 in shell) echo '16K pages'; exit 3;; esac") << false << "16K pages";
+        QTest::newRow("cancelled") << QByteArray("case $1 in shell) : > \"$DPREFIX/started\"; exec /bin/sleep 3;; esac") << true << "cancelled";
+        // The shell leaves a process that looks like the prefix's server; it ends with this test process.
+        QTest::newRow("shutdown-fails") << QByteArray("case $1 in shell) /bin/bash -c 'exec -a darlingserver /usr/bin/tail \"$1\" -s 1 -f /dev/null --pid=\"$2\"' _ \"$DPREFIX\" $PPID >/dev/null 2>&1 & /bin/sleep 0.3; exit 1;; shutdown) exit 4;; esac")
+                                        << false << "Prefix shutdown failed (exit 4)";
+        QTest::newRow("shutdown-hangs") << QByteArray("case $1 in shell) exit 1;; shutdown) exec /bin/sleep 7;; esac") << false << "shutdown timed out";
+        QTest::newRow("shutdown-cannot-start") << QByteArray("/bin/chmod 600 \"$0\"; exit 1") << false << "Cannot start prefix shutdown";
+    }
+    void failedOrCancelledNightlyKeepsTheSelection() {
+        QFETCH(QByteArray, body); QFETCH(bool, cancel); QFETCH(QString, expected);
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString other = makeOtherRuntime(), nightly = makeNightly(fakeDarling(body));
+        const QString own = NightlyRuntime::sharedPrefix();
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        const QString before = window.findChild<QLineEdit *>("prefixField")->text();
+        QSettings settings("cristim", "darling-launcher"); settings.sync();
+        const QVariant saved = settings.value("darling"), savedPrefix = settings.value("prefix");
+        pickRuntime(window, nightly);
+        auto *dialog = window.findChild<QDialog *>("prefixInit"); QVERIFY(dialog);
+        auto *button = dialog->findChild<QPushButton *>("prefixInitCancel");
+        if (cancel) { QTRY_VERIFY(QFileInfo::exists(own + "/started")); button->click(); }
+        QTRY_COMPARE_WITH_TIMEOUT(button->text(), QString("Close"), 9000);
+        const QString message = dialog->findChild<QLabel *>("prefixInitStatus")->text();
+        QVERIFY2(message.contains(expected) && message.contains("is kept: " + own), qPrintable(message));
+        QVERIFY(QFileInfo(own).isDir());
+        settings.sync();
+        QCOMPARE(settings.value("darling"), saved); QCOMPARE(settings.value("prefix"), savedPrefix);
+        QCOMPARE(window.findChild<QLineEdit *>("darlingField")->text(), other); QCOMPARE(window.findChild<QLineEdit *>("prefixField")->text(), before);
+        QCOMPARE(window.findChild<QComboBox *>("runtimeChoices")->currentData().toString(), other);
+    }
+    void anOrdinaryRuntimeIsInitializedAsBefore() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString other = makeOtherRuntime(), prefix = temporary.path() + "/prefix";
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        QCOMPARE(window.findChild<QLineEdit *>("darlingField")->text(), other);
+        window.findChild<QLineEdit *>("prefixField")->setText(prefix);
+        window.findChild<QPushButton *>("Initialize selected prefix")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(calls(prefix).startsWith("shell "), 5000);
+        QVERIFY(!window.findChild<QDialog *>("prefixInit")); // no time limit, no shutdown
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChildren<QProcess *>().isEmpty() || window.findChildren<QProcess *>().first()->state() == QProcess::NotRunning, 5000);
+        QCOMPARE(calls(prefix).count('\n'), 1); // and no `status` first
+    }
+    void anOlderNightlyIsListedButCannotBePicked() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        makeOtherRuntime();
+        const QString nightly = makeNightly("#!/bin/sh\nexit 0\n");
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        auto *choices = window.findChild<QComboBox *>("runtimeChoices");
+        const int index = choices->findData(nightly);
+        QVERIFY(index >= 0);
+        QVERIFY(!(choices->model()->flags(choices->model()->index(index, 0)) & Qt::ItemIsEnabled));
+        QVERIFY(choices->itemData(index, Qt::ToolTipRole).toString().contains("too old"));
+    }
+    void deletedSelectedNightlyIsAnErrorNotAFallback() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        makeOtherRuntime();
+        const QString nightly = makeNightly(fakeDarling("exit 0"));
+        const QString own = NightlyRuntime::sharedPrefix(); QVERIFY(QDir().mkpath(own));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("darling", nightly); settings.setValue("prefix", own);
+        QVERIFY(QDir(QDir::homePath() + "/.darling-launcher/runtimes/" + kNightlyId).removeRecursively());
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        window.offerRuntimeSetup();
+        QCOMPARE(window.findChild<QLineEdit *>("darlingField")->text(), nightly);
+        QVERIFY(!window.findChild<PrefixDialog *>());
+        QVERIFY(window.findChild<QComboBox *>("runtimeChoices")->currentText().contains("not usable"));
+        window.findChild<QPushButton *>("Initialize selected prefix")->click();
+        auto *status = window.findChild<QLabel *>("prefixInitStatus"); QVERIFY(status);
+        QVERIFY2(status->text().contains("is not installed"), qPrintable(status->text()));
+        QCOMPARE(calls(own), QByteArray());
+        QVERIFY(calls(LauncherDiscovery::managedPrefix(LauncherDiscovery::dataRoot())).isEmpty());
+    }
+    void anotherNightlyFindsTheSharedPrefixNeedingAnUpdate() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString old = makeNightly(fakeDarling("exit 0")), newer = makeNightly(fakeDarling("exit 0"), "nightly-20261222-abcdefabcd");
+        const QString shared = NightlyRuntime::sharedPrefix();
+        QVERIFY(QDir().mkpath(shared + "/private/etc")); QString error; QVERIFY(NightlyRuntime::recordRuntime(old, shared, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("darling", old); settings.setValue("prefix", shared);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        pickRuntime(window, newer);
+        auto *box = window.findChild<QMessageBox *>("prefixNeedsUpdate"); QVERIFY(box);
+        QVERIFY2(box->text().contains(kNightlyId) && box->text().contains("nightly-20261222-abcdefabcd"), qPrintable(box->text()));
+        QCOMPARE(window.findChild<QLineEdit *>("darlingField")->text(), newer); QCOMPARE(window.findChild<QLineEdit *>("prefixField")->text(), shared);
+        box->close();
+        window.findChild<QPushButton *>("Initialize selected prefix")->click();
+        QVERIFY(window.findChild<QLabel *>("prefixInitStatus")->text().startsWith("Prefix needs update"));
+        QCOMPARE(calls(shared), QByteArray());
+        window.findChild<QPushButton *>("Stop selected prefix processes")->click(); // stopping is still allowed
+        QTRY_COMPARE_WITH_TIMEOUT(calls(shared), QByteArray("shutdown rootless=1 nonroot=unset\n"), 5000);
     }
     void init() { QVERIFY(isolatedHome.isValid()); const QString home = isolatedHome.path() + "/" + QString::number(qHash(QString(QTest::currentTestFunction()) + QTest::currentDataTag())); QVERIFY(QDir().mkpath(home)); qputenv("HOME", home.toUtf8()); qputenv("DARLING_LAUNCHER_LOCK_DIR", (isolatedHome.path() + "/locks").toUtf8()); }
     void workspacePreferencesAndEmptyStates() {

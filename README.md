@@ -162,6 +162,17 @@ mount action.
 **Detect paths** also finds an installed `darling` executable and reads runtime
 paths from the selected prefix's launcher build provenance.
 
+**Darling runtime** (Settings) lists the discovered runtimes, including installed darlinghq nightlies
+(`runtimes/nightly-<date>-<commit>` under the data folder). A nightly runs rootless (`DARLING_ROOTLESS=1`,
+set for nightlies only; `DARLING_NONROOT` from your environment is dropped). All nightlies share the
+prefix `prefixes/nightly`. A nightly is selected after `darling status --json` passes and the prefix
+initializes; a failed or cancelled attempt keeps the old selection and the prefix. A selected nightly
+that is deleted or incomplete is an error, never replaced by another runtime. Nightlies are unsigned. A folder that is
+not empty and not an initialized prefix is refused and left as it is. The launcher records under
+`prefix-records/` which runtime last started each prefix, which also keeps `nightly remove` from deleting a
+recorded nightly. When a nightly is involved and a different runtime is selected, the prefix is
+reported as needing an update and is only ever stopped, not started (updating is not implemented yet).
+
 **Create prefix** clones `https://github.com/VibeDarling/darling.git` into
 `~/.darling-launcher/sources/vibedarling` when it is missing, streams Git progress and
 builds in a new `~/.darling-launcher/workspaces/` folder. Existing checkouts are not

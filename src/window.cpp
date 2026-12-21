@@ -7,6 +7,10 @@
 #include "mountdialog.h"
 #include "appbrowser.h"
 #include "prefixdialog.h"
+#include "nightlyruntime.h"
+#include "nightlystore.h"
+#include <QStandardItemModel>
+#include "prefixinit.h"
 #include "discovery.h"
 #include "troubleshooting.h"
 #include "dyldcachedialog.h"
@@ -67,7 +71,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     prefixChoices = new QComboBox; prefixChoices->setObjectName("prefixChoices"); prefixChoices->setMinimumContentsLength(24); prefixChoices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto *top = new QHBoxLayout; top->addWidget(new QLabel("Import and launch in")); top->addWidget(prefixChoices); top->addStretch(); top->addWidget(settingsButton); rootLayout->addLayout(top);
     settingsDialog = new QDialog(this); settingsDialog->setObjectName("settingsDialog"); settingsDialog->setWindowTitle("Launcher settings"); settingsDialog->resize(860, 520);
-    connect(settingsButton, &QPushButton::clicked, this, [this] { settingsDialog->show(); settingsDialog->raise(); settingsDialog->activateWindow(); });
+    connect(settingsButton, &QPushButton::clicked, this, [this] { updateRuntimeChoices(); settingsDialog->show(); settingsDialog->raise(); settingsDialog->activateWindow(); });
     auto *appsPage = new QWidget; appsPage->setObjectName("appsPage");
     auto *settingsPage = settingsDialog;
     rootLayout->addWidget(appsPage);
@@ -101,6 +105,9 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         }
         updateSourceChoices();
     });
+    runtimeChoices = new QComboBox; runtimeChoices->setObjectName("runtimeChoices"); form->addRow("Darling runtime", runtimeChoices);
+    connect(runtimeChoices, &QComboBox::activated, this, [this](int index) { selectRuntime(runtimeChoices->itemData(index).toString(), runtimeChoices->itemData(index, Qt::UserRole + 1).toString()); });
+    connect(darling, &QLineEdit::textChanged, this, &Window::updateRuntimeChoices);
     settingsLayout->addLayout(form);
     QSettings settings("cristim", "darling-launcher");
     volume->setText(settings.value("volume").toString());
@@ -116,13 +123,15 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         const QString system = QStandardPaths::findExecutable("darling");
         const QString systemPath = QFileInfo(system).canonicalFilePath();
         if (!system.isEmpty() && (systemPath.startsWith("/usr/") || systemPath.startsWith("/opt/")) && QFileInfo(darling->text()).canonicalFilePath() == systemPath && !QSettings("cristim", "darling-launcher").value("darlingAdopted", false).toBool()) { darling->clear(); runtimeRoot->clear(); }
-        if ((darling->text().isEmpty() || !QFileInfo(darling->text()).isExecutable()) && !detectedRuntimes.isEmpty()) {
-            darling->setText(detectedRuntimes.first().launcher); runtimeRoot->setText(detectedRuntimes.first().installRoot);
-        }
+        // A nightly is only ever the user's own pick: it is neither chosen for them nor replaced when it is gone.
+        const bool nightly = !NightlyRuntime::id(darling->text()).isEmpty();
+        if (!nightly && (darling->text().isEmpty() || !QFileInfo(darling->text()).isExecutable()))
+            for (const auto &runtime : detectedRuntimes)
+                if (NightlyRuntime::id(runtime.launcher).isEmpty()) { darling->setText(runtime.launcher); runtimeRoot->setText(runtime.installRoot); break; }
         if (runtimeRoot->text().isEmpty()) for (const auto &runtime : detectedRuntimes)
             if (runtime.launcher == darling->text()) { runtimeRoot->setText(runtime.installRoot); break; }
         QFile provenance(prefix->text() + "/.darling-launcher/build-provenance.json");
-        if (!prefix->text().isEmpty() && provenance.open(QIODevice::ReadOnly)) {
+        if (!nightly && !prefix->text().isEmpty() && provenance.open(QIODevice::ReadOnly)) {
             auto data = QJsonDocument::fromJson(provenance.readAll()).object();
             QString launcher = data.value("launcher").toString();
             QString runtime = data.value("runtime_install_root").toString();
@@ -140,6 +149,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         prefix->setText(path); pending.clear(); failedApps.clear(); outputs.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); detectPaths(); load();
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", path); settings.setValue("darling", darling->text()); settings.setValue("runtimeRoot", runtimeRoot->text());
         updatePrefixChoices();
+        showPrefixUpdate(darling->text(), path);
     });
     connect(prefix, &QLineEdit::editingFinished, this, detectPaths);
     for (QLineEdit *field : {volume, prefix, darling, runtimeRoot})
@@ -188,7 +198,9 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         if (!QDir::isAbsolutePath(path) || path == "/" || QFileInfo(path).isSymLink() || !QDir().mkpath(path)) {
             QMessageBox::warning(this, "Prefix", "Choose an absolute, writable prefix path."); return;
         }
-        runCommand("Initialize prefix", {"shell", "/usr/bin/true"});
+        // Only a nightly gets a time limit and a shutdown: another runtime may run as root, which cannot be killed from here.
+        if (NightlyRuntime::id(darling->text()).isEmpty()) runCommand("Initialize prefix", {"shell", "/usr/bin/true"});
+        else startPrefixInit(darling->text(), runtimeRoot->text(), path, [this] { load(); });
     });
     auto *scanButton = add("Scan volume", [this] {
         if (!QFileInfo(volume->text()).isDir()) { setBusy(false, "No mounted macOS source selected."); return; }
@@ -361,6 +373,7 @@ bool Window::waitForPrefixCheck() {
 }
 void Window::runPrefixMaintenance(bool repair) {
     const QString label = repair ? "Repair prefix" : "Verify prefix", launcher = darling->text(), runtime = runtimeRoot->text(), path = prefix->text();
+    if (const QString broken = NightlyRuntime::error(launcher); !broken.isEmpty()) { QMessageBox::warning(this, label, broken); return; }
     if (!QFileInfo(launcher).isExecutable() || !QDir::isAbsolutePath(path) || !QFileInfo(path).isDir()) { QMessageBox::warning(this, label, "Select an executable Darling launcher and an existing prefix first."); return; }
     // both run guests, and Repair stops them first: never in the middle of an import
     const auto busy = [this] {
@@ -403,6 +416,11 @@ void Window::openRuntimeBuilder(bool fresh, bool automatic) {
     prefixDialog->show(); prefixDialog->raise(); prefixDialog->activateWindow();
 }
 void Window::offerRuntimeSetup() {
+    if (!NightlyRuntime::id(darling->text()).isEmpty()) {
+        const QString broken = NightlyRuntime::error(darling->text());
+        if (!broken.isEmpty()) { setupStatus->setText(broken); setupBanner->show(); LauncherLog::write("app", broken); }
+        return; // never replaced by another runtime behind the user's back
+    }
     QString root = runtimeRoot->text();
     if (root.isEmpty()) { QDir install(QFileInfo(darling->text()).absolutePath()); install.cdUp(); root = install.absolutePath(); }
     if (QFileInfo(darling->text()).isExecutable() && QFileInfo(root + "/libexec/darling/private/etc").isDir()) return;
@@ -429,19 +447,21 @@ void Window::offerExistingDarling() {
         auto *message = new QLabel; message->setObjectName("existingMessage"); message->setWordWrap(true); box->addWidget(message);
         auto *use = new QPushButton("Use these"); use->setObjectName("useExistingDarling"); box->addWidget(use);
         connect(use, &QPushButton::clicked, existing, [this, existing, checkout, existingPrefix, message] {
-            const auto found = LauncherDiscovery::runtimes({QDir::cleanPath(checkout->text())}, {});
+            auto found = LauncherDiscovery::runtimes({QDir::cleanPath(checkout->text())}, {});
+            // Installed runtimes and nightlies are found too; only the checkout's own builds count here.
+            found.removeIf([checkout](const auto &runtime) { return !runtime.launcher.startsWith(QDir::cleanPath(checkout->text()) + '/'); });
             if (checkout->text().isEmpty() || found.isEmpty()) { message->setText("No built Darling found there. Expected build/src/startup/darling next to image/usr/local or install/usr/local."); return; }
             const QString chosenPrefix = QDir::cleanPath(existingPrefix->text());
             if (!existingPrefix->text().isEmpty()) {
                 const QString source = QFileInfo(volume->text()).canonicalFilePath(), canonical = QFileInfo(chosenPrefix).canonicalFilePath();
                 if (!QDir::isAbsolutePath(chosenPrefix) || !QFileInfo(chosenPrefix).isDir()) { message->setText("The prefix must be an existing folder."); return; }
                 if (!source.isEmpty() && (canonical == source || canonical.startsWith(source + '/'))) { message->setText("The prefix cannot be inside the macOS source volume."); return; }
-                prefix->setText(chosenPrefix);
             }
+            if (!existingPrefix->text().isEmpty()) prefix->setText(chosenPrefix);
             darling->setText(found.first().launcher); runtimeRoot->setText(found.first().installRoot);
             QSettings settings("cristim", "darling-launcher"); settings.setValue("darling", darling->text()); settings.setValue("runtimeRoot", runtimeRoot->text()); settings.setValue("prefix", prefix->text()); settings.setValue("darlingAdopted", true);
             LauncherLog::write("app", "using existing Darling " + darling->text() + " with prefix " + prefix->text());
-            existing->close(); if (setupBanner) setupBanner->hide(); updatePrefixChoices(); load(); importQueued();
+            existing->close(); if (setupBanner) setupBanner->hide(); updatePrefixChoices(); load(); importQueued(); showPrefixUpdate(darling->text(), prefix->text());
         });
         existing->open();
 }
@@ -807,7 +827,91 @@ void Window::importBundles(const QStringList &names) {
         promise.addResult(qMakePair(result, error));
     }));
 }
+void Window::updateRuntimeChoices() {
+    const QSignalBlocker blocker(runtimeChoices);
+    runtimeChoices->clear();
+    const auto label = [](const QString &launcher) {
+        const QString id = NightlyRuntime::id(launcher);
+        return id.isEmpty() ? launcher : "darlinghq " + id + " (unsigned)";
+    };
+    for (const auto &runtime : LauncherDiscovery::runtimes(LauncherDiscovery::roots(), {})) {
+        runtimeChoices->addItem(label(runtime.launcher), runtime.launcher);
+        runtimeChoices->setItemData(runtimeChoices->count() - 1, runtime.installRoot, Qt::UserRole + 1);
+    }
+    // Installed nightlies that cannot be used are shown, not offered.
+    for (const QString &id : NightlyStore::ids(LauncherDiscovery::dataRoot())) {
+        const QString launcher = NightlyRuntime::launcherPath(LauncherDiscovery::dataRoot() + "/runtimes/" + id);
+        const QString why = NightlyRuntime::error(launcher);
+        if (why.isEmpty() || runtimeChoices->findData(launcher) >= 0) continue;
+        runtimeChoices->addItem(label(launcher) + " (not usable)", launcher);
+        auto *item = qobject_cast<QStandardItemModel *>(runtimeChoices->model())->item(runtimeChoices->count() - 1);
+        item->setEnabled(false);
+        item->setToolTip(why);
+    }
+    const QString current = darling->text();
+    if (!current.isEmpty() && runtimeChoices->findData(current) < 0) {
+        const bool usable = NightlyRuntime::error(current).isEmpty() && QFileInfo(current).isExecutable();
+        runtimeChoices->addItem(label(current) + (usable ? "" : " (not usable)"), current);
+        runtimeChoices->setItemData(runtimeChoices->count() - 1, runtimeRoot->text(), Qt::UserRole + 1);
+    }
+    runtimeChoices->setCurrentIndex(runtimeChoices->findData(current));
+}
+bool Window::showPrefixUpdate(const QString &launcher, const QString &path) {
+    const auto update = NightlyRuntime::prefixUpdate(launcher, path);
+    if (!update.needed()) return false;
+    LauncherLog::write("app", update.message(path));
+    auto *box = new QMessageBox(QMessageBox::Warning, "Prefix needs update", update.message(path), QMessageBox::Ok, this);
+    box->setObjectName("prefixNeedsUpdate"); box->setTextFormat(Qt::PlainText); box->setAttribute(Qt::WA_DeleteOnClose); box->open();
+    return true;
+}
+void Window::selectRuntime(const QString &launcher, const QString &installRoot) {
+    if (launcher == darling->text()) return;
+    if (activeProcesses > 0 || importRunning || maintenanceRunning) { statusBar()->showMessage("Finish imports and stop this prefix’s processes before switching the Darling runtime."); updateRuntimeChoices(); return; }
+    const QString nightly = NightlyRuntime::id(launcher), dataRoot = LauncherDiscovery::dataRoot();
+    QString target = prefix->text();
+    if (!nightly.isEmpty()) target = NightlyRuntime::sharedPrefix();
+    // Leaving a nightly also leaves its prefix.
+    else if (target == NightlyRuntime::sharedPrefix()) target = LauncherDiscovery::managedPrefix(dataRoot);
+    if (!QDir().mkpath(target)) { updateRuntimeChoices(); QMessageBox::warning(this, "Prefix", "Cannot create " + target); return; }
+    const auto publish = [this, launcher, installRoot, target] {
+        prefix->setText(target); darling->setText(launcher); runtimeRoot->setText(installRoot);
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", target); settings.setValue("darling", launcher); settings.setValue("runtimeRoot", installRoot); settings.setValue("darlingAdopted", true);
+        LauncherLog::write("app", "selected Darling " + launcher + " with prefix " + target);
+        if (setupBanner) setupBanner->hide();
+        load(); importQueued();
+    };
+    // A prefix that needs an update keeps the new choice, for the update to act on; nothing is started.
+    if (nightly.isEmpty() || NightlyRuntime::prefixUpdate(launcher, target).needed()) { publish(); showPrefixUpdate(launcher, target); return; }
+    updateRuntimeChoices(); // the selection stays as it was until the nightly has initialized its prefix
+    startPrefixInit(launcher, installRoot, target, publish);
+}
+void Window::startPrefixInit(const QString &launcher, const QString &installRoot, const QString &path, std::function<void()> ready) {
+    if (prefixInit && prefixInit->isRunning()) { statusBar()->showMessage("A prefix is already being initialized."); return; }
+    delete findChild<QDialog *>("prefixInit");
+    auto *dialog = new QDialog(this); dialog->setObjectName("prefixInit"); dialog->setWindowTitle("Initialize prefix"); dialog->resize(560, 240);
+    auto *layout = new QVBoxLayout(dialog);
+    auto *status = new QLabel; status->setObjectName("prefixInitStatus"); status->setWordWrap(true); status->setTextFormat(Qt::PlainText); status->setTextInteractionFlags(Qt::TextSelectableByMouse); layout->addWidget(status);
+    auto *button = new QPushButton("Cancel"); button->setObjectName("prefixInitCancel"); layout->addWidget(button);
+    auto *task = new PrefixInit({launcher, installRoot, path}, this);
+    prefixInit = task;
+    connect(button, &QPushButton::clicked, dialog, &QDialog::reject);
+    connect(dialog, &QDialog::rejected, task, &PrefixInit::cancel);
+    connect(task, &PrefixInit::progress, status, &QLabel::setText);
+    connect(task, &PrefixInit::finished, this, [this, task, status, button, ready](bool ok, const QString &message) {
+        --activeProcesses;
+        status->setText(message); button->setText("Close");
+        LauncherLog::write("runtime-setup", message);
+        setBusy(activeProcesses > 0, message.section('\n', 0, 0));
+        task->deleteLater();
+        if (ok) ready();
+    });
+    ++activeProcesses;
+    setBusy(true, "Initializing the prefix " + path);
+    dialog->show();
+    task->start();
+}
 void Window::load() {
+    updateRuntimeChoices();
     updatePrefixChoices();
     entries.clear(); chains.clear();
     auto catalog = LauncherCore::loadCatalog(prefix->text());
@@ -877,6 +981,7 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
         setBusy(activeProcesses > 0, error); QMessageBox::warning(this, label, error);
         if (!key.isEmpty()) recoverFailure(key);
     };
+    if (const QString broken = NightlyRuntime::error(darling->text()); !broken.isEmpty()) { invalid(broken); return; }
     if (!QFileInfo(darling->text()).isExecutable()) { invalid("Select an executable Darling host launcher."); return; }
     QString p = prefix->text();
     if (!QDir::isAbsolutePath(p) || !QFileInfo(p).isDir()) { invalid("Select an existing prefix directory."); return; }
@@ -887,10 +992,11 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
     if (!LaunchEnv::forRun(key.isEmpty() ? LaunchEnv::RunKind::Maintenance : LaunchEnv::RunKind::App, &env, p, DyldCacheStore::configuredRoot(),
                            launched.relativeBundle + "/Contents/MacOS/" + launched.executable, &envError, &envNote)) { invalid(envError); return; }
     if (!envNote.isEmpty()) { LauncherLog::write("launch", label + ": " + envNote); if (!key.isEmpty()) outputs[key] += envNote + "\n"; }
+    const QString launcher = darling->text();
+    const bool stop = args.value(0) == "shutdown"; // a broken or outdated setup must not keep the user from stopping it
+    if (!LaunchEnv::useRuntime(stop ? LaunchEnv::Purpose::Stop : LaunchEnv::Purpose::Start, &env, launcher, runtimeRoot->text(), p, &envError)) { invalid(envError); return; }
+    if (!stop && !NightlyRuntime::beforeStart(launcher, p, env, &envError)) { invalid(envError); return; }
     auto *process = new QProcess(this);
-    env.remove("DARLING_INSTALL_PREFIX");
-    if (!runtimeRoot->text().isEmpty()) env.insert("DARLING_INSTALL_PREFIX", runtimeRoot->text());
-    env.insert("DPREFIX", p);
     process->setProcessEnvironment(env); process->setProcessChannelMode(QProcess::MergedChannels);
     ++activeProcesses;
     if (!key.isEmpty()) runningApps.insert(key);
@@ -1065,6 +1171,7 @@ void Window::closeEvent(QCloseEvent *event) {
     for (auto *dialog : findChildren<QDialog *>("issueApprovalDialog"))
         for (auto *process : dialog->findChildren<QProcess *>()) if (process->state() != QProcess::NotRunning) { statusBar()->showMessage("Wait for the approved issue submission to finish before closing."); event->ignore(); return; }
     for (auto *job : findChildren<BackgroundFix *>()) if (job->isRunning()) { statusBar()->showMessage("A source-fix agent is running. Finish it or use Settings → Stop background agents before closing."); event->ignore(); return; }
+    if (prefixInit && prefixInit->isRunning()) { prefixInit->cancel(); statusBar()->showMessage("Cancelling the prefix initialization; close again once it has finished."); event->ignore(); return; }
     if (importRunning) { statusBar()->showMessage("Finish the current import and catalog update before closing the launcher."); event->ignore(); return; }
     if (mountDialog && mountDialog->isMounting()) {
         statusBar()->showMessage("Complete or dismiss the authentication prompt before closing the launcher.");

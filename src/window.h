@@ -27,6 +27,7 @@ class ImportedBrowser;
 class QDialog;
 class QSplitter;
 class PrefixDialog;
+class PrefixInit;
 class TroubleshootingDialog;
 
 class Window : public QMainWindow {
@@ -69,6 +70,12 @@ private:
     QSplitter *browserSplitter;
     QComboBox *prefixChoices;
     void updatePrefixChoices();
+    QComboBox *runtimeChoices = nullptr;
+    void updateRuntimeChoices();
+    void selectRuntime(const QString &launcher, const QString &installRoot);
+    bool showPrefixUpdate(const QString &launcher, const QString &path);
+    void startPrefixInit(const QString &launcher, const QString &installRoot, const QString &path, std::function<void()> ready);
+    QPointer<PrefixInit> prefixInit;
     QSet<QString> failedApps;
     QList<LauncherCore::TrashReceipt> trashedApps;
     QLabel *trashNotice;
