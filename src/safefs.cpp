@@ -101,8 +101,8 @@ bool preadFull(int fd, char *buf, qint64 len, qint64 off) {
     return true;
 }
 
-bool writeFile(const QString &root, const QString &relPath, const QByteArray &data, mode_t fileMode, mode_t dirMode,
-               bool replace, QString *error, const Hooks &hooks) {
+bool writeStream(const QString &root, const QString &relPath, mode_t fileMode, mode_t dirMode, bool replace,
+                 const Producer &produce, QString *error, const Hooks &hooks) {
     QStringList dirs; QString leaf;
     if (!split(relPath, &dirs, &leaf, error)) return false;
     Fd dir(openDirs(root, dirs, true, dirMode, nullptr, error));
@@ -113,18 +113,31 @@ bool writeFile(const QString &root, const QString &relPath, const QByteArray &da
     const QByteArray tmp = ".tmp." + QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
     Fd file(::openat(dir.fd, tmp.constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, fileMode));
     if (file.fd < 0) return fail(error, sysError("Cannot create temporary file for " + relPath));
-    bool ok = ::fchmod(file.fd, fileMode) == 0;
-    for (qint64 off = 0; ok && off < data.size();) {
-        const ssize_t n = ::write(file.fd, data.constData() + off, size_t(data.size() - off));
-        if (n < 0 && errno == EINTR) continue;
-        ok = n > 0; off += n;
-    }
-    ok = ok && ::fsync(file.fd) == 0;
+    bool written = ::fchmod(file.fd, fileMode) == 0;
+    const Sink sink = [&](const QByteArray &data) {
+        for (qint64 off = 0; written && off < data.size();) {
+            const ssize_t n = ::write(file.fd, data.constData() + off, size_t(data.size() - off));
+            if (n < 0 && errno == EINTR) continue;
+            written = n > 0; off += n;
+        }
+        return written;
+    };
+    const bool produced = !written || produce(sink);
+    bool ok = produced && written && ::fsync(file.fd) == 0;
     if (ok) ok = replace ? ::renameat(dir.fd, tmp.constData(), dir.fd, name.constData()) == 0
                          : ::renameat2(dir.fd, tmp.constData(), dir.fd, name.constData(), RENAME_NOREPLACE) == 0;
-    if (!ok) { const QString msg = sysError("Cannot write " + relPath); ::unlinkat(dir.fd, tmp.constData(), 0); return fail(error, msg); }
+    if (!ok) {
+        const QString msg = sysError("Cannot write " + relPath);
+        ::unlinkat(dir.fd, tmp.constData(), 0);
+        return produced || !written ? fail(error, msg) : false; // else the producer reported its own reason
+    }
     ::fsync(dir.fd);
     return true;
+}
+
+bool writeFile(const QString &root, const QString &relPath, const QByteArray &data, mode_t fileMode, mode_t dirMode,
+               bool replace, QString *error, const Hooks &hooks) {
+    return writeStream(root, relPath, fileMode, dirMode, replace, [&](const Sink &sink) { return sink(data); }, error, hooks);
 }
 
 bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error) {

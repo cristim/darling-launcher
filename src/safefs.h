@@ -38,6 +38,12 @@ struct Hooks {
 // Atomic write via O_EXCL temp file + renameat. Without `replace` an existing destination is refused.
 bool writeFile(const QString &root, const QString &relPath, const QByteArray &data, mode_t fileMode, mode_t dirMode,
                bool replace, QString *error, const Hooks &hooks = {});
+// writeFile for content produced in pieces. A sink returns false once a write failed. If `produce` returns false the
+// destination is left untouched and the producer's own error stands.
+using Sink = std::function<bool(const QByteArray &data)>;
+using Producer = std::function<bool(const Sink &)>;
+bool writeStream(const QString &root, const QString &relPath, mode_t fileMode, mode_t dirMode, bool replace,
+                 const Producer &produce, QString *error, const Hooks &hooks = {});
 // A missing file or directory chain is not an error: *exists is false. A non-regular or oversized file is.
 bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error);
 // Renames a file within one directory (replacing the target unless noReplace); the directory is reached without following symlinks.
