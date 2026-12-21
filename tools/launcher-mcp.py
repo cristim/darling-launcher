@@ -24,6 +24,10 @@ import tempfile
 import time
 import unicodedata
 
+# -I leaves the script's directory off sys.path; appended, so nothing beside the script can shadow the standard library.
+sys.path.append(os.path.dirname(os.path.realpath(__file__)))
+from darling_run import mcp_tools  # noqa: E402
+
 SERVER_NAME = "darling-launcher-mcp"
 SERVER_VERSION = "0.1.0"
 LATEST_PROTOCOL = "2025-06-18"
@@ -696,7 +700,8 @@ class Server:
             "serverInfo": {"name": SERVER_NAME, "title": "Darling Launcher", "version": SERVER_VERSION},
             "instructions": "Inspect the Darling Launcher's runtime, prefixes, apps, mounts and log with the read-only tools. "
                             "launch_app, import_langid_data and stop_prefix only work when the user started this server with "
-                            "DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 and need confirm=true. Privileged mounts are never run here: "
+                            "DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 and need confirm=true. When a run gate is configured, apps are started with run_apps_start "
+                            "(then polled with run_apps_status) instead of launch_app. Privileged mounts are never run here: "
                             "mount_plan returns the commands for the user to run.",
         }
 
@@ -1000,6 +1005,7 @@ def build_tools(server):
 
     def launch_app(args):
         require_actions(args)
+        mcp_tools.refuse_if_gated(ToolError)
         prefix = resolve_prefix(config, args["prefix"])
         binary, env = darling_environment(read_settings(config), prefix)
         app, guest = find_app(prefix, args["app"])
@@ -1045,6 +1051,7 @@ def build_tools(server):
 
     def stop_prefix(args):
         require_actions(args)
+        mcp_tools.refuse_if_gated(ToolError)
         prefix = resolve_prefix(config, args["prefix"])
         binary, env = darling_environment(read_settings(config), prefix)
         code, output, truncated, proc = run_capped([binary, "shutdown"], env, SHUTDOWN_TIMEOUT, False)
@@ -1263,6 +1270,7 @@ def build_tools(server):
              "sends signals itself, and if the command does not finish in 60 seconds it is left running.",
              {"prefix": prefix_property, "confirm": confirm_property},
              ["prefix", "confirm"], stop_prefix, False, {"exit_code": {"type": "integer"}, "output": {"type": "string"}}, destructive=True),
+        *mcp_tools.tools(Tool, ToolError, require_actions, confirm_property, read_only_note, disabled_note),
     ]
 
 

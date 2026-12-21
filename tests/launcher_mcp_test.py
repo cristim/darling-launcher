@@ -42,7 +42,8 @@ class Fixture:
             directory.mkdir(parents=True)
         self.config = mcp.Config(self.home, self.data, self.config_file, allow_actions)
         self.server = mcp.Server(self.config)
-        self.env = patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home)})
+        # XDG_CONFIG_HOME too, so the tester's own run-gate configuration is never read.
+        self.env = patch.dict(os.environ, {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / ".config")})
         self.env.start()
         self.server.initialized = True
 
@@ -256,7 +257,7 @@ class ProtocolTest(unittest.TestCase):
             self.assertIs(schema["additionalProperties"], False)
             self.assertLessEqual(set(schema["required"]), set(schema["properties"]))
             for name, prop in schema["properties"].items():
-                self.assertIn(prop["type"], ("string", "integer", "boolean"), name)
+                self.assertIn(prop["type"], ("string", "integer", "boolean", "object"), name)
             self.assertEqual(tool["outputSchema"]["type"], "object")
             annotations = tool["annotations"]
             for hint in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
