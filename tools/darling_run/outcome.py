@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Turns what an arm and its apps left behind into result records. Nothing here may call a doubtful run a pass."""
+import dataclasses
+import os
+
+from . import evidence, paths, request, verdict
+
+MAX_HASHED_LIBRARIES = 64
+
+
+def blank_arms(req, reason):
+    return [{"name": arm["name"], "apps": [{"id": app["id"], "status": "INVALID", "invalid_reason": reason}
+                                           for app in req["apps"]]} for arm in req["arms"]]
+
+
+def hashed(path):
+    return {"path": path, "sha256": evidence.sha256_file(path)}
+
+
+def guest_value(name, value):
+    return paths.host_and_guest(value, name in paths.FALLBACK_NAMES)["guest"] if name in request.PATH_ENV_NAMES else value
+
+
+def describe_arm(arm):
+    env = {name: {"host": value, "guest": guest_value(name, value)} if name in request.PATH_ENV_NAMES else value
+           for name, value in arm["env"].items()}
+    overrides = []
+    for framework in arm["overrides"]:
+        binary = os.path.join(framework["path"], os.path.basename(framework["path"]).removesuffix(".framework"))
+        overrides.append({**framework, "sha256": evidence.sha256_file(binary) if os.path.isfile(binary) else None})
+    libraries = [entry.path for directory in arm["prepend"]["library"] for entry in os.scandir(directory)
+                 if entry.name.endswith(".dylib") and entry.is_file()]
+    overrides += [hashed(path) for path in sorted(libraries)[:MAX_HASHED_LIBRARIES] + arm["prepend"]["insert"]]
+    policy = arm["env"].get(request.SPLIT_POLICY)
+    return {"env": env, "overrides": overrides, "policy": hashed(policy) if policy and os.path.isfile(policy) else None,
+            "session": arm["session"]}
+
+
+def app_result(arm, app, record, directory, watch, collect_missing):
+    """record is the guest's END line; directory holds this app's log."""
+    log = f"{directory}/log"
+    expect = arm["expect"].get(app["id"])
+    result = {"sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
+              "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
+              "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
+              "screenshots": watch.screenshots if watch else {"first": None, "late": None}}
+
+    def outcome(status, reason=None):
+        # Only a run that reached a verdict can have met or missed an expectation.
+        if expect and status not in ("passed", "unmet"):
+            result["expectation_met"] = None
+        return {**result, "status": status, "invalid_reason": reason if status == "INVALID" else None, "reason": reason}
+
+    if record.noexec:
+        return outcome("INVALID", "not executable in the guest")
+    try:
+        found = evidence.parse_log(log, expect)
+        missing = evidence.parse_collect(f"{directory}/missing") if collect_missing else None
+    except (OSError, verdict.PatternTooSlow) as error:
+        return outcome("INVALID", str(error))
+    result.update(crash=found.crash and dataclasses.asdict(found.crash), raises=[dataclasses.asdict(r) for r in found.raises],
+                  loaded=found.loaded, log_truncated=found.truncated, missing=missing and dataclasses.asdict(missing),
+                  **(found.verdict or {}))
+    expected_loaded = arm["expect_loaded"][app["id"]]
+    status, reason = evidence.classify(found, expected_loaded)
+    if status:
+        return outcome(status, reason)
+    if found.crash:
+        return outcome("crashed")
+    if any(arm["prepend"].values()) and not expected_loaded:
+        return outcome("unverified", "prepend without expect_loaded: nothing shows the override was loaded")
+    if not expect:
+        return outcome("exited")
+    if not found.verdict["expectation_met"]:
+        return outcome("unmet")
+    if record.rc != expect["rc"]:
+        result["expectation_met"] = False
+        return outcome("unmet", f"exit code {record.rc}, expected {expect['rc']}")
+    return outcome("passed")
