@@ -1,0 +1,68 @@
+#!/bin/bash
+# Runs inside Darling: every app of a spec (see spec.py) in turn, in one session.
+# Must work with Darling's bash 3.2 and BSD tools. usage: guest.sh SPEC
+ulimit -c 0
+exec 3< "$1" || exit 2
+
+next() {
+	IFS= read -r -d '' tok <&3 || { echo "SPEC-ERROR truncated"; exit 2; }
+}
+processes() { ps -axo pid=,ppid=,comm=; }
+# The pid and all its descendants, collected before any of them is killed.
+tree() {
+	ps -axo pid=,ppid= | awk -v root="$1" '{ kids[$2] = kids[$2] " " $1 }
+		END { q = root; while (q != "") { n = split(q, a, " "); q = ""
+			for (i = 1; i <= n; i++) { print a[i]; q = q kids[a[i]] } } }'
+}
+
+next
+[ "$tok" = DRSPEC1 ] || { echo "SPEC-ERROR magic"; exit 2; }
+first=1
+while next; [ "$tok" != end ]; do
+	[ "$tok" = app ] || { echo "SPEC-ERROR record"; exit 2; }
+	next; id=$tok
+	next; exe=$tok
+	next; bound=$tok
+	next; log=$tok
+	next; n=$tok; vars=()
+	while [ "$n" -gt 0 ]; do next; vars[${#vars[@]}]=$tok; n=$((n - 1)); done
+	next; n=$tok; args=()
+	while [ "$n" -gt 0 ]; do next; args[${#args[@]}]=$tok; n=$((n - 1)); done
+
+	[ "$first" = 1 ] || sleep 2
+	first=0
+	echo "START $id $(date +%s)"
+	if [ ! -x "$exe" ]; then
+		echo "END $id rc=noexec timeout=0 $(date +%s)"
+		continue
+	fi
+	before=$(processes | awk '{ printf "%s ", $1 }')
+	(
+		unset DISPLAY
+		for v in ${vars[@]+"${vars[@]}"}; do export "$v"; done
+		exec "$exe" ${args[@]+"${args[@]}"}
+	) > "$log" 2>&1 < /dev/null 3<&- &
+	pid=$!
+	(
+		# By job table, not a variable: TERM may land between starting the sleep and the next statement.
+		trap 'kill $(jobs -p) 2>/dev/null' EXIT
+		sleep "$bound" &
+		wait $!
+		trap '' TERM
+		kill -0 "$pid" 2>/dev/null || exit 0
+		kill -9 $(tree "$pid") 2>/dev/null
+		exit 99
+	) 3<&- &
+	watchdog=$!
+	wait "$pid"
+	rc=$?
+	kill "$watchdog" 2>/dev/null
+	wait "$watchdog"
+	watched=$?
+	timeout=0
+	[ "$watched" = 99 ] && timeout=1
+	processes | awk -v old="$before" -v self="$$" -v id="$id" '
+		BEGIN { n = split(old, a, " "); for (i = 1; i <= n; i++) seen[a[i]] = 1 }
+		!($1 in seen) && $1 != self && $2 != self { pid = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print "LEFTOVER " id " " pid " " $0 }'
+	echo "END $id rc=$rc timeout=$timeout $(date +%s)"
+done
