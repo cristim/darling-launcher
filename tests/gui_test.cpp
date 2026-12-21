@@ -44,6 +44,11 @@ class GuiTest : public QObject {
     static void dropSelected(Window &window, QListWidget *) { emit window.findChild<ImportedBrowser *>("importedApps")->bundlesDropped(window.findChild<AppBrowser *>("availableApps")->selectedBundles()); }
     QTemporaryDir isolatedHome;
 private slots:
+    void initTestCase() {
+        // No test may reach the developer's gh; the ones that need it to succeed put their own first.
+        QVERIFY(isolatedHome.isValid()); QFile gh(isolatedHome.path() + "/gh"); QVERIFY(gh.open(QIODevice::WriteOnly)); gh.write("#!/bin/sh\nexit 1\n"); gh.close();
+        QVERIFY(gh.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)); qputenv("PATH", isolatedHome.path().toUtf8() + ':' + qgetenv("PATH"));
+    }
     void init() { QVERIFY(isolatedHome.isValid()); const QString home = isolatedHome.path() + "/" + QString::number(qHash(QString(QTest::currentTestFunction()) + QTest::currentDataTag())); QVERIFY(QDir().mkpath(home)); qputenv("HOME", home.toUtf8()); qputenv("DARLING_LAUNCHER_LOCK_DIR", (isolatedHome.path() + "/locks").toUtf8()); }
     void workspacePreferencesAndEmptyStates() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8()); QSettings("cristim", "darling-launcher").clear(); QSettings("cristim", "darling-launcher").setValue("recovery/remember", true);
@@ -483,8 +488,10 @@ private slots:
         if (wrapperStaysRunning) {
             QVERIFY(!popup->findChild<QCheckBox *>("importDependencyOption")->isEnabled()); QVERIFY(!QFileInfo::exists(prefix + "/usr/lib/libExample.dylib"));
             popup->findChild<QPushButton *>("stopDependencyPrefix")->click();
-            QTRY_VERIFY(QFileInfo::exists(prefix + "/stopped")); QTRY_VERIFY(popup->findChild<QCheckBox *>("importDependencyOption")->isEnabled());
+            QTRY_VERIFY(QFileInfo::exists(prefix + "/stopped"));
         }
+        // The status appears while the launch still runs, and an import is refused until it has exited.
+        QTRY_VERIFY(popup->findChild<QCheckBox *>("importDependencyOption")->isEnabled());
         QVERIFY(QFile::rename(volume + "/usr/lib/libExample.dylib", volume + "/usr/lib/temporarily-unavailable"));
         requestImport();
         QCOMPARE(window.findChild<QProgressBar *>()->maximum(), 0); QVERIFY(window.findChild<QProgressBar *>()->isVisible());
@@ -690,6 +697,7 @@ private slots:
     }
     void closeDuringLaunch() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8()); QSettings("cristim", "darling-launcher").clear(); QSettings("cristim", "darling-launcher").setValue("recovery/remember", true);
         QString prefix = temporary.path() + "/prefix"; QVERIFY(QDir().mkpath(prefix));
         QString fakePath = temporary.path() + "/fake-darling";
         QFile fake(fakePath); QVERIFY(fake.open(QIODevice::WriteOnly)); fake.write("#!/bin/sh\nexec /usr/bin/sleep 5\n"); fake.close();
