@@ -1,0 +1,90 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""When the job must not start something, and where it puts its files."""
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "tools"))
+sys.path.insert(0, str(HERE))
+from darling_run import job, request, rundir  # noqa: E402
+import test_job  # noqa: E402
+
+
+class JobRulesTest(test_job.Fixture):
+    def create(self, apps, **more):
+        run, fd = rundir.create(self.config.data_dir, request.validate(self.raw(apps, **more), self.config))
+        self.addCleanup(os.close, fd)
+        return run, fd
+
+    def test_cancel_between_sessions_starts_no_further_session(self):
+        run, _ = self.create([("a", "true", {}), ("b", "true", {})], arms=[{"name": "x", "session": "per_app"}])
+        running = job.Job(self.config, run, os.environ)
+        stop = job.teardown.teardown
+
+        def then_cancel(*args):
+            run.request_cancel()
+            return stop(*args)
+
+        with patch.object(job.teardown, "teardown", then_cancel):
+            state = running.run()
+        self.assertEqual((state["state"], len(state["teardown"])), ("cancelled", 1))
+
+    def test_a_symlink_that_dangles_by_the_time_of_the_arm_invalidates_it(self):
+        over = self.top + "/over/fw"
+        run, _ = self.create([("a", "true", {})], arms=[{"name": "x", "prepend": {"framework": [over]}}])
+        os.symlink("gone", over + "/late")
+        state = job.Job(self.config, run, os.environ).run()
+        self.assertEqual((state["state"], state["teardown"]), ("invalid", []))
+        self.assertIn("dangling", state["arms"][0]["invalid_reason"])
+
+    def test_an_install_that_lost_its_scoped_shutdown_is_not_started(self):
+        run, _ = self.create([("a", "true", {})])
+        Path(self.top, "install/bin/darling").write_text("#!/bin/sh\necho rebuilt\n")
+        state = job.Job(self.config, run, os.environ).run()
+        self.assertEqual((state["state"], state["teardown"]), ("failed", []))
+        self.assertIn("scoped shutdown", state["arms"][0]["apps"][0]["invalid_reason"])
+
+    def test_a_job_whose_gate_is_already_gone_starts_nothing(self):
+        run, fd = self.create([("a", "true", {})])
+        with patch.object(job.configuration, "load", return_value=self.config):
+            job.main([run.path, str(fd), "999999999"])  # no ancestor of ours, as after the gate chain broke
+        state = run.read_state()
+        self.assertEqual((state["state"], state["teardown"]), ("failed", []))
+        self.assertIn("gate is gone", state["error"])
+        self.assertFalse(job.Gate(os.getppid()).gone())
+
+    def test_names_cannot_collide_with_engine_files(self):
+        run, _ = self.create([("state.json", "true", {}), ("sessions", "true", {})],
+                             arms=[{"name": "request.json"}, {"name": "cancel"}])
+        state = job.Job(self.config, run, os.environ).run()
+        self.assertEqual(state["state"], "done", state)
+        self.assertFalse(run.cancelled())
+        self.assertEqual(run.read_request()["arms"][0]["name"], "request.json")
+
+    def test_stderr_of_darling_stays_out_of_the_records(self):
+        darling = Path(self.top, "install/bin/darling")
+        darling.write_text(darling.read_text().replace("\nFAKE", "\necho launchd-noise >&2\nFAKE"))
+        run, _ = self.create([("a", "true", {})])
+        job.Job(self.config, run, os.environ).run()
+        sessions = Path(run.path, "arms/default/sessions")
+        self.assertNotIn("launchd-noise", (sessions / "0.out").read_text())
+        self.assertIn("launchd-noise", (sessions / "0.err").read_text())
+
+    def test_a_late_job_starts_nothing_and_keeps_the_lock_to_itself(self):
+        for give_up in (lambda run: run.write_state({"state": "failed"}), lambda run: run.request_cancel()):
+            run, fd = self.create([("a", "true", {})])
+            give_up(run)
+            before = run.read_state()
+            os.set_inheritable(fd, True)
+            with patch.object(job.configuration, "load", return_value=self.config):
+                job.main([run.path, str(fd), str(os.getppid())])
+            self.assertFalse(os.get_inheritable(fd))  # a daemonized darlingserver must not inherit it
+            self.assertEqual(run.read_state(), before)
+            self.assertFalse(self.calls.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
