@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <QByteArray>
+#include <QJsonValue>
+#include <QString>
+#include <QVector>
+#include <atomic>
+#include <functional>
+#include <sys/stat.h>
+
+// File manifest of a runtime or a prefix: a no-follow scan.
+namespace Manifest {
+enum class Type { File, Directory, Link, Other };
+enum class Class { None, App, Library, Runtime, Other };
+struct Entry {
+    QByteArray path;   // relative to the scanned root, raw bytes, '/' separated
+    quint32 mode = 0;  // st_mode, file type bits included
+    quint32 uid = 0;
+    qint64 size = 0;
+    qint64 mtimeNs = 0, ctimeNs = 0;
+    quint64 inode = 0, rdev = 0; // a whiteout is a character device with rdev 0
+    QByteArray sha256; // hex; empty when no hash was asked for
+    QByteArray target; // links only
+    Class cls = Class::None;
+    QJsonValue neededBy = QJsonValue::Undefined; // reserved: preserved, unused
+    Type type() const {
+        return S_ISREG(mode) ? Type::File : S_ISDIR(mode) ? Type::Directory : S_ISLNK(mode) ? Type::Link : Type::Other;
+    }
+};
+struct Problem {
+    QByteArray path;
+    QString reason;
+};
+// Receives entries in manifest order; returning false stops the producer.
+using Sink = std::function<bool(const Entry &)>;
+
+struct ScanOptions {
+    std::function<bool(const QByteArray &path)> skip; // true: neither recorded nor entered
+    std::function<bool(const Entry &)> wantHash;      // gets the stat fields; unset hashes every regular file
+    const std::atomic<bool> *cancel = nullptr;
+    // test seams
+    std::function<void(const QByteArray &path)> beforeOpen, duringHash;
+    std::function<quint64(const QByteArray &path, quint64 device)> device;
+};
+// Walks root (the only path resolved through symlinks) by descriptor without following links or leaving its
+// filesystem. An entry that cannot be read completely and unchanged goes to *problems, the walk continues, and the
+// result is false, so a partial scan is never saved.
+bool scan(const QString &root, const ScanOptions &options, const Sink &sink, QVector<Problem> *problems, QString *error);
+}
