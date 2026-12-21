@@ -701,16 +701,19 @@ private slots:
         plan("impl * silent\n");
         const auto r = run(); QCOMPARE(r.state, State::Failed); QVERIFY(r.message.contains("no OUTPUT.md"));
     }
+    // The log is edited while the spec agent runs (its status follows the lock), then the stage is ended.
     void editedAuditLogStopsTheRun() {
         plan("spec 1 sleep\n");
-        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 3, [](MissingSymbolPipeline &p) {
-            QTimer::singleShot(1000, &p, [&p] {
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [](MissingSymbolPipeline &p) {
+            connect(&p, &MissingSymbolPipeline::statusChanged, &p, [&p](const QString &m) {
+                if (!m.contains("working on the spec stage")) return;
                 const QString root = p.workspace().root; ::chmod(root.toLocal8Bit().constData(), 0700); ::chmod((root + "/handoff").toLocal8Bit().constData(), 0700);
                 QFile a(root + "/handoff/AUDIT.jsonl"); a.open(QIODevice::Append); a.write("{\"verdict\": \"FORGED\"}\n"); a.close();
                 ::chmod((root + "/handoff").toLocal8Bit().constData(), 0); ::chmod(root.toLocal8Bit().constData(), 0100);
+                p.cancel();
             });
         });
-        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed") || r.message.contains("changed"), qPrintable(r.message));
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
     }
     void forbiddenTraceIsRefused() {
         QFile trace(fake + "/trace.jsonl"); QVERIFY(trace.open(QIODevice::WriteOnly)); trace.write("{\"symbol\": \"_f\", \"pc\": \"0x1000\"}\n"); trace.close();
