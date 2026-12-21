@@ -1,0 +1,194 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+import copy
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from darling_run import config, paths, request  # noqa: E402
+
+
+class RequestTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.top = os.path.realpath(temporary.name)
+        for name in ("slots/one", "install/bin", "apps", "over/fw/X.framework/Versions/A/Resources", "over/lib", "out",
+                     "data/mounts"):
+            os.makedirs(f"{self.top}/{name}")
+        Path(self.top, "install/bin/darling").write_bytes(b"x" + paths.SCOPED_SHUTDOWN_MARKERS[1])
+        os.chmod(self.top + "/install/bin/darling", 0o755)
+        for name in ("apps/tool", "out/tool", "over/lib/a.dylib", "over/lib/b.dylib", "data/mounts/tool"):
+            self.file(name, 0o755)
+        self.file("apps/plain", 0o644)
+        self.config = config.RunConfig(
+            data_dir=self.top + "/data", gate_argv=None, gate_status_argv=None, slot_roots=(self.top + "/slots",),
+            install_roots=(self.top + "/install",), app_roots=(self.top + "/apps",), override_roots=(self.top + "/over",),
+            extra_env_names=("MY_VAR", "DPREFIX", "GUEST_SLOTS"), disk_floor_mb=None, btrfs_metadata_max_pct=None, max_run_s=5400)
+        self.base = {"slot": self.top + "/slots/one", "install": self.top + "/install",
+                     "apps": [{"id": "a", "exe": self.top + "/apps/tool", "bound_s": 60}]}
+
+    def file(self, name, mode):
+        path = Path(self.top, name)
+        path.write_text("x")
+        path.chmod(mode)
+
+    def check(self, app=None, arm=None, **changes):
+        raw = copy.deepcopy(self.base)
+        raw.update(changes)
+        if app is not None:
+            raw["apps"][0].update(app)
+        if arm is not None:
+            raw["arms"] = [{"name": "x", **arm}]
+        return request.validate(raw, self.config)
+
+    def refused(self, pattern, **changes):
+        with self.subTest(changes=str(changes)[:100]), self.assertRaisesRegex(request.RequestError, pattern):
+            self.check(**changes)
+
+    def test_defaults(self):
+        result = self.check()
+        self.assertEqual((result["dprefix"], result["max_wait_s"], result["collect_missing"]),
+                         (self.top + "/slots/one/dprefix", 7200, False))
+        self.assertEqual(result["display"], {"mode": "headless", "size": "1280x720", "screenshots": True})
+        arm = result["arms"][0]
+        self.assertEqual((arm["name"], arm["session"], arm["env"], arm["expect"], arm["invalid_reason"]),
+                         ("default", "shared", {}, {}, None))
+        self.assertEqual(arm["expect_loaded"], {"a": []})
+        self.assertFalse(self.check(display={"mode": "none"})["display"]["screenshots"])
+
+    def test_env_expect_prepend_per_arm(self):
+        lib, over = self.top + "/over/lib", self.top + "/over"
+        regex = r"RESULT (\w+)"
+        result = self.check(
+            app={"expect": {"regex": regex, "want": "PASS"}, "expect_loaded": [{"name": "a", "path": lib + "/a.dylib"}]},
+            env={request.SPLIT_DIR: lib, "MY_VAR": "1"},
+            arms=[{"name": "before", "expect": {"a": {"regex": regex, "want": "FAIL"}}, "expect_loaded": {"a": []}},
+                  {"name": "after", "session": "per_app", "env": {"MY_VAR": "2", "DYLD_FALLBACK_FRAMEWORK_PATH": f"{lib}:{over}"},
+                   "prepend": {"framework": [over + "/fw"], "insert": [lib + "/b.dylib", lib + "/a.dylib"]}}])
+        before, after = result["arms"]
+        self.assertEqual((before["expect"]["a"]["want"], after["expect"]["a"]["want"]), ("FAIL", "PASS"))
+        self.assertEqual((before["env"]["MY_VAR"], after["env"]["MY_VAR"], after["env"][request.SPLIT_DIR]), ("1", "2", lib))
+        self.assertEqual((before["expect_loaded"]["a"], after["expect_loaded"]["a"][0]["name"]), ([], "a"))
+        self.assertEqual(after["prepend"]["insert"], [lib + "/b.dylib", lib + "/a.dylib"])
+        self.assertEqual(after["overrides"], [{"path": over + "/fw/X.framework", "resources": True}])
+        self.assertEqual(paths.host_and_guest(f"{lib}:{over}")["guest"], f"/Volumes/SystemRoot{lib}:/Volumes/SystemRoot{over}")
+
+    def test_dangling_symlink_invalidates_only_that_arm(self):
+        os.symlink("gone", self.top + "/over/fw/X.framework/Headers")
+        result = self.check(arms=[{"name": "base"}, {"name": "new", "prepend": {"framework": [self.top + "/over/fw"]}}])
+        self.assertIsNone(result["arms"][0]["invalid_reason"])
+        self.assertIn("dangling symlink", result["arms"][1]["invalid_reason"])
+
+    def test_exe_roots(self):
+        os.makedirs(self.top + "/slots/one/dprefix")
+        self.file("slots/one/dprefix/tool", 0o755)
+        for name in ("data/mounts/tool", "slots/one/dprefix/tool"):
+            self.assertEqual(self.check(app={"exe": f"{self.top}/{name}"})["apps"][0]["exe"], f"{self.top}/{name}")
+        os.symlink(self.top + "/out/tool", self.top + "/apps/escape")
+        for exe in (self.top + "/apps/escape", self.top + "/out/tool", self.top + "/apps/../out/tool", "tool",
+                    self.top + "/apps/missing", self.top + "/apps"):
+            self.refused("exe must be", app={"exe": exe})
+        self.refused("not executable", app={"exe": self.top + "/apps/plain"})
+
+    def test_slot_and_install(self):
+        self.refused("slot must be", slot=self.top + "/out")
+        self.refused("slot must be", slot=self.top + "/slots/new")
+        self.assertFalse(os.path.exists(self.top + "/slots/new"))
+        self.refused("install must be", install=self.top + "/out")
+        os.chmod(self.top + "/install/bin/darling", 0o644)
+        self.refused("bin/darling")
+        os.symlink(self.top, self.top + "/slots/one/dprefix")
+        self.refused("symlinked dprefix")
+
+    def test_env_refusals(self):
+        for name in request.ENGINE_OWNED + ("GUEST_SLOTS", "GUEST_X"):
+            self.refused("set by the engine", env={name: "1"})
+        for name in request.PREPEND_ONLY:
+            self.refused("only be set through", env={name: self.top + "/over/lib"})
+            self.refused("only be set through", arm={"env": {name: "x"}})
+        for name in ("LD_PRELOAD", "PATH"):
+            self.refused("not an allowed", env={name: "1"})
+        self.refused("set by the engine", arm={"env": {"DPREFIX": "/x"}})
+        self.refused("control characters", env={"MY_VAR": "a\nb"})
+        self.refused("must be an existing", env={"DYLD_FALLBACK_LIBRARY_PATH": self.top + "/out"})
+        self.refused("1 to 4096", env={"DYLD_FALLBACK_LIBRARY_PATH": f"{self.top}/over/lib:"})
+        self.refused("at most", env={f"V{i}": "" for i in range(65)})
+
+    def test_fallback_paths_may_name_guest_system_directories(self):
+        lib = self.top + "/over/lib"
+        value = f"/System/Library/Frameworks:{lib}"
+        arm = self.check(env={"DYLD_FALLBACK_FRAMEWORK_PATH": value})["arms"][0]
+        self.assertEqual(arm["env"]["DYLD_FALLBACK_FRAMEWORK_PATH"], value)
+        self.assertEqual(paths.host_and_guest(value, guest_ok=True)["guest"],
+                         f"/System/Library/Frameworks:/Volumes/SystemRoot{lib}")
+        self.refused("must be an existing", env={request.SPLIT_DIR: "/System/Library/Frameworks"})
+        for bad in ("/System/Library/../..", "/etc", "/System"):
+            self.refused("must be an existing", env={"DYLD_FALLBACK_FRAMEWORK_PATH": bad})
+
+    def test_resolved_paths_with_a_colon_and_unscoped_installs_are_refused(self):
+        os.makedirs(self.top + "/over/a:b")
+        os.symlink(self.top + "/over/a:b", self.top + "/over/link")
+        self.refused("':'", arm={"prepend": {"library": [self.top + "/over/link"]}})
+        self.refused("':'", env={"DYLD_FALLBACK_LIBRARY_PATH": self.top + "/over/link"})
+        for marker in paths.SCOPED_SHUTDOWN_MARKERS:
+            Path(self.top, "install/bin/darling").write_bytes(b"x\0" + marker + b"\0")
+            self.check()
+        Path(self.top, "install/bin/darling").write_bytes(b"killDarlingDaemons Darling container shut down successfully.")
+        self.refused("may signal every darlingserver")
+        Path(self.top, "install/bin/darling").write_bytes(b"")
+        self.refused("may signal every darlingserver")
+
+    def test_the_bounds_of_all_arms_must_fit_the_longest_allowed_run(self):
+        app = {"id": "a", "exe": self.top + "/apps/tool", "bound_s": 2700}
+        raw = {"slot": self.top + "/slots/one", "install": self.top + "/install", "apps": [app],
+               "arms": [{"name": "x"}, {"name": "y"}]}
+        request.validate(raw, self.config)
+        raw["apps"] = [{**app, "bound_s": 2701}]
+        with self.assertRaisesRegex(request.RequestError, "5402 s.*split"):
+            request.validate(raw, self.config)
+
+    def test_dyld_cache_names_match_the_launcher(self):
+        source = (ROOT / "src/launchenv.cpp").read_text()
+        for constant, name in (("kSplitDirVar", request.SPLIT_DIR), ("kPolicyVar", request.SPLIT_POLICY)):
+            self.assertEqual(re.search(constant + r' = "([^"]+)"', source).group(1), name)
+            self.assertIn(name, request.PATH_ENV_NAMES)
+
+    def test_shape_refusals(self):
+        app, good = self.base["apps"][0], {"regex": "x", "want": "PASS"}
+        for pattern, changes in (
+                ("unknown key", {"extra": 1}), ("unknown key", {"app": {"x": 1}}), ("unknown key", {"arm": {"x": 1}}),
+                ("unknown key", {"arm": {"prepend": {"x": []}}}), ("unknown key", {"display": {"x": 1}}),
+                ("unknown key", {"app": {"expect": {**good, "x": 1}}}), ("missing want", {"app": {"expect": {"regex": "x"}}}),
+                ("does not compile", {"app": {"expect": {"regex": "(", "want": "P"}}}),
+                ("1 to 200", {"app": {"expect": {"regex": "x" * 201, "want": "P"}}}),
+                ("keyed by app id", {"arm": {"expect": {"zz": good}}}),
+                ("keyed by app id", {"arm": {"expect_loaded": {"zz": []}}}),
+                ("must be an object", {"display": []}), ("display.mode", {"display": {"mode": "x"}}),
+                ("display.size", {"display": {"size": "1x1"}}), ("headless", {"display": {"mode": "none", "screenshots": True}}),
+                ("session", {"arm": {"session": "x"}}), ("list of 1", {"apps": []}), ("list of 1", {"apps": [app] * 65}),
+                ("unique name", {"apps": [app, app]}), ("unique name", {"app": {"id": "a..b"}}),
+                ("unique name", {"arms": [{"name": "x"}, {"name": "x"}]}), ("list of 1", {"arms": []}),
+                ("list of 1", {"arms": [{"name": str(i)} for i in range(9)]}),
+                ("list of 0", {"app": {"args": ["a"] * 65}}), ("control", {"app": {"args": ["\0"]}}),
+                ("bound_s", {"app": {"bound_s": 9}}), ("bound_s", {"app": {"bound_s": 3601}}),
+                ("max_wait_s", {"max_wait_s": 0}),
+                ("expect.rc", {"app": {"expect": {**good, "rc": 256}}}), ("max_wait_s", {"max_wait_s": True}),
+                ("true or false", {"collect_missing": 1}), ("larger than", {"env": {"MY_VAR": "x" * 300000}}),
+                ("plain JSON", {"env": {"MY_VAR": object()}}),
+                ("list of 0", {"app": {"expect_loaded": [{}] * 17}}),
+                ("absolute host path", {"app": {"expect_loaded": [{"name": "a", "path": "a"}]}}),
+                ("existing file", {"arm": {"prepend": {"insert": [self.top + "/apps/tool"]}}}),
+                ("existing directory", {"arm": {"prepend": {"library": [self.top + "/over/lib/a.dylib"]}}}),
+                ("list of 0", {"arm": {"prepend": {"framework": [self.top + "/over"] * 17}}})):
+            self.refused(pattern, **changes)
+        with self.assertRaisesRegex(request.RequestError, "missing slot"):
+            request.validate({}, self.config)
+
+
+if __name__ == "__main__":
+    unittest.main()
