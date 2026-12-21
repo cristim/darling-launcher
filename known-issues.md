@@ -19,3 +19,13 @@
   stack words: that depends on the tracer following the ruling (no stack capture in v1).
 - A process left in a run folder without the agent marker (or one started through systemd or a terminal
   multiplexer) is not killed; the run stops and names it.
+
+## Run engine (tools/darling_run)
+
+- A job killed with SIGKILL (or by the OOM killer) cannot tear down: its darling processes and
+  `darlingserver` stay on the slot. The supervisor keeps the finished arms, reports the run as
+  partial or failed and does not tear down outside the gate, and the next run refuses that dprefix until `darling shutdown` has been
+  run for it.
+- An `expect` time limit uses SIGALRM, so `verdict.evaluate` works only in a main thread.
+- If a slot's `darlingserver` dies before teardown, its orphaned processes without `DPREFIX` cannot
+  be proven ours: teardown lists them as `unclear` and leaves them running.
