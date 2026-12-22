@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -273,8 +274,9 @@ class Tree:
                             yield path
 
     def fetch_lfs(self):
-        """Puts the content in place of every Git LFS pointer; Darling does not configure without it. The repositories'
-        own .lfsconfig names other servers, so neither it nor git-lfs is used; the pointer's hash decides."""
+        """Puts the content in place of the Git LFS pointers; Darling does not configure without the Swift libraries.
+        The repositories' own .lfsconfig names other servers, so neither it nor git-lfs is used; the pointer's hash
+        decides. What GitHub does not hold, such as ICU's data file, stays a pointer."""
         store = os.path.join(self.root, "lfs")
         self.git_dirs.add(store)  # a rerun checks the pointers out again and takes the content from here
         os.makedirs(store, exist_ok=True)
@@ -294,7 +296,13 @@ class Tree:
                 self.need(2 * size / (1 << 30), f"fetching {shown}")
                 print(f"fetching the content of {shown!r} ({size} bytes)", flush=True)
                 url = f"{MEDIA}{repository}/{commit}/{urllib.parse.quote(os.fsencode(os.path.relpath(path, top)))}"
-                self.download(url, kept, digest, size, shown)
+                try:
+                    self.download(url, kept, digest, size, shown)
+                except urllib.error.HTTPError as error:
+                    if error.code != 404:
+                        raise FixError(f"cannot fetch the content of {shown!r}: {error}")
+                    print(f"not on GitHub, stays a Git LFS pointer: {shown!r}")
+                    continue
             shutil.copyfile(kept, path)
 
     def download(self, url, target, digest, size, shown):
@@ -305,6 +313,8 @@ class Tree:
                     left -= len(part)
                     got.update(part)
                     out.write(part)
+        except urllib.error.HTTPError:
+            raise
         except (OSError, http.client.HTTPException) as error:
             raise FixError(f"cannot fetch the content of {shown!r}: {error}")
         if left != 1 or got.hexdigest() != digest:

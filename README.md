@@ -187,7 +187,8 @@ WidgetKit, SwiftUI or Combine.
 
 Darling does not configure without its Git LFS files (about 50 MB), so their content is downloaded from
 `https://media.githubusercontent.com/media/darlinghq/` and checked against the hash that the commit records. `git-lfs` is
-not needed, and the servers named in the repositories' `.lfsconfig` are not used.
+not needed, and the servers named in the repositories' `.lfsconfig` are not used. A file that GitHub does not hold, such as
+ICU's data file, stays a pointer and is listed; a target that needs it cannot be built.
 
 Options: `--reserve-gb` (GiB that stay free, default 4: the launcher itself keeps 3 GiB spare, and a rebuild adds its objects to the tree), `--jobs` (ninja jobs, default 2), `--data` (launcher data folder)
 and `-D NAME=VALUE` (further CMake setting). Only the linker and the signing tool are built, so a library that needs

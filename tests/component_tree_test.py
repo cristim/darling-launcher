@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from unittest import mock
 
 TOOLS = pathlib.Path(__file__).resolve().parent.parent / "tools"
@@ -308,6 +309,21 @@ class ComponentTree(unittest.TestCase):
         self.assertEqual(self.calls(), [])
         self.put(self.media, CONTENT)
         self.assertEqual(self.run_tool()[0], 0)
+
+    def test_leaves_the_pointer_of_a_file_that_github_does_not_hold(self):
+        def answer(code):
+            return mock.patch.object(tool.urllib.request, "urlopen",
+                                     side_effect=lambda url, **_: (_ for _ in ()).throw(
+                                         urllib.error.HTTPError(url, code, "x", {}, None)))
+        with answer(503):
+            self.refused("cannot fetch the content of")
+        with answer(404):
+            status, output = self.run_tool()
+        self.assertEqual(status, 0, output)
+        self.assertIn("not on GitHub, stays a Git LFS pointer: 'data.bin'", output)
+        self.assertEqual((self.tree / "source/data.bin").read_text(), pointer(CONTENT))
+        patched._unchanged(str(self.tree / "source/src/external/x"),
+                           self.git(self.root / "work/darling-x", "ls-tree", "-r", "-z", self.x))
 
     def test_refuses_an_lfs_pointer_of_an_unknown_form(self):
         commit = self.repository("darling", {"odd.bin": pointer(CONTENT).replace("oid", "ext-0-a sha256:0\noid")})
