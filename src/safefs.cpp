@@ -194,6 +194,54 @@ bool removeDirectory(const QString &root, const QString &relPath, QString *error
     return true;
 }
 
+bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error, const char *keep) {
+    // a duplicate would share the read position, so a second walk would see nothing
+    DIR *stream = ::fdopendir(::openat(dirFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (!stream) return fail(error, sysError("Cannot list a folder"));
+    QList<QByteArray> names;
+    errno = 0;
+    while (const dirent *entry = ::readdir(stream))
+        if (qstrcmp(entry->d_name, ".") != 0 && qstrcmp(entry->d_name, "..") != 0 && (!keep || qstrcmp(entry->d_name, keep) != 0)) names << entry->d_name;
+    const int readError = errno;
+    ::closedir(stream);
+    if (readError) { errno = readError; return fail(error, sysError("Cannot list a folder")); }
+    for (const QByteArray &name : names) {
+        const QString shown = QFile::decodeName(name);
+        struct stat st;
+        if (::fstatat(dirFd, name.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0) return fail(error, sysError("Cannot inspect " + shown));
+        if (st.st_dev != device) return fail(error, shown + " is on another filesystem");
+        *bytes += qint64(st.st_blocks) * 512;
+        const bool isDir = S_ISDIR(st.st_mode);
+        if (isDir) {
+            // archives may carry folders without write or even read permission
+            if (erase && (st.st_mode & S_IRWXU) != S_IRWXU && ::fchmodat(dirFd, name.constData(), (st.st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) != 0)
+                return fail(error, sysError("Cannot unlock " + shown));
+            Fd child(::openat(dirFd, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (child.fd < 0) return fail(error, sysError("Cannot open " + shown));
+            if (!walkTree(child.fd, device, erase, bytes, error)) return false;
+        }
+        if (erase && ::unlinkat(dirFd, name.constData(), isDir ? AT_REMOVEDIR : 0) != 0) return fail(error, sysError("Cannot delete " + shown));
+    }
+    return true;
+}
+
+bool removeTree(int parentFd, const char *name, QString *error, const char *last) {
+    const QString shown = QFile::decodeName(name);
+    struct stat parent, st;
+    if (::fstat(parentFd, &parent) != 0) return fail(error, sysError("Cannot inspect the parent of " + shown));
+    if (::fstatat(parentFd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return errno == ENOENT || fail(error, sysError("Cannot inspect " + shown));
+    if (st.st_dev != parent.st_dev) return fail(error, shown + " is on another filesystem");
+    if (!S_ISDIR(st.st_mode)) return ::unlinkat(parentFd, name, 0) == 0 || fail(error, sysError("Cannot delete " + shown));
+    if ((st.st_mode & S_IRWXU) != S_IRWXU && ::fchmodat(parentFd, name, (st.st_mode & 07777) | S_IRWXU, AT_SYMLINK_NOFOLLOW) != 0)
+        return fail(error, sysError("Cannot unlock " + shown));
+    Fd dir(::openat(parentFd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (dir.fd < 0) return fail(error, sysError("Cannot open " + shown));
+    qint64 bytes = 0;
+    if (!walkTree(dir.fd, parent.st_dev, true, &bytes, error, last)) return false;
+    if (last && ::unlinkat(dir.fd, last, 0) != 0 && errno != ENOENT) return fail(error, sysError("Cannot delete " + QFile::decodeName(last)));
+    return ::unlinkat(parentFd, name, AT_REMOVEDIR) == 0 || fail(error, sysError("Cannot delete " + shown));
+}
+
 int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error) {
     QStringList dirs; QString leaf;
     if (!split(relPath, &dirs, &leaf, error)) return -1;

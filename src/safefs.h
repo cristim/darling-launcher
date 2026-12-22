@@ -67,6 +67,12 @@ bool checkPrivateDir(const QString &root, const QString &relPath, QString *error
 bool removeFile(const QString &root, const QString &relPath, QString *error);
 // Removes an empty directory (never through a symlinked parent). Already absent is success.
 bool removeDirectory(const QString &root, const QString &relPath, QString *error);
+// Adds up the disk usage below the folder dirFd, never following a symlink or leaving `device`; with erase it also deletes.
+// `keep` names an entry directly in dirFd to leave alone.
+bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error, const char *keep = nullptr);
+// Removes parentFd/name (file, link or whole tree) under the same rules, on parentFd's filesystem only. `last` names an entry
+// of the tree that is deleted after everything else. Already absent is success.
+bool removeTree(int parentFd, const char *name, QString *error, const char *last = nullptr);
 // flock(LOCK_EX|LOCK_NB) on a regular file; returns the descriptor (close it to unlock) or -1.
 int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error);
 }

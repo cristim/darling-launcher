@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -62,6 +63,31 @@ private slots:
         QVERIFY(SafeFs::writeFile(d.path(), "f", "x", 0644, 0755, true, &err));
         QVERIFY(!QFileInfo(d.path() + "/f").isSymLink());
         QVERIFY(QDir(evil.path()).isEmpty());
+    }
+    void removeTreeDeletesLockedFoldersWithoutFollowingLinks() {
+        QTemporaryDir d, evil; QString err;
+        QVERIFY(SafeFs::writeFile(evil.path(), "keep", "x", 0644, 0755, false, &err));
+        QVERIFY(SafeFs::writeFile(d.path(), "t/a/b/f", "x", 0644, 0755, false, &err));
+        QVERIFY(QFile::link(evil.path(), d.path() + "/t/link"));
+        QVERIFY(::chmod((d.path() + "/t/a/b").toUtf8().constData(), 0) == 0);
+        SafeFs::Fd parent(::open(d.path().toUtf8().constData(), O_RDONLY | O_DIRECTORY));
+        QVERIFY2(SafeFs::removeTree(parent.fd, "t", &err), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(d.path() + "/t") && QFileInfo::exists(evil.path() + "/keep"));
+        QVERIFY(SafeFs::removeTree(parent.fd, "t", &err));
+    }
+    void walkTreeStaysOnItsDeviceAndSparesTheKeptName() {
+        QTemporaryDir d; QString err; qint64 bytes = 0; struct stat st;
+        QVERIFY(SafeFs::writeFile(d.path(), "f", "x", 0644, 0755, false, &err));
+        QVERIFY(SafeFs::writeFile(d.path(), "marker", "x", 0644, 0755, false, &err));
+        SafeFs::Fd dir(::open(d.path().toUtf8().constData(), O_RDONLY | O_DIRECTORY));
+        QVERIFY(::fstat(dir.fd, &st) == 0);
+        QVERIFY(!SafeFs::walkTree(dir.fd, st.st_dev + 1, true, &bytes, &err) && err.contains("another filesystem"));
+        QCOMPARE(QDir(d.path()).entryList(QDir::Files).size(), 2);
+        qint64 once = 0, again = 0;
+        QVERIFY(SafeFs::walkTree(dir.fd, st.st_dev, false, &once, &err) && SafeFs::walkTree(dir.fd, st.st_dev, false, &again, &err));
+        QVERIFY(once > 0 && once == again);
+        QVERIFY(SafeFs::walkTree(dir.fd, st.st_dev, true, &bytes, &err, "marker") && bytes > 0);
+        QCOMPARE(QDir(d.path()).entryList(QDir::Files), QStringList({"marker"}));
     }
     void rejectsUnconfinedPaths() {
         QTemporaryDir d; QString err;
