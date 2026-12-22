@@ -73,14 +73,17 @@ needs `sway`, `swaymsg` and `grim`).
 
 An app may carry `env` and `prepend` of its own, so that apps of one session differ. The variables are those of the
 top level and an arm, checked the same way, and the most specific wins: top level, then arm, then app. `null` as a
-value in an arm's or an app's `env` leaves out what an outer level set; it cannot remove what the engine sets, such as
-`DARLING_CRASH_REPORT`. `DARLING_LAUNCHD_STDERR` belongs to the session and is refused per app. An app's `prepend`
-directories come before the arm's, and as for an arm, an app with any `prepend` and no `expect_loaded` path is
-`unverified`. An app with a `prepend` of its own also needs one such path to lie in its own directories, or to be its
-own `insert` file. The arm's copies need not be seen then: an app that loaded only its own still passes. A dangling link under an app's framework directory makes
-only that app `INVALID`. So does an app's own `library` directory or `insert` file that is gone before its session. Each app gets its environment in a subshell of the guest script, so none reaches the next
-app; what an app writes to the prefix, such as user defaults, does stay. Where an app differs from its arm, its result
-has `env`, `overrides` and `policy` like an arm's.
+value in an arm's or an app's `env` leaves out what an outer level set; it cannot remove what the engine sets, such
+as `DARLING_CRASH_REPORT`. `DARLING_LAUNCHD_STDERR` belongs to the session and is refused per app. An app's
+`prepend` directories come before the arm's, and as for an arm, an app with any `prepend` and no `expect_loaded`
+path is `unverified`. An app with a `prepend` of its own also needs one such path to lie in its own directories, or
+to be its own `insert` file. The arm's copies need not be seen then: an app that loaded only its own still passes. A
+dangling link under an app's framework directory makes only that app `INVALID`. So does an app's own `library`
+directory or `insert` file that is gone before its session. Each app gets its environment in a subshell of the guest
+script, so none reaches the next app; what an app writes to the prefix, such as user defaults, does stay. The same
+holds for host files: in a shared session an earlier app can overwrite a later app's prepended library, so pin it
+with `files` or use `session: per_app`. Where an app differs from its arm, its result has `env`, `overrides` and
+`policy` like an arm's.
 
 ```json
 "apps": [{"id": "scaffold", "exe": "/home/me/mnt/probe", "bound_s": 60,
