@@ -7,6 +7,7 @@
 #include <QProcess>
 #include <QPushButton>
 #include <QTextEdit>
+#include <QThreadPool>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -83,7 +84,7 @@ private slots:
         if (!off.isEmpty() && qEnvironmentVariableIsSet("LAUNCHER_SKIP_BWRAP_TESTS")) QSKIP(qPrintable(off));
         QVERIFY2(off.isEmpty(), qPrintable(off));
     }
-    void cleanup() { qputenv("PATH", path); }
+    void cleanup() { QThreadPool::globalInstance()->waitForDone(); qputenv("PATH", path); } // a queued search must not find the real gh
 
     void eachEndingHasItsOwnMessage_data() {
         QTest::addColumn<QString>("mode"); QTest::addColumn<QString>("message");

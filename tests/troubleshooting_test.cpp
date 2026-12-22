@@ -17,15 +17,23 @@
 #include <QTextEdit>
 #include <QTextBrowser>
 #include <QTextDocument>
+#include <QThreadPool>
 #include <QTimer>
 #include <QPointer>
 #include <QSettings>
 #include <QtTest>
+// A search that is still queued would otherwise start the real gh.
+static void restorePath(const QByteArray &path) { QThreadPool::globalInstance()->waitForDone(); qputenv("PATH", path); }
 class TroubleshootingTest : public QObject {
     Q_OBJECT
     QTemporaryDir isolatedHome;
 private slots:
-    void initTestCase() { QVERIFY(isolatedHome.isValid()); qputenv("HOME", isolatedHome.path().toUtf8()); qputenv("DARLING_LAUNCHER_LOCK_DIR", (isolatedHome.path() + "/locks").toUtf8()); }
+    void initTestCase() {
+        QVERIFY(isolatedHome.isValid());
+        QFile gh(isolatedHome.path() + "/gh"); QVERIFY(gh.open(QIODevice::WriteOnly)); gh.write("#!/bin/sh\nexit 1\n"); gh.close(); // tests without their own stand-in must not reach the real one
+        QVERIFY(gh.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)); qputenv("PATH", isolatedHome.path().toUtf8() + ':' + qgetenv("PATH"));
+        qputenv("HOME", isolatedHome.path().toUtf8()); qputenv("DARLING_LAUNCHER_LOCK_DIR", (isolatedHome.path() + "/locks").toUtf8());
+    }
     void rememberedLaunchChoicesAndMountOffer() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", temporary.path().toUtf8());
         LauncherTroubleshooting::saveRecoveryChoices({true, true, false, true, "codex"});
@@ -40,7 +48,7 @@ private slots:
     }
 
     void pipelineConsentStatesIsolationHonestly() {
-        QTemporaryDir bin; QVERIFY(bin.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", oldPath); });
+        QTemporaryDir bin; QVERIFY(bin.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { restorePath(oldPath); });
         for (const char *name : {"claude", "opencode"}) { QFile f(bin.path() + '/' + name); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("#!/bin/sh\n"); f.close(); QVERIFY(f.setPermissions(QFile::ReadOwner | QFile::ExeOwner)); }
         qputenv("PATH", bin.path().toUtf8());
         PipelineConsentDialog dialog("/home/u/.darling/trace.jsonl", "_CFFoo", "CoreFoundation"); dialog.show();
@@ -69,7 +77,7 @@ private slots:
     }
 
     void missingDependencyChoices() {
-        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", oldPath); });
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { restorePath(oldPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
         QVERIFY(write("codex", "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + temporary.path().toUtf8() + "/agent-calls'\nprintf 'working\\n'\n/usr/bin/sleep 1\nprintf 'finished\\n'\n"));
         QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\nif [ \"$1\" = search ]; then echo '[]'; fi\nif [ \"$1\" = issue ]; then while [ \"$#\" -gt 0 ]; do if [ \"$1\" = --body-file ]; then /usr/bin/cat \"$2\" > '" + temporary.path().toUtf8() + "/approved-body'; fi; shift; done; echo https://example.invalid/issues/1; fi\n"));
@@ -105,7 +113,7 @@ private slots:
     }
 
     void issueDraftTracksChainAndPreservesEdits() {
-        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto path = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", path); });
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto path = qgetenv("PATH"); auto restore = qScopeGuard([=] { restorePath(path); });
         QFile gh(temporary.path() + "/gh"); QVERIFY(gh.open(QIODevice::WriteOnly)); gh.write("#!/bin/sh\nexit 0\n"); gh.close(); QVERIFY(gh.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner)); qputenv("PATH", temporary.path().toUtf8());
         QJsonObject data{{"app", "Fixture"}, {"missingLibrary", "/usr/lib/a.dylib"}};
         TroubleshootingDialog popup(data); popup.reviewIssue(); auto *draft = popup.findChild<QDialog *>("issueApprovalDialog"); QVERIFY(draft);
@@ -125,7 +133,7 @@ private slots:
     void noBackgroundAgentIsStarted() {
         QFETCH(QString, agent); QFETCH(bool, missing);
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
-        const auto home = qgetenv("HOME"), path = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("HOME", home); qputenv("PATH", path); });
+        const auto home = qgetenv("HOME"), path = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("HOME", home); restorePath(path); });
         qputenv("HOME", temporary.path().toUtf8()); qputenv("PATH", temporary.path().toUtf8());
         for (const QString &name : {"claude", "codex", "opencode", "xdg-terminal-exec", "gh"}) {
             QFile file(temporary.path() + '/' + name); QVERIFY(file.open(QIODevice::WriteOnly));
@@ -188,7 +196,7 @@ private slots:
     void existingPrsAreShownBeforeAnAgentStarts() {
         QFETCH(QByteArray, answer); QFETCH(QString, shown); QFETCH(bool, proceed);
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());
-        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); });
+        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { restorePath(previousPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
         QVERIFY(write("gh", "#!/bin/sh\n[ \"$1\" = auth ] && exit 0\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\n" + answer + "\n"));
         QVERIFY(write("claude", "#!/bin/sh\nexit 0\n")); QVERIFY(write("xdg-terminal-exec", "#!/bin/sh\nprintf started > '" + temporary.path().toUtf8() + "/agent-calls'\n"));
@@ -208,7 +216,7 @@ private slots:
     }
     void troubleshootingApprovalBoundaries() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
-        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); });
+        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { restorePath(previousPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
         QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\ncase \"$1\" in auth) exit 0;; api) printf 'reviewed-sha\\n';; pr) printf 'https://example.invalid/pull/1\\n';; esac\n"));
         QVERIFY(write("claude", "#!/bin/sh\nexit 0\n")); QVERIFY(write("codex", "#!/bin/sh\nexit 0\n")); QVERIFY(write("opencode", "#!/bin/sh\nexit 0\n"));
