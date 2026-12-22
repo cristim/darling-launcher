@@ -209,3 +209,7 @@ qt_add_resources(launcher-gui-tests test_runtime_builder PREFIX "/launcher" FILE
 
 target_sources(launcher_core PRIVATE src/nightlies.cpp src/nightliescli.cpp)
 target_link_libraries(launcher_core PUBLIC Qt6::Network)
+add_executable(launcher-nightlies-tests tests/nightlies_test.cpp)
+target_link_libraries(launcher-nightlies-tests PRIVATE launcher_core Qt6::Test)
+add_test(NAME launcher-nightlies-tests COMMAND launcher-nightlies-tests -nocrashhandler)
+set_tests_properties(launcher-nightlies-tests PROPERTIES TIMEOUT 60)

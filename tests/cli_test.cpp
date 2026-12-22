@@ -58,7 +58,7 @@ private slots:
                 QCOMPARE(entry.kind, LauncherCli::EntryKind::Gui); QCOMPARE(probes, 0); QVERIFY(entry.backend.isEmpty());
             }
         }
-        for (const char *sub : {"libs --help", "langid-import --help", "dyld-cache --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
+        for (const char *sub : {"nightly list", "libs --help", "langid-import --help", "dyld-cache --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
     }
     void nullReasonsDisplayProbe() {
         QTemporaryDir runtime; QVERIFY(runtime.isValid());
@@ -207,7 +207,7 @@ private slots:
         else if (mode == "headless-libs-help") QVERIFY(output.startsWith("usage: darling-launcher libs"));
         else if (mode == "headless-frameworks-help") QVERIFY(output.startsWith("usage: darling-launcher frameworks-import "));
         else if (mode == "headless-system-resources-help") QVERIFY(output.startsWith("usage: darling-launcher system-resources-import "));
-        else { QVERIFY(output.startsWith("Usage: darling-launcher")); for (const char *sub : {"libs", "langid-import", "frameworks-import", "system-resources-import", "dyld-cache"}) QVERIFY(output.contains(sub)); }
+        else { QVERIFY(output.startsWith("Usage: darling-launcher")); for (const char *sub : {"nightly", "libs", "langid-import", "frameworks-import", "system-resources-import", "dyld-cache"}) QVERIFY(output.contains(sub)); }
         QVERIFY(!process.readAllStandardError().contains("Could not load the Qt platform plugin"));
         QCOMPARE(QDir(home.path()).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot), homeEntriesBefore);
     }
@@ -287,6 +287,7 @@ private slots:
         QTest::newRow("langid-usage") << QStringList{"langid-import", "--bogus"} << 2 << QByteArray("usage: darling-launcher langid-import");
         QTest::newRow("langid-failure") << QStringList{"--headless", "langid-import", "--volume", "missing", "--prefix", "missing"} << 1 << QByteArray();
         QTest::newRow("dyld-cache-usage") << QStringList{"--headless", "dyld-cache"} << 2 << QByteArray("usage error: missing verb");
+        QTest::newRow("nightly-usage") << QStringList{"--headless", "nightly"} << 2 << QByteArray("usage: darling-launcher nightly list");
     }
     void textCommands() {
         QFETCH(QStringList, arguments); QFETCH(int, code); QFETCH(QByteArray, message); QTemporaryDir home; QVERIFY(home.isValid());
