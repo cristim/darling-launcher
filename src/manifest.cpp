@@ -215,6 +215,7 @@ QString decode(const QJsonObject &o, Entry *e) {
     e->size = o.value("size").toInteger();
     e->mtimeNs = o.value("mtime").toInteger(); e->ctimeNs = o.value("ctime").toInteger();
     e->inode = quint64(o.value("inode").toInteger()); e->rdev = quint64(o.value("rdev").toInteger());
+    if (o.contains("rdev") && o.value("rdev").toInteger() <= 0) return "bad rdev"; // read as 0 it would be a whiteout
     e->sha256 = o.value("sha256").toString().toLatin1();
     if (!e->sha256.isEmpty() && e->sha256.size() != 64) return "bad sha256";
     const bool link = e->type() == Manifest::Type::Link;

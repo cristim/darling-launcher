@@ -349,6 +349,13 @@ private slots:
         extra.replace("{", "{\"acl\":1,");
         QVERIFY(!loads(sealed(header + extra, 1), &error));
         QCOMPARE(error, QString("Manifest has an invalid entry: unknown field acl"));
+        // each would otherwise read as 0, the number of a whiteout
+        for (const char *rdev : {"\"259\"", "null", "1.5", "-1", "0"}) {
+            QByteArray bad = a;
+            bad.replace("{", QByteArray("{\"rdev\":") + rdev + ",");
+            QVERIFY2(!loads(sealed(header + bad, 1), &error), rdev);
+            QCOMPARE(error, QString("Manifest has an invalid entry: bad rdev"));
+        }
         QByteArray head = header;
         head.replace("{", "{\"acl\":1,");
         QVERIFY(!loads(sealed(head + a, 1), &error));
