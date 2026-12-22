@@ -118,6 +118,34 @@ def start(dirs, launcher, prefix):
     record(dirs, launcher, prefix)
 
 
+def _record_content(path, data, nightly, prefix, launcher):
+    """The record to write, as the launcher's recordRuntime makes it: what the old one held stays, and
+    runtime_manifest goes with the runtime."""
+    try:
+        content = json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError, RecursionError):
+        content = {}
+    if not isinstance(content, dict):
+        content = {}
+    digest = ""
+    if nightly:
+        try:
+            receipt = json.loads(Path(data, "runtimes", nightly, "nightly-receipt.json").read_bytes()[:1 << 20])
+        except FileNotFoundError:
+            receipt = {}
+        except (ValueError, RecursionError):
+            receipt = None
+        if not isinstance(receipt, dict):
+            raise Refused(f"cannot record the file manifest of {nightly}: nightly-receipt.json is damaged")
+        digest = receipt.get("manifest_sha256")
+    if digest:
+        content["runtime_manifest"] = digest
+    elif content.get("launcher") != launcher:
+        content.pop("runtime_manifest", None)
+    content.update(prefix=prefix, launcher=launcher)
+    return content
+
+
 def record(dirs, launcher, prefix):
     """Records the runtime about to start prefix, in the data folder a nightly comes from, so that the store keeps it."""
     # The per-prefix start lock (a separate task) is to be taken here.
@@ -134,8 +162,9 @@ def record(dirs, launcher, prefix):
                 raise Refused("a nightly is being removed; try again")
             check(dirs, launcher)
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        content = _record_content(path, data, nightly, str(prefix), launcher)
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-            json.dump({"prefix": str(prefix), "launcher": launcher}, handle)
+            json.dump(content, handle)
         os.replace(handle.name, path)
     except OSError as error:
         raise Refused(f"cannot record which Darling runtime starts this prefix: {error.strerror}")

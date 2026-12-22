@@ -1104,6 +1104,9 @@ def build_tools(server):
                 "state": "running" if code is None else "exited", "exit_code": code, "output": output}
         summary = (f"{app['name']} is still running (pid {proc.pid}); it was left running." if code is None
                    else f"{app['name']} exited with code {code}.")
+        if nightlies.locate(dirs, binary)[0]:  # only the launcher checks them against the manifest
+            data["runtime_files"] = "unchecked"
+            summary += " The nightly's files were not checked."
         return data, summary
 
     def stop_prefix(args):

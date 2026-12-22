@@ -1166,7 +1166,9 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         launch = {"prefix": "default", "app": "Calc", "confirm": True}
         root = self.nightly()
         # The output shows the home folder as ~.
-        self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", self.ok("launch_app", launch)["output"])
+        launched = self.ok("launch_app", launch)
+        self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", launched["output"])
+        self.assertEqual(launched["runtime_files"], "unchecked")
         self.nightly("nightly-20261222-abcdefabcd")
         (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
         self.refused("launch_app", launch, "prefix_needs_update")
@@ -1227,6 +1229,28 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
             mcp.nightlies.record(dirs, launcher, str(fx.root))
         self.assertEqual(len(list((home / "prefix-records").iterdir())), 1)
         self.assertFalse((fx.data / "prefix-records").exists())
+
+    def test_a_record_keeps_what_it_held_and_names_the_runtime_manifest(self):
+        root = self.nightly()
+        dirs = mcp.nightlies.data_dirs(self.fx.data, self.fx.home)
+        launcher, prefix = str(root / "bin/darling"), str(self.fx.data / "prefixes/default")
+        receipt = root.parent.parent / "nightly-receipt.json"
+
+        def record(runtime):
+            mcp.nightlies.record(dirs, runtime, prefix)
+            return json.loads(path.read_text())
+
+        path = mcp.nightlies._record_path(self.fx.data, prefix)
+        receipt.write_text(json.dumps({"manifest_sha256": "abc"}))
+        self.assertEqual(record(launcher)["runtime_manifest"], "abc")
+        path.write_text(json.dumps({**json.loads(path.read_text()), "manifest": "k.manifest"}))
+        self.assertEqual(record(launcher), {"prefix": prefix, "launcher": launcher, "manifest": "k.manifest", "runtime_manifest": "abc"})
+        self.assertEqual(record("/usr/bin/darling"), {"prefix": prefix, "launcher": "/usr/bin/darling", "manifest": "k.manifest"})
+        path.write_text(json.dumps({**json.loads(path.read_text()), "runtime_manifest": "built"}))
+        self.assertEqual(record("/usr/bin/darling")["runtime_manifest"], "built")
+        receipt.write_text("not json")
+        with self.assertRaisesRegex(mcp.ToolError, "receipt"):
+            record(launcher)
 
     def initialized(self):
         prefix = self.fx.data / "prefixes/default"

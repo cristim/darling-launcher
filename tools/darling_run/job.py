@@ -122,6 +122,8 @@ class Job:
         # older build would run even `status` in a guest.
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
                                  **nightly.identity(self.data_dirs, self.darling)}
+        if nightly.locate(self.data_dirs, self.darling)[0]:
+            self.state["install"]["runtime_files"] = "unchecked"  # only the launcher checks them against the manifest
         for index, arm in enumerate(self.req["arms"]):
             if self._stop():
                 return

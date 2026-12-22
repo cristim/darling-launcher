@@ -94,7 +94,8 @@ class NightlyRunTest(Fixture):
         for mode in ("nonroot", "default"):
             with self.subTest(mode), self.assertRaisesRegex(request.RequestError, "rootless only"):
                 self.run_on(install, mode=mode)
-        self.assertEqual(self.run_on(install)["state"], "done")
+        state = self.run_on(install)
+        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("done", "unchecked"))
         self.assertEqual(json.loads(self.records()[0].read_text())["launcher"], install + "/bin/darling")
         # The slot is initialized and recorded: another nightly does not start it.
         os.makedirs(json.loads(self.records()[0].read_text())["prefix"] + "/private/etc", exist_ok=True)
