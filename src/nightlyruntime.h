@@ -34,7 +34,12 @@ bool saveSelection(const QString &launcher, const QString &installRoot, const QS
 // recorded nightly. Fails for a nightly while one is being removed, or that is gone.
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error);
 
-// Runs `darling status --json` with <env> and returns what would stop a nightly, or empty. Empty for other runtimes.
+// Why the files of the nightly behind <launcher> are not those that were installed, with the way out, or empty (also
+// for another runtime, and for a nightly installed before there were manifests, which the log says). Takes a moment,
+// and much longer when every file has to be hashed again: keep it off a GUI thread.
+QString changedFiles(const QString &launcher);
+// Checks the files of a nightly against its install manifest, then runs `darling status --json` with <env>; returns
+// what would stop the nightly, or empty. Empty for other runtimes.
 QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000);
 // What every start of a prefix does first: take <gate>, preflight, then recordRuntime. The caller keeps <gate> until
 // the server is seen or its process ends; a refused start holds nothing.

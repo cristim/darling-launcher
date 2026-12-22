@@ -2,10 +2,14 @@
 #include "nightlyinstall.h"
 #include "discovery.h"
 #include "diskfloor.h"
+#include "log.h"
+#include "manifest.h"
 #include "nightlydownload.h"
 #include "nightlystore.h"
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -17,8 +21,13 @@
 #include <QTimer>
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <csignal>
+#include <cstdio>
+#include <cstring>
+#include <fcntl.h>
 #include <sys/stat.h>
+#include <unistd.h>
 using namespace LauncherReleases;
 namespace LauncherNightly {
 static QString run(const Request &request, const DiskCheck &diskFloor, const Cancelled &cancelled, Result *result) {
@@ -103,7 +112,9 @@ static QString run(const Request &request, const DiskCheck &diskFloor, const Can
     const QString marker = staging + ".made";  // an empty folder, so that rmdir is all it takes to drop it
     if (!QDir().mkdir(marker) && !QFileInfo(marker).isDir()) return "cannot create " + marker;
     if (!QDir().mkdir(staging)) return taken;
+    const QString manifest = id + ".manifest", pending = manifest + ".new";
     auto abandon = [&](const QString &reason) {
+        QFile::remove(runtimes + "/" + pending);
         if (!removeStaging(staging)) return reason + "; cannot remove " + staging + ", remove it by hand";
         QDir().rmdir(marker);
         return reason;
@@ -122,15 +133,47 @@ static QString run(const Request &request, const DiskCheck &diskFloor, const Can
     }
     error = extractedTreeError(staging, cancelled, nightlyLayout());
     if (!error.isEmpty()) return abandon(error);
+    // Before publish, so that no nightly appears without it. Outside the runtime, and kept when that is removed.
+    QElapsedTimer hashing;
+    hashing.start();
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    const auto scan = [&](const Manifest::Sink &add) {
+        QVector<Manifest::Problem> problems;
+        const auto take = [&](const Manifest::Entry &e) {
+            digest.addData(Manifest::shipped(e));
+            return !cancelled() && add(e);
+        };
+        return Manifest::scan(staging + "/opt/darling/libexec/darling", {}, take, &problems, &error);
+    };
+    if (!Manifest::save(runtimes, pending, scan, &error)) return abandon(cancelled() ? "Cancelled" : "cannot write the file manifest: " + error);
+    LauncherLog::write("runtime", QString("hashed the files of %1 in %2 ms").arg(id).arg(hashing.elapsed()));
     const QJsonObject receipt{{"schema", 1}, {"date", build.section('-', 0, 0)}, {"commit", build.section('-', 1)}, {"arch", request.arch}, {"signed", false},
+                              {"manifest_sha256", QString::fromLatin1(digest.result().toHex())},
                               {"unpacked_bytes", bytes}, {"installed", QDateTime::currentDateTimeUtc().toString(Qt::ISODate)}, {"archives", archives}};
     QSaveFile file(staging + "/nightly-receipt.json");
     const QByteArray json = QJsonDocument(receipt).toJson();
     if (!file.open(QIODevice::WriteOnly) || file.write(json) != json.size() || !file.commit()) return abandon("cannot write the receipt: " + file.errorString());
     if (cancelled()) return abandon("Cancelled");
     if (!syncFilesystem(staging)) return abandon("cannot write " + staging + " to disk");
+    // A manifest kept from an earlier install of this id stays until this one is published: it describes the same
+    // shipped files, so a crash in between leaves a nightly that can still be checked.
+    const bool kept = QFileInfo(runtimes + "/" + manifest).isFile();
+    // By path, as publish does: runtimes may be a link to another disk.
+    const auto place = [&] {
+        if (::rename(QFile::encodeName(runtimes + "/" + pending).constData(), QFile::encodeName(runtimes + "/" + manifest).constData()) != 0) {
+            error = QString::fromLocal8Bit(strerror(errno));
+            return false;
+        }
+        const int folder = ::open(QFile::encodeName(runtimes).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        const bool synced = folder >= 0 && ::fsync(folder) == 0;
+        if (!synced) error = QString::fromLocal8Bit(strerror(errno));
+        if (folder >= 0) ::close(folder);
+        return synced;
+    };
+    if (!kept && !place()) return abandon("cannot write the file manifest: " + error);
     error = NightlyStore::publish(request.dataRoot, staging, id);
     if (!error.isEmpty()) return abandon(error);
+    if (kept && !place()) LauncherLog::write("runtime", "the manifest of the earlier install of " + id + " stays: " + error);
     QDir().rmdir(marker);
     result->id = id;
     result->runtime = target;

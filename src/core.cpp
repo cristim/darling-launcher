@@ -604,6 +604,7 @@ QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeR
     if (const auto update = NightlyRuntime::prefixUpdate(launcher, prefix); update.needed()) return {{"Prefix needs update", false, update.message(prefix)}};
     QString refusal;
     if (!PrefixGate::Start().open(prefix, &refusal)) return {{"Prefix cannot be started", false, refusal}};
+    if (const QString changed = NightlyRuntime::changedFiles(launcher); !changed.isEmpty()) return {{"Prefix cannot be started", false, changed}};
     const auto stop = runInPrefix(launcher, runtimeRoot, prefix, {"shutdown"}, 30000);
     steps << PrefixCheck{"Stop stale prefix processes", stop.ok, stop.output.left(300)};
     const auto init = runInPrefix(launcher, runtimeRoot, prefix, {"shell", "/usr/bin/true"});

@@ -3,9 +3,12 @@
 #include "prefixgate.h"
 #include "prefixstate.h"
 #include "discovery.h"
+#include "log.h"
+#include "manifest.h"
 #include "safefs.h"
 #include <QCryptographicHash>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -27,6 +30,20 @@ QString recordPath(const QString &prefix) {
     const QString real = QFileInfo(prefix).canonicalFilePath();
     const QByteArray key = (real.isEmpty() ? QDir::cleanPath(prefix) : real).toUtf8();
     return LauncherDiscovery::dataRoot() + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
+}
+
+// The manifest digest in the receipt of <nightly>; empty for one installed before there were manifests.
+bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error) {
+    QByteArray data;
+    bool exists = false;
+    if (!SafeFs::readFile(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly, "nightly-receipt.json", 1 << 20, &data, &exists, error)) return false;
+    const QJsonDocument receipt = QJsonDocument::fromJson(data);
+    if (exists && !receipt.isObject()) {
+        *error = "nightly-receipt.json is damaged";
+        return false;
+    }
+    *sha256 = receipt.object().value("manifest_sha256").toString().toLatin1();
+    return true;
 }
 }
 
@@ -123,16 +140,55 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
         }
     }
     const QString path = recordPath(prefix);
+    // What else the record holds stays; runtime_manifest goes with the runtime.
+    QJsonObject record;
+    if (QFile old(path); old.open(QIODevice::ReadOnly)) record = QJsonDocument::fromJson(old.readAll()).object();
+    QByteArray sha256;
+    QString why;
+    if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
+        if (error) *error = "Cannot record the file manifest of " + nightly + ": " + why;
+        return false;
+    }
+    if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
+    else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
+    record.insert("prefix", prefix);
+    record.insert("launcher", launcher);
     QSaveFile file(path);
-    const QByteArray json = QJsonDocument(QJsonObject{{"prefix", prefix}, {"launcher", launcher}}).toJson();
+    const QByteArray json = QJsonDocument(record).toJson();
     if (QDir().mkpath(QFileInfo(path).absolutePath()) && file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit()) return true;
     if (error) *error = "Cannot record which Darling runtime starts this prefix in " + path + ": " + file.errorString();
     return false;
 }
 
+QString changedFiles(const QString &launcher) {
+    const QString nightly = id(launcher);
+    if (nightly.isEmpty()) return {};
+    const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes";
+    QByteArray sha256;
+    QString error;
+    const QString refused = "Nothing was started: the files of the Darling nightly " + nightly;
+    // Nothing of a changed nightly can be undone or removed while a prefix records it, but a new install can replace it.
+    const QString wayOut = "move " + runtimes + "/" + nightly + " out of " + runtimes + " and install " + nightly
+                           + " again. Your prefix and its record stay valid.";
+    if (!manifestDigest(nightly, &sha256, &error)) return refused + " cannot be checked: " + error + ". To go on, " + wayOut;
+    if (sha256.isEmpty()) {
+        LauncherLog::write("runtime", nightly + " was installed without a file manifest, so a change to its files is not detected. Only a new install records one.");
+        return {};
+    }
+    QElapsedTimer clock;
+    clock.start();
+    int rehashed = 0;
+    const QString difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed);
+    LauncherLog::write("runtime", QString("checked the files of %1 in %2 ms, %3 hashed again").arg(nightly).arg(clock.elapsed()).arg(rehashed)
+                                      + (difference.isEmpty() ? QString() : ": " + difference));
+    if (difference.isEmpty()) return {};
+    return refused + " are not those that were installed: " + difference + ". Undo the change, or " + wayOut;
+}
+
 QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs) {
     if (id(launcher).isEmpty()) return {};
     if (const QString broken = error(launcher); !broken.isEmpty()) return broken; // before anything runs
+    if (const QString changed = changedFiles(launcher); !changed.isEmpty()) return changed;
     QProcess process;
     process.setProcessEnvironment(env);
     process.start(launcher, {"status", "--json"});

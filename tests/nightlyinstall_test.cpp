@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightlybucket.h"
 #include "nightlyinstall.h"
+#include "core.h"
 #include "discovery.h"
+#include "prefixgate.h"
+#include "log.h"
+#include "manifest.h"
 #include "nightliescli.h"
+#include "nightly_fixture.h"
 #include "diskfloor.h"
 #include "nightlystore.h"
 #include <QCryptographicHash>
@@ -107,6 +112,22 @@ private slots:
         QCOMPARE(receipt.value("unpacked_bytes").toInteger(), qint64(10));
         QCOMPARE(receipt.value("archives").toArray().size(), 2);
         QCOMPARE(receipt.value("signed"), QJsonValue(false));
+        // every entry of the guest tree, and the receipt names exactly this file
+        QByteArray all;
+        QStringList listed;
+        QString why;
+        QVERIFY2(Manifest::load(f.runtimes(), "nightly-" + build + ".manifest", [&](const Manifest::Entry &e) {
+            listed << QString::fromUtf8(e.path);
+            all += Manifest::shipped(e);
+            return e.type() != Manifest::Type::File || !e.sha256.isEmpty();
+        }, &why), qPrintable(why));
+        const QByteArray digest = QCryptographicHash::hash(all, QCryptographicHash::Sha256).toHex();
+        QCOMPARE(listed, QStringList({"dev", "private", "private/etc", "private/etc/hosts", "private/tmp", "usr", "usr/bin", "usr/bin/write"}));
+        QCOMPARE(receipt.value("manifest_sha256").toString().toLatin1(), digest);
+        // taken after the special bits were cleared, and publishing does not change it
+        int rehashed = -1;
+        QCOMPARE(Manifest::changes(f.runtime() + "/opt/darling/libexec/darling", f.runtimes(), "nightly-" + build + ".manifest", digest, &rehashed), QString());
+        QCOMPARE(rehashed, 0);
         QCOMPARE(asked.size(), 2);
         QCOMPARE(asked[0], QFileInfo(f.request.macho).size() + QFileInfo(f.request.host).size());
         QCOMPARE(asked[1], qint64(10));
@@ -166,6 +187,153 @@ private slots:
         QCOMPARE(result.status, InstallStatus::Cancelled);
         QVERIFY(!QFileInfo::exists(f.runtime() + ".partial") && !QFileInfo::exists(f.runtime()));
         QVERIFY(!QFileInfo::exists(f.runtime() + ".partial.made"));
+    }
+    // As on a full disk: no runtime may appear without its manifest.
+    void noRuntimeAppearsWithoutItsManifest() {
+        Fixture f; f.pack();
+        const QString manifest = f.runtime() + ".manifest";
+        QVERIFY(QDir().mkpath(manifest + ".new"));
+        QVERIFY(f.install().error.startsWith("cannot write the file manifest: "));
+        QVERIFY(!QFileInfo::exists(f.runtime()) && !QFileInfo::exists(f.runtime() + ".partial") && !QFileInfo::exists(f.runtime() + ".partial.made"));
+        QVERIFY(QDir().rmdir(manifest + ".new"));
+        // and nowhere to put it in the end
+        QVERIFY(QDir().mkpath(manifest));
+        QVERIFY(f.install().error.startsWith("cannot write the file manifest: "));
+        QVERIFY(!QFileInfo::exists(f.runtime()) && !QFileInfo::exists(manifest + ".new") && !QFileInfo::exists(f.runtime() + ".partial"));
+        QVERIFY(QDir().rmdir(manifest));
+        // cancelled while the manifest is being written, which is when its temporary file exists
+        f.request.cancelled = [&] { return !QDir(f.runtimes()).entryList({".tmp.*"}, QDir::Files | QDir::Hidden).isEmpty(); };
+        const auto result = f.install();
+        QCOMPARE(result.status, InstallStatus::Cancelled);
+        QCOMPARE(result.error, QString("Cancelled"));
+        QVERIFY(!QFileInfo::exists(f.runtime()) && !QFileInfo::exists(manifest) && !QFileInfo::exists(f.runtime() + ".partial"));
+        QCOMPARE(QDir(f.runtimes()).entryList({".tmp.*"}, QDir::Files | QDir::Hidden), QStringList());
+    }
+    // The way the refusal names: move the folder out, install the same id again. The prefix and its record stay.
+    void installingAgainIsTheWayOutOfARefusal_data() {
+        QTest::addColumn<bool>("linked");
+        QTest::newRow("runtimes folder") << false;
+        QTest::newRow("runtimes on another disk, through a link") << true;
+    }
+    void installingAgainIsTheWayOutOfARefusal() {
+        QFETCH(bool, linked);
+        Fixture f;
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        f.request.dataRoot = LauncherDiscovery::dataRoot();
+        if (linked) QVERIFY(QDir().mkpath(f.root + "/disk") && QDir().mkpath(f.request.dataRoot) && QFile::link(f.root + "/disk", f.runtimes()));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darling", fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darlingserver", "#!/bin/sh\n", true));
+        f.pack();
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        const QString launcher = NightlyRuntime::launcherPath(result.runtime), prefix = f.root + "/prefix", manifest = result.runtime + ".manifest";
+        QProcessEnvironment env;
+        env.insert("PATH", "/usr/bin:/bin");
+        env.insert("DPREFIX", prefix);
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        PrefixGate::Start gate;
+        QString error;
+        QVERIFY2(NightlyRuntime::beforeStart(launcher, prefix, env, gate, &error), qPrintable(error));
+        gate.unlock();
+        const auto read = [](const QString &path) { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
+        const QByteArray receipt = read(result.runtime + "/nightly-receipt.json"), kept = read(manifest);
+        const auto digest = [](const QByteArray &json) { return QJsonDocument::fromJson(json).object().value("manifest_sha256").toString(); };
+        const QDir records(f.request.dataRoot + "/prefix-records");
+        const QByteArray record = read(records.filePath(records.entryList(QDir::Files).value(0)));
+        QVERIFY(record.contains(digest(receipt).toLatin1()) && !digest(receipt).isEmpty());
+
+        // a cancelled install, and one refused at the end, leave the kept manifest as it is
+        const QString aside = f.root + "/aside";
+        QVERIFY(QDir().rename(result.runtime, aside));
+        f.request.cancelled = [&] { return QFileInfo::exists(f.runtime() + ".partial/nightly-receipt.json"); };
+        QCOMPARE(f.install().status, InstallStatus::Cancelled);
+        QCOMPARE(read(manifest), kept);
+        QVERIFY(!QFileInfo::exists(manifest + ".new"));
+        f.request.cancelled = {};
+        int asked = 0;
+        f.diskFloor = [&](const QString &, qint64) {
+            if (++asked == 2) // three other installs finish while this one is unpacking
+                for (int i = 1; i <= NightlyStore::kLimit; ++i)
+                    write(f.runtimes() + QString("/nightly-2026010%1-000000000%1/nightly-receipt.json").arg(i), QString(R"({"date":"2026010%1","commit":"000000000%1"})").arg(i).toUtf8());
+            return QString();
+        };
+        QVERIFY(f.install().error.contains("limit 3"));
+        QCOMPARE(read(manifest), kept);
+        QVERIFY(!QFileInfo::exists(manifest + ".new"));
+        for (int i = 1; i <= NightlyStore::kLimit; ++i) QVERIFY(QDir(f.runtimes() + QString("/nightly-2026010%1-000000000%1").arg(i)).removeRecursively());
+        f.diskFloor = [](const QString &, qint64) { return QString(); };
+        QVERIFY(QDir().rename(aside, result.runtime));
+
+        // as after a restore that left the manifest out: nothing to undo
+        QVERIFY(QFile::remove(manifest));
+        const QString problem = NightlyRuntime::preflight(launcher, env);
+        QVERIFY2(problem.contains("move " + result.runtime + " out of " + f.runtimes() + " and install nightly-" + build + " again"), qPrintable(problem));
+        QVERIFY(QDir().rename(result.runtime, aside));
+        QTest::qSleep(20);
+        QCOMPARE(f.install().error, QString());
+        // other times and inodes, the same shipped files
+        QVERIFY(read(manifest) != kept);
+        QCOMPARE(digest(read(result.runtime + "/nightly-receipt.json")), digest(receipt));
+        QVERIFY(!NightlyRuntime::prefixUpdate(launcher, prefix).needed());
+        QVERIFY2(NightlyRuntime::beforeStart(launcher, prefix, env, gate, &error), qPrintable(error));
+        gate.unlock();
+        QCOMPARE(read(records.filePath(records.entryList(QDir::Files).value(0))), record);
+
+        // a crash between publishing and placing the new manifest leaves the earlier one, which still serves
+        QVERIFY(writeFile(manifest, kept));
+        QCOMPARE(NightlyRuntime::preflight(launcher, env), QString());
+
+        // over a kept manifest, which the new one replaces once it is published
+        QVERIFY(QDir().rename(result.runtime, f.root + "/aside-again"));
+        QTest::qSleep(20);
+        QCOMPARE(f.install().error, QString());
+        QVERIFY(read(manifest) != kept && !QFileInfo::exists(manifest + ".new"));
+        QCOMPARE(NightlyRuntime::preflight(launcher, env), QString());
+
+        // Repair does not stop a prefix it could not start again.
+        QVERIFY(writeFile(result.runtime + "/opt/darling/libexec/darling/private/etc/hosts", "other"));
+        QVERIFY(QFile::remove(prefix + ".calls"));
+        const auto steps = LauncherCore::repairPrefix(launcher, {}, prefix);
+        QCOMPARE(steps.size(), 1);
+        QVERIFY2(!steps.first().ok && steps.first().detail.contains("private/etc/hosts was changed"), qPrintable(steps.first().detail));
+        QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+    }
+    // From the install to the start that is refused.
+    void aChangedNightlyIsNotStarted() {
+        Fixture f;
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        f.request.dataRoot = LauncherDiscovery::dataRoot();
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darling", fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darlingserver", "#!/bin/sh\n", true));
+        f.pack();
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        const QString launcher = NightlyRuntime::launcherPath(result.runtime), prefix = f.root + "/prefix";
+        QProcessEnvironment env;
+        env.insert("PATH", "/usr/bin:/bin");
+        env.insert("DPREFIX", prefix);
+        QCOMPARE(NightlyRuntime::preflight(launcher, env), QString());
+        QString error;
+        QVERIFY2(NightlyRuntime::recordRuntime(launcher, prefix, &error), qPrintable(error));
+        const QString hosts = result.runtime + "/opt/darling/libexec/darling/private/etc/hosts";
+        const QDateTime before = QFileInfo(hosts).lastModified();
+        QTest::qSleep(20);
+        QFile file(hosts);
+        QVERIFY(file.open(QIODevice::ReadWrite) && file.write("GUEST") == 5 && file.flush()
+                && file.setFileTime(before.addYears(-1), QFileDevice::FileModificationTime));
+        file.close();
+        QVERIFY(QFile::remove(prefix + ".calls"));
+        const QString problem = NightlyRuntime::preflight(launcher, env);
+        QVERIFY2(problem.contains("Nothing was started") && problem.contains("private/etc/hosts was changed"), qPrintable(problem));
+        QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+        QFile log(LauncherLog::path());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QByteArray lines = log.readAll();
+        QVERIFY2(lines.contains("ms, 0 hashed again") && lines.contains("ms, 1 hashed again: private/etc/hosts was changed"), lines.constData());
     }
     void unsafeContentIsRefused() {
         // tar lists the folder alias itself, so the link collides with it; prefix_test covers writes through a link.
@@ -259,6 +427,7 @@ private slots:
         QString report, error;
         QVERIFY2(NightlyStore::remove(data, id, true, &report, &error, proc), qPrintable(error));
         QVERIFY(!QFileInfo::exists(result.runtime));
+        QVERIFY(QFileInfo::exists(result.runtime + ".manifest")); // what the prefix was built from is still known
         QVERIFY(NightlyStore::installed(data, proc).isEmpty());
     }
     void commandLine() {

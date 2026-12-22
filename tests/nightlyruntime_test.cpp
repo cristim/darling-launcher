@@ -2,12 +2,15 @@
 #include "core.h"
 #include "discovery.h"
 #include "launchenv.h"
+#include "log.h"
 #include "nightliescli.h"
 #include "nightly_fixture.h"
 #include "nightlystore.h"
 #include "prefixgate.h"
 #include "prefixstate.h"
 #include "safefs.h"
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
@@ -281,6 +284,57 @@ private slots:
         QVERIFY(NightlyRuntime::recordRuntime("/a/darling", data + "/p", &error));
         QVERIFY(QDir().mkpath(data + "/p/private/etc"));
         QVERIFY(!NightlyRuntime::prefixUpdate("/b/darling", data + "/p").needed());
+    }
+    void theRecordKeepsWhatItHeldAndNamesTheRuntimeManifest() {
+        const QString launcher = makeNightly(fakeDarling("exit 0")), data = LauncherDiscovery::dataRoot(), prefix = QDir::homePath() + "/p";
+        const QString receipt = data + "/runtimes/" + kNightlyId + "/nightly-receipt.json";
+        const auto record = [&] {
+            const QDir records(data + "/prefix-records");
+            return QJsonDocument::fromJson(contents(records.filePath(records.entryList(QDir::Files).value(0)))).object();
+        };
+        QString error;
+        QVERIFY(writeFile(receipt, "{\"manifest_sha256\":\"abc\"}"));
+        QVERIFY2(NightlyRuntime::recordRuntime(launcher, prefix, &error), qPrintable(error));
+        QCOMPARE(record().value("runtime_manifest").toString(), QString("abc"));
+        // what a later prefix scan adds
+        QJsonObject more = record();
+        more.insert("manifest", "k.manifest");
+        const QString file = data + "/prefix-records/" + QDir(data + "/prefix-records").entryList(QDir::Files).value(0);
+        QVERIFY(writeFile(file, QJsonDocument(more).toJson()));
+        QVERIFY(NightlyRuntime::recordRuntime(launcher, prefix, &error));
+        QCOMPARE(record(), more);
+        // Another runtime has no manifest, so the nightly's must not stay with it; the prefix's own does.
+        QVERIFY(NightlyRuntime::recordRuntime("/usr/local/bin/darling", prefix, &error));
+        QVERIFY(!record().contains("runtime_manifest"));
+        QCOMPARE(record().value("manifest").toString(), QString("k.manifest"));
+        // A built runtime that did not change keeps the one written for it.
+        more = record();
+        more.insert("runtime_manifest", "built");
+        QVERIFY(writeFile(file, QJsonDocument(more).toJson()));
+        QVERIFY(NightlyRuntime::recordRuntime("/usr/local/bin/darling", prefix, &error));
+        QCOMPARE(record(), more);
+        QVERIFY(writeFile(receipt, "not json"));
+        QVERIFY(!NightlyRuntime::recordRuntime(launcher, prefix, &error));
+        QVERIFY2(error.contains("receipt"), qPrintable(error));
+        QCOMPARE(record(), more);
+    }
+    void aNightlyWithoutItsManifestIsToldApartFromOneThatNeverHadOne() {
+        const QString launcher = makeNightly(fakeDarling("exit 0")), data = LauncherDiscovery::dataRoot();
+        const QString receipt = data + "/runtimes/" + kNightlyId + "/nightly-receipt.json";
+        QProcessEnvironment env = dirty();
+        env.insert("DPREFIX", QDir::homePath() + "/p");
+        QFile::remove(LauncherLog::path());
+        // installed before there were manifests: it starts, and the log says it is not checked
+        QCOMPARE(NightlyRuntime::preflight(launcher, env), QString());
+        QVERIFY(contents(LauncherLog::path()).contains("installed without a file manifest"));
+        QFile::remove(QDir::homePath() + "/p.calls");
+        QVERIFY(writeFile(receipt, "{\"manifest_sha256\":\"abc\"}"));
+        QString problem = NightlyRuntime::preflight(launcher, env);
+        QVERIFY2(problem.contains("Nothing was started") && problem.contains("cannot be read"), qPrintable(problem));
+        QVERIFY(writeFile(receipt, "not json"));
+        problem = NightlyRuntime::preflight(launcher, env);
+        QVERIFY2(problem.contains("receipt"), qPrintable(problem));
+        QVERIFY(!QFileInfo::exists(QDir::homePath() + "/p.calls")); // the launcher was not run
     }
     void anOlderLauncherIsNeverRun() {
         const QString launcher = makeNightly("#!/bin/sh\n: > \"$DPREFIX/ran\"\n"), prefix = QDir::homePath() + "/p";
