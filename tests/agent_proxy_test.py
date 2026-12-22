@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The sandbox proxy's host side, with no network: run from the build directory, which holds the scratch files."""
+import base64
 import importlib.util
 import json
 import os
@@ -94,42 +95,51 @@ class Tunnel(unittest.TestCase):
                 self.assertEqual(far.recv(100), b"")
 
 
-class CopyBack(unittest.TestCase):
-    old = b'{"token": 1}'
+def token(expires):
+    payload = base64.urlsafe_b64encode(json.dumps({"exp": expires}).encode()).decode().rstrip("=")
+    return f"header.{payload}.signature"
 
-    def run_case(self, change):
+
+class Credential(unittest.TestCase):
+    claude = {"keys": ["claudeAiOauth"], "refresh": "claudeAiOauth.refreshToken", "expiry": ["claudeAiOauth.expiresAt", "ms"], "timeout": 7200}
+    codex = {"keys": ["auth_mode", "tokens"], "refresh": "tokens.refresh_token", "expiry": ["tokens.access_token", "jwt"], "timeout": 7200}
+
+    def copy(self, spec, data):
+        return proxy.prepare(json.dumps(data).encode(), spec)
+
+    def test_leaves_out_the_refresh_token_and_other_providers(self):
+        later = time.time() + 86400
+        for spec, data in ((self.claude, {"claudeAiOauth": {"accessToken": "a", "refreshToken": "long-lived", "expiresAt": later * 1000},
+                                          "mcpOAuth": {"server": "long-lived"}}),
+                           (self.codex, {"auth_mode": "chatgpt", "OPENAI_API_KEY": "long-lived",
+                                         "tokens": {"access_token": token(later), "refresh_token": "long-lived"}})):
+            made = self.copy(spec, data)
+            self.assertNotIn(b"long-lived", made)
+            self.assertIsNotNone(proxy.expires_at(json.loads(made), *spec["expiry"]))
+
+    def test_refuses_a_login_that_ends_during_the_run(self):
+        soon = time.time() + 3600
+        for spec, data in ((self.claude, {"claudeAiOauth": {"expiresAt": soon * 1000}}),
+                           (self.codex, {"tokens": {"access_token": token(soon)}})):
+            with self.assertRaisesRegex(ValueError, "Open the agent once"):
+                self.copy(spec, data)
+
+    def test_refuses_when_no_expiry_is_shown(self):
+        for spec, data in ((self.claude, {"claudeAiOauth": {"accessToken": "a"}}), (self.claude, {"claudeAiOauth": {"expiresAt": "later"}}),
+                           (self.claude, {"mcpOAuth": {}}), (self.codex, {"auth_mode": "apikey", "OPENAI_API_KEY": "k"}),
+                           (self.codex, {"tokens": {"access_token": "opaque"}}), (self.codex, {"tokens": {"access_token": token(None)}})):
+            with self.assertRaisesRegex(ValueError, "no expiry"):
+                self.copy(spec, data)
+
+    def test_the_inner_side_gives_the_agent_a_writable_copy(self):
         with tempfile.TemporaryDirectory(dir=os.getcwd()) as directory:
-            real, copy = os.path.join(directory, "real"), os.path.join(directory, "copy")
-            for path in (real, copy):
-                with open(path, "wb") as file:
-                    file.write(self.old)
-            os.chmod(real, 0o600)
-            change(real, pathlib.Path(copy))
-            try:
-                proxy.copy_back(real, copy, self.old)
-            except (OSError, ValueError):
-                pass
-            self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
-            self.assertEqual(sorted(os.listdir(directory)), ["copy", "real"])
-            return proxy.read(real)
-
-    def test_saves_a_refreshed_credential(self):
-        self.assertEqual(self.run_case(lambda _, copy: copy.write_bytes(b'{"token": 2}')), b'{"token": 2}')
-
-    def test_ignores_what_it_cannot_trust(self):
-        def symlink(_, copy):
-            copy.unlink()
-            copy.symlink_to("real")
-
-        for change in (lambda _, copy: copy.write_bytes(b"junk"), lambda _, copy: copy.write_bytes(b"[1]"), symlink):
-            self.assertEqual(self.run_case(change), self.old)
-
-    def test_keeps_a_host_file_that_changed_meanwhile(self):
-        def both(real, copy):
-            copy.write_bytes(b'{"token": 2}')
-            pathlib.Path(real).write_bytes(b'{"token": 3}')
-
-        self.assertEqual(self.run_case(both), b'{"token": 3}')
+            files, config = pathlib.Path(directory, "files"), pathlib.Path(directory, "home", ".agent")
+            files.mkdir()
+            (files / "auth.json").write_text("original")
+            subprocess.run([sys.executable, "-I", str(source), "inside", "unused", str(files), str(config), "--",
+                            "/bin/sh", "-c", f"echo rewritten > {config}/auth.json"], check=True)
+            self.assertEqual((config / "auth.json").read_text(), "rewritten\n")
+            self.assertEqual((files / "auth.json").read_text(), "original")
 
 
 def until(condition):
@@ -151,19 +161,21 @@ def alive(pid):
 class Lifetime(unittest.TestCase):
     """The host side around an ordinary program standing in for the sandbox."""
 
+    original = b'{"token": 1}'
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory(dir=os.getcwd())
         self.addCleanup(directory.cleanup)
         self.base = pathlib.Path(directory.name)
         self.real = self.base / "credential.json"
-        self.real.write_bytes(b'{"token": 1}')
+        self.real.write_bytes(self.original)
         self.run_dir = self.base / "runs" / "run-000000000001"
         self.copy = self.run_dir / "private" / "credential.json"
         self.pid_file = self.base / "pid"
 
     def command(self, script, **changes):
         spec = {"run": str(self.run_dir), "parent": os.getpid(), "timeout": 60, "credential": str(self.real), "extra": [],
-                "promptFile": "", "hosts": [], "environment": {"PATH": "/usr/bin"}, **changes}
+                "promptFile": "", "hosts": [], "keys": [], "environment": {"PATH": "/usr/bin"}, **changes}
         agent = f"import os, time\nopen({str(self.pid_file)!r}, 'w').write(str(os.getpid()))\n{script}"
         return [sys.executable, "-I", str(source), "host", json.dumps(spec), "--", sys.executable, "-c", agent]
 
@@ -173,16 +185,17 @@ class Lifetime(unittest.TestCase):
         self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
         return pid
 
-    def refresh(self):
-        return f"open({str(self.copy)!r}, 'w').write('{{\"token\": 2}}')\ntime.sleep(60)"
+    def rewrite(self):
+        return f"open({str(self.copy)!r}, 'w').write('{{\"token\": 2}}')\nopen({str(self.base / 'done')!r}, 'w')\ntime.sleep(60)"
 
-    def test_cancel_stops_the_agent_saves_and_cleans(self):
-        process = subprocess.Popen(self.command(self.refresh()))
+    def test_cancel_stops_the_agent_and_cleans(self):
+        process = subprocess.Popen(self.command(self.rewrite()))
         pid = self.agent_pid()
+        until((self.base / "done").exists)
         process.terminate()
         process.wait(20)
         self.assertFalse(alive(pid))
-        self.assertEqual(self.real.read_bytes(), b'{"token": 2}')
+        self.assertEqual(self.real.read_bytes(), self.original)
         self.assertFalse(self.run_dir.exists())
 
     def test_dies_with_the_launcher(self):
@@ -199,10 +212,10 @@ class Lifetime(unittest.TestCase):
         self.assertNotEqual(subprocess.run(self.command("", parent=1), capture_output=True).returncode, 0)
         self.assertFalse(self.pid_file.exists() or self.run_dir.exists())
 
-    def test_saves_while_running_and_the_next_run_sweeps_a_killed_one(self):
-        process = subprocess.Popen(self.command(self.refresh()))
+    def test_the_next_run_sweeps_a_killed_one(self):
+        process = subprocess.Popen(self.command(self.rewrite()))
         pid = self.agent_pid()
-        until(lambda: self.real.read_bytes() == b'{"token": 2}')
+        until((self.base / "done").exists)
         process.kill()
         process.wait()
         os.kill(pid, signal.SIGKILL)  # bubblewrap's --die-with-parent does this for a real agent
@@ -214,6 +227,22 @@ class Lifetime(unittest.TestCase):
         self.run_dir = stale.parent / "run-000000000002"
         subprocess.run(self.command(""), check=True)
         self.assertEqual(sorted(stale.parent.iterdir()), sorted(others))
+        self.assertEqual(self.real.read_bytes(), self.original)
+
+    def test_unlocking_does_not_follow_a_link(self):
+        target, link = self.base / "target", self.base / "link"
+        target.mkdir(0o500)
+        link.symlink_to(target)
+        proxy.unlock(str(link), None)
+        self.assertEqual(target.stat().st_mode & 0o777, 0o500)
+
+    def test_refuses_to_start_with_an_expiring_login(self):
+        self.real.write_text('{"claudeAiOauth": {"expiresAt": 1}}')
+        process = subprocess.run(self.command("", keys=["claudeAiOauth"], refresh="claudeAiOauth.refreshToken",
+                                              expiry=["claudeAiOauth.expiresAt", "ms"]), capture_output=True)
+        self.assertNotEqual(process.returncode, 0)
+        self.assertIn(b"Open the agent once", process.stderr)
+        self.assertFalse(self.pid_file.exists() or self.run_dir.exists())
 
     def test_a_sweep_leaves_a_live_run_alone(self):
         first = subprocess.Popen(self.command("time.sleep(60)"))

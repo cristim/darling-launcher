@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runs a sandboxed agent. "host" serves an allow-listing CONNECT proxy on a unix socket around
-bubblewrap and owns the private credential copy; "inside" exposes that socket on the sandbox loopback."""
+bubblewrap and prepares a private credential copy; "inside" copies it into the sandbox's in-memory HOME
+and exposes the socket on the sandbox loopback.
+
+Nothing is ever written back to the user's files: whatever the agent does to its copy is discarded. The
+copy for claude and codex has no refresh token. agy's has its refresh token (its file shows no expiry to
+rely on), so the agent can read and send it; the copy is discarded with it."""
+import base64
 import ctypes
 import fcntl
 import io
@@ -14,7 +20,6 @@ import socket
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -80,7 +85,7 @@ def take(stream, count):
 
 def block(stream, width):
     """A length-prefixed TLS vector."""
-    return io.BytesIO(take(stream, int.from_bytes(take(stream, width))))
+    return io.BytesIO(take(stream, int.from_bytes(take(stream, width), "big")))
 
 
 def server_names(hello):
@@ -89,7 +94,7 @@ def server_names(hello):
         block(hello, width)
     extensions, names = block(hello, 2), []
     while extensions.tell() < len(extensions.getvalue()):
-        kind, body = int.from_bytes(take(extensions, 2)), block(extensions, 2)
+        kind, body = int.from_bytes(take(extensions, 2), "big"), block(extensions, 2)
         if kind == 0:
             entries = block(body, 2)
             while entries.tell() < len(entries.getvalue()):
@@ -110,12 +115,12 @@ def require_hello(client, data, name):
             data += chunk
 
     fill(5)
-    length = int.from_bytes(data[3:5])
+    length = int.from_bytes(data[3:5], "big")
     if data[:2] != b"\x16\x03" or not 4 <= length <= 16384:
         raise ValueError("not a TLS handshake")
     fill(5 + length)
     message = data[5:5 + length]
-    if message[0] != 1 or int.from_bytes(message[1:4]) != length - 4:
+    if message[0] != 1 or int.from_bytes(message[1:4], "big") != length - 4:
         raise ValueError("not one whole ClientHello")
     if server_names(io.BytesIO(message[4:])) != [name.lower().encode()]:
         raise ValueError("the server name is not " + name)
@@ -166,35 +171,54 @@ def say(message):
         pass
 
 
-def copy_back(real, copy, original):
-    """Saves a credential the agent refreshed and returns what the host file holds now."""
-    status = os.lstat(copy)
-    if not stat.S_ISREG(status.st_mode) or status.st_size > 1 << 20:
-        raise ValueError("not a regular file of a sane size")
-    updated = read(copy)
-    if updated == original:
-        return original
-    if not isinstance(json.loads(updated), dict):
-        raise ValueError("not a JSON object")
-    if read(real) != original:
-        raise ValueError("the host file changed during the run")
-    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(real))
-    try:
-        with os.fdopen(handle, "wb") as file:
-            os.fchmod(file.fileno(), stat.S_IMODE(os.stat(real).st_mode))
-            file.write(updated)
-            file.flush()
-            os.fsync(file.fileno())
-        os.replace(temporary, real)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return updated
+def lookup(data, path):
+    for part in path.split("."):
+        data = data.get(part) if isinstance(data, dict) else None
+    return data
+
+
+def expires_at(data, path, kind):
+    """Seconds since the epoch, or None when the file does not show it. Values are never reported."""
+    value = lookup(data, path)
+    if kind == "jwt":
+        parts = value.split(".") if isinstance(value, str) else []
+        if len(parts) != 3:
+            return None
+        value = lookup(json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))), "exp")
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        return None
+    return value / 1000 if kind == "ms" else value
+
+
+def prepare(content, spec):
+    """The copy for the sandbox: this provider's entries without the refresh token, valid for the whole run."""
+    if not spec["keys"]:
+        return content
+    data = json.loads(content)
+    kept = {key: data[key] for key in spec["keys"] if key in data} if isinstance(data, dict) else {}
+    expiry = expires_at(kept, *spec["expiry"])
+    if expiry is None:
+        raise ValueError(f"it shows no expiry at {spec['expiry'][0]}, so no login without a refresh token can be trusted to last")
+    if expiry < time.time() + spec["timeout"] + 300:
+        raise ValueError("its login expires before a run could end. Open the agent once yourself, which renews it")
+    holder, _, name = spec["refresh"].rpartition(".")
+    lookup(kept, holder).pop(name, None)
+    return json.dumps(kept).encode()
 
 
 def listing(directory):
     os.lseek(directory, 0, os.SEEK_SET)  # listdir leaves the offset at the end
     return os.listdir(directory)
+
+
+def unlock(name, folder):
+    """Restores access to a directory the agent locked, never following a link put in its place."""
+    handle = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=folder)
+    try:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            os.chmod(f"/proc/self/fd/{handle}", 0o700)
+    finally:
+        os.close(handle)
 
 
 def flatten(top):
@@ -204,12 +228,11 @@ def flatten(top):
             if not stat.S_ISDIR(os.stat(name, dir_fd=top, follow_symlinks=False).st_mode):
                 os.unlink(name, dir_fd=top)
                 continue
-            os.chmod(name, 0o700, dir_fd=top)  # the agent may have dropped its own permissions
+            unlock(name, top)
             child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
             try:
                 for inner in listing(child):
-                    if stat.S_ISDIR(os.stat(inner, dir_fd=child, follow_symlinks=False).st_mode):
-                        os.chmod(inner, 0o700, dir_fd=child)
+                    unlock(inner, child)
                     os.rename(inner, uuid.uuid4().hex, src_dir_fd=child, dst_dir_fd=top)
             finally:
                 os.close(child)
@@ -217,16 +240,18 @@ def flatten(top):
 
 
 def remove(run, secrets=()):
-    private = os.path.join(run, "private")
-    if os.path.isdir(private) and not os.path.islink(private):
-        os.chmod(private, 0o700)
-        for name in secrets:  # first, so that nothing later can leave them behind
-            try:
-                os.unlink(os.path.join(private, name))
-            except OSError:
-                pass
     top = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
+        try:  # the credentials first, so that nothing later can leave them behind
+            unlock("private", top)
+            private = os.open("private", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+            try:
+                for name in secrets:
+                    os.unlink(name, dir_fd=private)
+            finally:
+                os.close(private)
+        except OSError:
+            pass  # flatten removes whatever is left
         flatten(top)
     finally:
         os.close(top)
@@ -274,18 +299,11 @@ def die_with(parent):
         raise SystemExit("agent-proxy: the launcher is gone")
 
 
-def supervise(child, limit, save):
-    """Waits for the agent, saving a refreshed credential as it appears."""
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        try:
-            return child.wait(timeout=0.5)
-        except subprocess.TimeoutExpired:
-            try:
-                save()
-            except (OSError, ValueError):
-                pass  # possibly half written; the last attempt reports it
-    say("the run timed out")
+def supervise(child, limit):
+    try:
+        return child.wait(timeout=limit)
+    except subprocess.TimeoutExpired:
+        say("the run timed out")
     child.terminate()
     try:
         child.wait(timeout=10)
@@ -313,14 +331,15 @@ def host(spec, command):
         net, private = os.path.join(run, "net"), os.path.join(run, "private")
         os.mkdir(net, 0o700)
         os.mkdir(private, 0o700)
-        real = os.path.realpath(spec["credential"])
-        copy = os.path.join(private, secrets[0])
-        original = read(real)
-        for source, target in [(real, copy)] + [(path, os.path.join(private, os.path.basename(path))) for path in spec["extra"]]:
-            if os.path.isfile(source):
-                with open(target, "xb") as file:
-                    os.fchmod(file.fileno(), 0o600)
-                    file.write(read(source))
+        try:
+            needed = prepare(read(spec["credential"]), spec)
+        except ValueError as error:
+            raise SystemExit(f"agent-proxy: cannot use {spec['credential']}: {error}")
+        sources = [(secrets[0], needed)] + [(os.path.basename(path), read(path)) for path in spec["extra"] if os.path.isfile(path)]
+        for name, content in sources:
+            with open(os.path.join(private, name), "xb") as file:
+                os.fchmod(file.fileno(), 0o600)
+                file.write(content)
         stdin = None
         if spec["promptFile"]:
             with open(os.path.join(private, spec["promptFile"]), "xb") as file:
@@ -334,22 +353,20 @@ def host(spec, command):
         serve(server, lambda client: tunnel(client, allowed))
         child = subprocess.Popen(command, env=spec["environment"], stdin=stdin)
 
-        def save():
-            nonlocal original
-            original = copy_back(real, copy, original)
-
-        code = supervise(child, spec["timeout"], save)
-        try:
-            save()
-        except (OSError, ValueError) as error:
-            say(f"refreshed credential not saved: {error}")
+        code = supervise(child, spec["timeout"])
     finally:
         remove(run, secrets)
         os.close(held)
     return code
 
 
-def inside(path, command):
+def inside(path, source, config, command):
+    os.makedirs(config, 0o700, exist_ok=True)
+    for name in os.listdir(source):
+        with open(os.path.join(config, name), "xb") as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(read(os.path.join(source, name)))
+
     def forward(client):
         with client, socket.socket(socket.AF_UNIX) as upstream:
             upstream.connect(path)
@@ -365,8 +382,7 @@ def inside(path, command):
 
 
 if __name__ == "__main__":
-    mode, argument, separator = sys.argv[1], sys.argv[2], 3
-    if sys.argv[separator] == "--":
-        separator += 1
-    result = host(json.loads(argument), sys.argv[separator:]) if mode == "host" else inside(argument, sys.argv[separator:])
+    mode, argument = sys.argv[1], sys.argv[2]
+    command = sys.argv[sys.argv.index("--", 3) + 1:]
+    result = host(json.loads(argument), command) if mode == "host" else inside(argument, sys.argv[3], sys.argv[4], command)
     sys.exit(result if result >= 0 else 128 - result)

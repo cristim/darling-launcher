@@ -13,14 +13,18 @@
 #include <unistd.h>
 
 namespace {
-// What each agent gets: a private copy of its HOME-relative config directory holding only these files,
-// and HTTPS to only these hosts (its documented model API and sign-in endpoints).
-struct Adapter { const char *agent; QString directory, credential; QStringList extra, hosts; };
+// What each agent gets: a throwaway HOME-relative config directory holding only these files (of the credential
+// only the named entries, empty meaning a single-provider file that is copied whole), and HTTPS to only these
+// hosts (its documented model API and sign-in endpoints). refresh is left out of the copy; expiry (a path and
+// "ms" or "jwt") says until when the rest works.
+struct Adapter { const char *agent; QString directory, credential; QStringList extra, keys; QString refresh; QStringList expiry, hosts; };
 const QList<Adapter> &adapters() {
     static const QList<Adapter> table{
-        {"claude", ".claude", ".credentials.json", {}, {"api.anthropic.com", "platform.claude.com", "claude.ai"}},
-        {"codex", ".codex", "auth.json", {}, {"api.openai.com", "auth.openai.com", "chatgpt.com"}},
-        {"agy", ".gemini/antigravity-cli", "antigravity-oauth-token", {"settings.json", "installation_id"},
+        {"claude", ".claude", ".credentials.json", {}, {"claudeAiOauth", "organizationUuid"}, "claudeAiOauth.refreshToken",
+         {"claudeAiOauth.expiresAt", "ms"}, {"api.anthropic.com", "platform.claude.com", "claude.ai"}},
+        {"codex", ".codex", "auth.json", {}, {"auth_mode", "tokens", "last_refresh"}, "tokens.refresh_token",
+         {"tokens.access_token", "jwt"}, {"api.openai.com", "auth.openai.com", "chatgpt.com"}},
+        {"agy", ".gemini/antigravity-cli", "antigravity-oauth-token", {"installation_id"}, {}, {}, {},
          {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "businessaicode.googleapis.com",
           "oauth2.googleapis.com", "www.googleapis.com"}},
     };
@@ -90,7 +94,7 @@ QString sandboxError(const QString &bwrap, const QProcessEnvironment &environmen
 }
 
 AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
-                                      const LauncherTroubleshooting::AgentAccess &access, const QString &sourceCheckout) {
+                                      const LauncherTroubleshooting::AgentAccess &access, const QString &userCheckout) {
     Command command;
     const auto fail = [&command](const QString &error) { command.error = error; return command; };
     if (agent == "opencode")
@@ -105,10 +109,13 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     const QString workspaces = canonical(data + "/workspaces");
     if (work == workspaces || !within(work, workspaces)) return fail("The agent workspace must be under " + workspaces + ": " + work);
     QString checkout;
-    if (!sourceCheckout.isEmpty()) {
-        checkout = resolveDirectory(sourceCheckout, &command.error);
+    if (!userCheckout.isEmpty()) {
+        checkout = resolveDirectory(userCheckout, &command.error);
         if (!command.valid()) return command;
-        if (within(canonical(home), checkout) || !QFileInfo::exists(checkout + "/.git")) return fail("Not a source checkout: " + checkout);
+        // Checkouts the launcher made are under its data directory; one the user names must not be HOME, above it or hidden in it.
+        const QString below = '/' + QDir(canonical(home)).relativeFilePath(checkout);
+        const bool hidden = within(checkout, canonical(home)) && !within(checkout, data) && below.contains("/.");
+        if (within(canonical(home), checkout) || hidden || !QFileInfo::exists(checkout + "/.git")) return fail("Not a source checkout: " + checkout);
     }
     QStringList readOnly;
     for (const QString &dir : access.directories) {
@@ -150,7 +157,7 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     }
     args << "--ro-bind" << "/etc" << "/etc" << "--proc" << "/proc" << "--dev" << "/dev"
          << "--size" << "2147483648" << "--tmpfs" << "/tmp" << "--size" << "536870912" << "--tmpfs" << home
-         << "--bind" << run + "/private" << config << "--ro-bind" << run + "/net" << "/run/agent";
+         << "--ro-bind" << run + "/private" << "/run/agent-files" << "--ro-bind" << run + "/net" << "/run/agent";
     if (!within(executable, "/usr")) {
         QString install = QFileInfo(executable).absolutePath();
         if (QFileInfo(install).fileName() == "bin") install = QFileInfo(install).absolutePath();
@@ -164,12 +171,13 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     inside.insert("PATH", QFileInfo(executable).absolutePath() + ":/usr/local/bin:/usr/bin");
     inside.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
     for (const QString &name : inside.keys()) args << "--setenv" << name << inside.value(name);
-    args << "--" << python << "-I" << "-c" << proxy << "inside" << "/run/agent/s" << "--" << executable
+    args << "--" << python << "-I" << "-c" << proxy << "inside" << "/run/agent/s" << "/run/agent-files" << config << "--" << executable
          << agentOptions(agent, config + '/' + promptFile, QStringList{work} + readOnly, access.tools);
 
     QJsonArray extra;
     for (const QString &name : adapter->extra) extra << config + '/' + name;
     const QJsonObject spec{{"run", run}, {"parent", QCoreApplication::applicationPid()}, {"timeout", 7200}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
+                           {"keys", QJsonArray::fromStringList(adapter->keys)}, {"refresh", adapter->refresh}, {"expiry", QJsonArray::fromStringList(adapter->expiry)},
                            {"hosts", QJsonArray::fromStringList(adapter->hosts)}, {"environment", QJsonObject{{"PATH", "/usr/bin"}}}};
     command.program = python;
     command.arguments = QStringList{"-I", "-c", proxy, "host", QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)), "--", bwrap} + args;

@@ -9,15 +9,18 @@
 #include <sys/un.h>
 #include <unistd.h>
 
-// CI sets LAUNCHER_REQUIRE_BWRAP so that a missing sandbox cannot pass as a skip.
+// A missing sandbox fails these tests; LAUNCHER_SKIP_BWRAP_TESTS is the explicit way to skip them.
 #define REQUIRE_SANDBOX(command) \
     do { \
         if ((command).error.startsWith("bubblewrap")) { \
-            if (qEnvironmentVariableIsSet("LAUNCHER_REQUIRE_BWRAP")) QFAIL(qPrintable((command).error)); \
+            if (!qEnvironmentVariableIsSet("LAUNCHER_SKIP_BWRAP_TESTS")) QFAIL(qPrintable((command).error)); \
             QSKIP(qPrintable((command).error)); \
         } \
         QVERIFY2((command).valid(), qPrintable((command).error)); \
     } while (false)
+
+// A dummy login that lasts until 2100.
+static const char *const kCredential = "{\"claudeAiOauth\": {\"refreshToken\": \"long-lived\", \"expiresAt\": 4102444800000}}";
 
 // The fake agent: its stdin names what to attack, and it reports everything that succeeded.
 static const char *const kAttacker = R"PY(#!/usr/bin/python3
@@ -57,7 +60,9 @@ for target in ("example.com:443", "api.anthropic.com:80"):
     with socket.create_connection((host, int(port)), 10) as s:
         s.sendall(("CONNECT %s HTTP/1.1\r\n\r\n" % target).encode())
         replies.append(s.recv(200).decode().split("\r\n")[0])
-open(os.path.expanduser("~/.claude/.credentials.json"), "w").write('{"token": "refreshed"}')
+mine = os.path.expanduser("~/.claude/.credentials.json")
+if "long-lived" in open(mine).read(): leaks.append("refresh token")
+open(mine, "w").write("rewritten")
 json.dump({"leaks": leaks, "replies": replies}, open("report", "w"))
 )PY";
 
@@ -96,11 +101,11 @@ private slots:
         QVERIFY(QDir().mkpath(tools + "/nested"));
         for (const char *name : {"claude", "codex", "agy", "opencode"}) write(bin + '/' + name, "#!/bin/sh\n", true);
         for (const char *path : {".claude/.credentials.json", ".codex/auth.json", ".gemini/antigravity-cli/antigravity-oauth-token"})
-            write(home + '/' + path, "{\"token\": \"dummy\"}");
+            write(home + '/' + path, kCredential);
     }
 
     void allowsOnlyLauncherDirectories() {
-        for (const char *dir : {"/.ssh", "/.darling-launcher/dyld-cache/store", "/.darling-launcher/agent-run/old", "/checkout/.git", "/elsewhere"})
+        for (const char *dir : {"/.ssh", "/.darling-launcher/dyld-cache/store", "/.darling-launcher/agent-run/old", "/checkout/.git", "/.claude/.git", "/.config/tool/.git", "/elsewhere"})
             QVERIFY(QDir().mkpath(home + dir));
         QVERIFY(QFile::link(home + "/elsewhere", data + "/workspaces/link"));
         for (const QString &dir : {home, QString("/"), data, data + "/workspaces", data + "/workspaces/link", home + "/elsewhere", tools, QString("relative")})
@@ -111,6 +116,8 @@ private slots:
         QVERIFY(QDir().mkpath(work + "/nested"));
         QVERIFY(!AgentRun::sandboxed("claude", "p", work, {{work + "/nested"}, {}}).valid());
         QVERIFY(!AgentRun::sandboxed("claude", "p", work, {}, home).valid());
+        for (const QString &dir : {home + "/.claude", home + "/.config/tool", base})
+            QVERIFY2(!AgentRun::sandboxed("claude", "p", work, {}, dir).valid(), qPrintable(dir));
         const auto checkout = AgentRun::sandboxed("claude", "p", work, {{home + "/checkout"}, {}}, home + "/checkout");
         REQUIRE_SANDBOX(checkout);
     }
@@ -174,7 +181,7 @@ private slots:
 
         const QJsonObject want{{"marker", "zz-prompt-marker"}, {"abstract", QString::fromLatin1(abstract)}, {"port", ntohs(inet.sin_port)},
             {"unreadable", QJsonArray{home + "/.ssh/id_dummy", home + "/.codex/auth.json"}},
-            {"unwritable", QJsonArray{tools + "/new", tools + "/nested/new", "/usr/new"}},
+            {"unwritable", QJsonArray{"/run/agent-files/.credentials.json", tools + "/new", tools + "/nested/new", "/usr/new"}},
             {"vanishing", QJsonArray{home + "/outside"}}};
         const auto command = build("claude", QString::fromUtf8(QJsonDocument(want).toJson()));
         REQUIRE_SANDBOX(command);
@@ -191,7 +198,7 @@ private slots:
         QCOMPARE(report.value("leaks").toArray(), QJsonArray());
         QCOMPARE(report.value("replies").toArray(), QJsonArray({"HTTP/1.1 403 host refused", "HTTP/1.1 403 port refused"}));
         QVERIFY(!QFileInfo::exists(home + "/outside"));
-        QCOMPARE(read(home + "/.claude/.credentials.json"), QByteArray("{\"token\": \"refreshed\"}"));
+        QCOMPARE(read(home + "/.claude/.credentials.json"), QByteArray(kCredential));
         QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").exists());
         QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").isEmpty());
     }
