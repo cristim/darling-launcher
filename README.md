@@ -132,7 +132,7 @@ The builder requires GitHub network access and a full Darling build environment.
 
 **Install Brewfile** stages a copy under the prefix and runs only `/opt/homebrew/bin/brew` as a guest executable. Native guest Homebrew must already be installed there. Brewfiles with MAS entries are refused because Apple ID interaction needs a separate workflow. The Brewfile is never executed on Linux.
 
-The **Opt in: source fix workflow** action opens the troubleshooting dialog described below. Source fixes use published sources, headers, documentation and API observations; completed source patches and PR drafts require explicit approval before submission.
+The **Opt in: source fix workflow** action opens the troubleshooting dialog described below. Source fixes use published sources, headers, documentation and API observations; the launcher submits no source patch for now.
 
 ## Nightly builds
 
@@ -231,16 +231,11 @@ their configured authentication and permission boundaries. Source work uses inde
 clones, private prefixes and the heavy-build lock. No push or issue/PR submission
 is authorized by starting an agent.
 
-If `gh auth status --hostname github.com` succeeds, **Review completed PR proposal…**
-can load a local `proposal.json` with string fields `source`, `repo`, `base`, `head`,
-`title`, and `body`. The source must be a clean independent clone inside the
-proposal's workspace; target `repo` is `VibeDarling/<repository>`, `head` is
-`<fork-owner>:<branch>`, and `base` is explicit. The complete text patch and draft
-are displayed before an **Approve completed draft and submit PR** action. Binary
-patches are refused. The published fork head must match the reviewed local commit.
-Publishing that branch remains a separate explicitly approved action; the launcher
-never pushes automatically. Tests use fake agents, Git and GitHub CLI, and never
-submit real issues or PRs.
+PR proposals and fix verification are turned off for now: they ran git in the agent's
+folder, where the agent can make git run any program. **Review completed PR proposal…**
+only says so, and the launcher does not try an agent's fix or submit a source patch.
+They come back when the launcher takes the patch out of a sandboxed run without doing
+that. Tests use fake agents, Git and GitHub CLI, and never submit real issues or PRs.
 
 ### Machine defaults and a private source build
 

@@ -153,6 +153,7 @@ private slots:
         QVERIFY(QDir().mkpath(at("prefix")));
         BackgroundFix job("no-such-agent", {}, at("work"), nullptr, {{"launcher", "/usr/bin/true"}, {"runtime", at("prefix")}, {"prefix", at("prefix")}, {"bundle", "A.app"}, {"executable", "A"}});
         job.stop();
+        QVERIFY(LauncherTroubleshooting::reviewProposal(at("work/proposal.json")).error.contains("turned off"));
         QSignalSpy status(&job, &BackgroundFix::statusChanged); job.verify();
         QTRY_VERIFY(!status.isEmpty() && status.last().first().toString().contains("turned off"));
         QVERIFY2(!QFileInfo::exists(at("git-calls")) && !QFileInfo::exists(at("ran")), "git ran in the agent's folder");
@@ -191,22 +192,11 @@ private slots:
         qputenv("DARLING_LAUNCHER_LOCK_DIR", (temporary.path() + "/it's/locks").toUtf8());
         QVERIFY(!LauncherTroubleshooting::prepareAgentTools(diagnostic, workspace, clone).valid());
     }
-    void worktreeTrustFollowsTheLauncherClone() {
-        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());
-        const QString data = temporary.path() + "/.darling-launcher", workspace = temporary.path() + "/ws";
-        QVERIFY(QDir().mkpath(data + "/sources/vibedarling/.git/worktrees/fix")); QVERIFY(QDir().mkpath(workspace + "/darling")); QVERIFY(QDir().mkpath(workspace + "/other")); QVERIFY(QDir().mkpath(temporary.path() + "/foreign/.git/worktrees/x"));
-        auto point = [](const QString &file, const QString &target) { QFile f(file); return f.open(QIODevice::WriteOnly) && f.write(("gitdir: " + target + "\n").toUtf8()) > 0; };
-        QVERIFY(point(workspace + "/darling/.git", data + "/sources/vibedarling/.git/worktrees/fix")); QVERIFY(point(workspace + "/other/.git", temporary.path() + "/foreign/.git/worktrees/x"));
-        QCOMPARE(LauncherTroubleshooting::trustedWorktree(workspace, workspace + "/darling"), QFileInfo(workspace + "/darling").canonicalFilePath());
-        QVERIFY(LauncherTroubleshooting::trustedWorktree(workspace, workspace + "/other").isEmpty()); QVERIFY(LauncherTroubleshooting::trustedWorktree(workspace, temporary.path() + "/foreign").isEmpty());
-        QVERIFY(LauncherTroubleshooting::trustedWorktree(workspace, workspace + "/missing").isEmpty());
-    }
     void troubleshootingApprovalBoundaries() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
         QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\ncase \"$1\" in auth) exit 0;; api) printf 'reviewed-sha\\n';; pr) printf 'https://example.invalid/pull/1\\n';; esac\n"));
-        QVERIFY(write("git", "#!/bin/sh\ncase \"$3\" in status) exit 0;; symbolic-ref) echo fix-fixture;; rev-parse) echo reviewed-sha;; diff) if [ \"$4\" = --numstat ]; then printf '1\\t0\\tfixture.cpp\\n'; else printf 'diff --git a/fixture.cpp b/fixture.cpp\\n+source fix\\n'; fi;; esac\n"));
         QVERIFY(write("claude", "#!/bin/sh\nexit 0\n")); QVERIFY(write("codex", "#!/bin/sh\nexit 0\n")); QVERIFY(write("opencode", "#!/bin/sh\nexit 0\n"));
         QVERIFY(write("xdg-terminal-exec", "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + temporary.path().toUtf8() + "/agent-calls'\n"));
         qputenv("PATH", temporary.path().toUtf8());
@@ -227,31 +217,14 @@ private slots:
         QVERIFY(QDir().mkpath(workspace + "/clone/.git"));
         const QJsonObject proposal{{"source", workspace + "/clone"}, {"repo", "VibeDarling/fixture"}, {"base", "main"}, {"head", "test:fix-fixture"}, {"title", "fixture: repair missing behavior"}, {"body", "Completed synthetic proposal"}};
         QFile proposalFile(workspace + "/proposal.json"); QVERIFY(proposalFile.open(QIODevice::WriteOnly)); proposalFile.write(QJsonDocument(proposal).toJson()); proposalFile.close();
-        QVERIFY(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error.contains("until the fix is verified"));
-        QFile forged(workspace + "/LAUNCHER-VERIFICATION.json"); QVERIFY(forged.open(QIODevice::WriteOnly)); forged.write(QJsonDocument(QJsonObject{{"verified", true}, {"proposalCommit", "reviewed-sha"}}).toJson()); forged.close();
-        QVERIFY(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error.contains("until the fix is verified"));
-        const QString recorded = LauncherTroubleshooting::verificationFile(workspace, "stale-sha"); QVERIFY(QDir().mkpath(QFileInfo(recorded).absolutePath()));
-        QFile verification(LauncherTroubleshooting::verificationFile(workspace, "reviewed-sha")); QVERIFY(verification.open(QIODevice::WriteOnly)); verification.write(QJsonDocument(QJsonObject{{"verified", true}, {"proposalCommit", "reviewed-sha"}, {"mac", "forged"}}).toJson()); verification.close();
-        QVERIFY(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error.contains("until the fix is verified"));
-        QVERIFY(verification.open(QIODevice::WriteOnly)); verification.write(QJsonDocument(QJsonObject{{"verified", true}, {"proposalCommit", "reviewed-sha"}, {"mac", LauncherTroubleshooting::verificationMac(workspace, "reviewed-sha", true)}}).toJson()); verification.close();
-        QVERIFY2(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).valid(), qPrintable(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error));
-        auto *timer = new QTimer(&dialog); timer->setInterval(10); bool approved = false;
-        connect(timer, &QTimer::timeout, &dialog, [&] { if (auto *approval = dialog.findChild<QDialog *>("prApprovalDialog")) { timer->stop(); if (approved) approval->findChild<QPushButton *>("approveCompletedPr")->click(); else approval->reject(); } });
-        timer->start(); dialog.loadProposal(proposalFile.fileName()); QTRY_VERIFY(!timer->isActive());
+        QVERIFY(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error.contains("turned off"));
+        dialog.loadProposal(proposalFile.fileName()); QVERIFY(dialog.findChild<QLabel *>("troubleshootingStatus")->text().contains("turned off"));
+        QVERIFY(!dialog.findChild<QDialog *>("prApprovalDialog"));
         QFile calls(temporary.path() + "/gh-calls"); QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(!calls.readAll().contains("pr create")); calls.close();
-        approved = true; timer->start(); dialog.loadProposal(proposalFile.fileName()); QTRY_VERIFY(dialog.findChild<QLabel *>("troubleshootingStatus")->text().startsWith("PR submitted:"));
-        QVERIFY(calls.open(QIODevice::ReadOnly)); const auto submitted = calls.readAll(); QVERIFY(submitted.contains("pr create --repo VibeDarling/fixture")); QVERIFY(submitted.contains("--body-file"));
-        calls.close();
-        QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\ncase \"$1\" in auth) exit 0;; api) echo different-sha;; pr) echo unexpected;; esac\n"));
-        timer->start(); dialog.loadProposal(proposalFile.fileName()); QTRY_VERIFY(dialog.findChild<QLabel *>("troubleshootingStatus")->text().contains("No PR submitted"));
-        QVERIFY(calls.open(QIODevice::ReadOnly)); QCOMPARE(calls.readAll().count("pr create"), 1); calls.close();
-        QVERIFY(write("git", "#!/bin/sh\ncase \"$3\" in status) exit 0;; symbolic-ref) echo fix-fixture;; rev-parse) echo reviewed-sha;; diff) printf -- '-\\t-\\tApple.app\\n';; esac\n"));
-        QVERIFY(!LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).valid());
         QVERIFY(write("gh", "#!/bin/sh\nexit 1\n"));
         TroubleshootingDialog unauthenticated(data); unauthenticated.show();
         QTRY_VERIFY(unauthenticated.findChild<QLabel *>("troubleshootingStatus")->text().contains("not authenticated"));
         QVERIFY(!unauthenticated.findChild<QPushButton *>("reviewPrProposal")->isEnabled());
-        unauthenticated.loadProposal(proposalFile.fileName()); QVERIFY(unauthenticated.findChild<QLabel *>("troubleshootingStatus")->text().contains("Authenticate"));
     }
 };
 QTEST_MAIN(TroubleshootingTest)

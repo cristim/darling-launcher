@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
 #include "log.h"
-#include <QRandomGenerator>
-#include <QMessageAuthenticationCode>
-#include <QCryptographicHash>
 #include "core.h"
 #include "discovery.h"
 #include "prefixbuilder.h"
@@ -13,7 +10,6 @@
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QFutureWatcher>
 #include <QJsonDocument>
 #include <QLabel>
 #include <QLineEdit>
@@ -27,7 +23,6 @@
 #include <QTimer>
 #include <QTextEdit>
 #include <QTextDocument>
-#include <QUrl>
 #include <QUuid>
 #include <QVBoxLayout>
 #include <QPointer>
@@ -36,7 +31,6 @@
 #include <QStatusBar>
 #include <QSettings>
 #include <QDialogButtonBox>
-#include <QtConcurrent>
 namespace {
 const char ProposalsOff[] = "PR proposals and fix verification are turned off for now: they ran git in the agent's folder, where the agent can make git run any program. "
                             "They come back when the launcher takes the patch out of a sandboxed run without doing that.";
@@ -49,20 +43,6 @@ public:
         QDialog::done(result);
     }
 };
-QString query(const QString &program, const QStringList &args, bool *ok = nullptr) {
-    QProcess process;
-    if (QFileInfo(program).fileName() == "git") {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        const QStringList safe{"core.fsmonitor", "false", "core.hooksPath", "/dev/null", "diff.external", "", "core.pager", "cat", "core.sshCommand", "false"};
-        env.insert("GIT_CONFIG_COUNT", QString::number(safe.size() / 2)); env.remove("GIT_EXTERNAL_DIFF");
-        for (int i = 0; i < safe.size() / 2; ++i) { env.insert("GIT_CONFIG_KEY_" + QString::number(i), safe[2 * i]); env.insert("GIT_CONFIG_VALUE_" + QString::number(i), safe[2 * i + 1]); }
-        process.setProcessEnvironment(env);
-    }
-    process.start(program, args);
-    const bool success = process.waitForFinished(3000) && process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0;
-    if (ok) *ok = success;
-    return success ? QString::fromUtf8(process.readAllStandardOutput()).trimmed() : QString();
-}
 }
 QStringList LauncherTroubleshooting::agents() {
     QStringList result;
@@ -165,65 +145,8 @@ LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(c
     if (tools.error.isEmpty() && (tools.run.isEmpty() || tools.build.isEmpty() || tools.deploy.isEmpty() || tools.git.isEmpty())) tools.error = "Cannot prepare the agent tools.";
     return tools;
 }
-QString LauncherTroubleshooting::trustedWorktree(const QString &workspace, const QString &candidate) {
-    const QString root = QFileInfo(workspace).canonicalFilePath(), source = QFileInfo(candidate).canonicalFilePath();
-    if (root.isEmpty() || source.isEmpty() || !source.startsWith(root + '/')) return {};
-    const QFileInfo dotGit(source + "/.git");
-    if (dotGit.isSymLink()) return {};
-    if (dotGit.isDir()) return source;
-    QFile pointer(dotGit.filePath());
-    if (!pointer.open(QIODevice::ReadOnly)) return {};
-    const QString line = QString::fromUtf8(pointer.readLine(4096)).trimmed();
-    if (!line.startsWith("gitdir: ")) return {};
-    const QString gitdir = QFileInfo(line.mid(8)).canonicalFilePath(), common = QFileInfo(LauncherDiscovery::dataRoot() + "/sources/vibedarling/.git/worktrees").canonicalFilePath();
-    return !gitdir.isEmpty() && !common.isEmpty() && gitdir.startsWith(common + '/') ? source : QString();
-}
-QString LauncherTroubleshooting::verificationMac(const QString &workspace, const QString &commit, bool verified) {
-    const QString keyPath = LauncherDiscovery::dataRoot() + "/.verification-key";
-    QByteArray key; { QFile in(keyPath); if (in.open(QIODevice::ReadOnly)) key = in.readAll().trimmed(); }
-    if (key.size() < 64) {
-        key.clear(); for (int i = 0; i < 4; ++i) key += QByteArray::number(QRandomGenerator::system()->generate64(), 16).rightJustified(16, '0');
-        if (!QDir().mkpath(QFileInfo(keyPath).absolutePath())) return {};
-        QSaveFile out(keyPath); if (!out.open(QIODevice::WriteOnly) || out.write(key) < 0 || !out.commit()) return {};
-        QFile::setPermissions(keyPath, QFile::ReadOwner | QFile::WriteOwner);
-    }
-    const QByteArray message = (QFileInfo(workspace).canonicalFilePath() + '\n' + commit + '\n' + (verified ? "verified" : "failed")).toUtf8();
-    return QString::fromLatin1(QMessageAuthenticationCode::hash(message, key, QCryptographicHash::Sha256).toHex());
-}
-QString LauncherTroubleshooting::verificationFile(const QString &workspace, const QString &commit) {
-    const QByteArray key = (QFileInfo(workspace).canonicalFilePath() + '\n' + commit).toUtf8();
-    return LauncherDiscovery::dataRoot() + "/verifications/" + QString::fromLatin1(QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex()) + ".json";
-}
-PrProposal LauncherTroubleshooting::reviewProposal(const QString &file) {
-    PrProposal result; QFile input(file);
-    if (!input.open(QIODevice::ReadOnly)) { result.error = input.errorString(); return result; }
-    result.fields = QJsonDocument::fromJson(input.readAll()).object();
-    for (const QString &field : {"source", "repo", "base", "head", "title", "body"})
-        if (result.fields.value(field).toString().trimmed().isEmpty()) { result.error = "Completed proposal requires source, repo, base, head, title and body."; return result; }
-    const auto fields = result.fields;
-    const QString workspace = QFileInfo(file).absolutePath();
-    const QString source = LauncherTroubleshooting::trustedWorktree(workspace, fields.value("source").toString());
-    if (source.isEmpty()) { result.error = "Source must be a worktree of the cloned Darling source inside this proposal's workspace."; return result; }
-    QRegularExpression repo("^VibeDarling/[A-Za-z0-9_.-]+$"), head("^([A-Za-z0-9_.-]+):([A-Za-z0-9][A-Za-z0-9_./-]*)$"), branch("^[A-Za-z0-9][A-Za-z0-9_./-]*$");
-    const auto selectedHead = head.match(fields.value("head").toString());
-    if (!repo.match(fields.value("repo").toString()).hasMatch() || !selectedHead.hasMatch() || !branch.match(fields.value("base").toString()).hasMatch()) { result.error = "Use a VibeDarling target repository, an explicit base branch and owner:branch head."; return result; }
-    QString git = QStandardPaths::findExecutable("git"); bool ok;
-    auto run = [&](const QStringList &args) { return query(git, QStringList{"-C", source} + args, &ok); };
-    const QString dirty = run({"status", "--porcelain"});
-    if (!ok || !dirty.isEmpty()) { result.error = "Commit and review the source changes in a clean independent clone first."; return result; }
-    if (run({"symbolic-ref", "--short", "HEAD"}) != selectedHead.captured(2) || !ok) { result.error = "Proposal head must match the source clone's current branch."; return result; }
-    result.commit = run({"rev-parse", "HEAD"});
-    if (!ok || result.commit.isEmpty()) { result.error = "Cannot identify source commit."; return result; }
-    QFile verification(LauncherTroubleshooting::verificationFile(workspace, result.commit));
-    const auto verified = verification.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(verification.readAll()).object() : QJsonObject();
-    if (!verified.value("verified").toBool() || verified.value("mac").toString() != LauncherTroubleshooting::verificationMac(workspace, result.commit, true)) { result.error = "No PR is offered until the fix is verified: the launcher has not run the app successfully with this patch in the imported prefix."; return result; }
-    if (verified.value("proposalCommit").toString() != result.commit) { result.error = "The patch changed after it was verified. Verify the current commit before offering a PR."; return result; }
-    const QString range = fields.value("base").toString() + "...HEAD";
-    const QString numbers = run({"diff", "--numstat", "--no-ext-diff", "--no-textconv", range});
-    if (!ok || numbers.isEmpty() || QRegularExpression("(^|\\n)-\\t").match(numbers).hasMatch()) { result.error = "Proposal must contain source changes and no binary patches."; return result; }
-    result.patch = run({"diff", "--no-ext-diff", "--no-textconv", range});
-    if (!ok || result.patch.isEmpty()) result.error = "Cannot read the complete proposed source patch.";
-    result.fields.insert("source", source);
+PrProposal LauncherTroubleshooting::reviewProposal(const QString &) {
+    PrProposal result; result.error = ProposalsOff;
     return result;
 }
 RecoveryChoices LauncherTroubleshooting::recoveryChoices() {
@@ -530,35 +453,5 @@ void TroubleshootingDialog::reviewIssue() {
     auto *close = new QPushButton("Close"); layout->addWidget(close); connect(close, &QPushButton::clicked, dialog, &QDialog::reject); dialog->show();
 }
 void TroubleshootingDialog::loadProposal(const QString &file) {
-    if (!authenticated) { status->setText("Authenticate GitHub CLI before reviewing a PR for submission."); return; }
-    auto *watcher = new QFutureWatcher<PrProposal>(this); review->setEnabled(false); status->setText("Checking the completed source patch…");
-    connect(watcher, &QFutureWatcher<PrProposal>::finished, this, [this, watcher] {
-        const auto proposal = watcher->result(); watcher->deleteLater(); review->setEnabled(authenticated);
-        if (!proposal.valid()) { status->setText(proposal.error); return; }
-        QDialog dialog(this); dialog.setObjectName("prApprovalDialog"); dialog.setWindowTitle("Review completed PR and source patch"); dialog.resize(900, 700); QVBoxLayout layout(&dialog);
-        QTextEdit text; text.setReadOnly(true); text.setPlainText(QString::fromUtf8(QJsonDocument(proposal.fields).toJson()) + "\nLocal commit: " + proposal.commit + "\n\nComplete source patch:\n" + proposal.patch); layout.addWidget(&text);
-        QPushButton approve("Approve completed draft and submit PR"); approve.setObjectName("approveCompletedPr"); layout.addWidget(&approve); connect(&approve, &QPushButton::clicked, &dialog, &QDialog::accept);
-        QPushButton cancel("Cancel"); layout.addWidget(&cancel); connect(&cancel, &QPushButton::clicked, &dialog, &QDialog::reject);
-        if (dialog.exec() == QDialog::Accepted) submitProposal(proposal);
-    });
-    watcher->setFuture(QtConcurrent::run([file] { return LauncherTroubleshooting::reviewProposal(file); }));
-}
-void TroubleshootingDialog::submitProposal(const PrProposal &proposal) {
-    if (!authenticated) return;
-    const auto fields = proposal.fields;
-    const auto head = fields.value("head").toString().split(':');
-    const QString fork = head[0] + '/' + fields.value("repo").toString().section('/', 1);
-    auto *check = new QProcess(this); status->setText("Verifying the published head matches the reviewed commit…");
-    connect(check, &QProcess::finished, this, [this, check, proposal, fields](int code, QProcess::ExitStatus exit) {
-        const QString published = QString::fromUtf8(check->readAllStandardOutput()).trimmed(); check->deleteLater();
-        if (exit != QProcess::NormalExit || code != 0 || published != proposal.commit) { status->setText("Published head does not match the reviewed patch. Publish the reviewed branch separately after explicit approval, then review the proposal again. No PR submitted."); return; }
-        auto *body = new QTemporaryFile; if (!body->open()) { delete body; status->setText("Cannot prepare approved PR body."); return; }
-        body->write(fields.value("body").toString().toUtf8()); body->flush();
-        auto *submit = new QProcess(this); review->setEnabled(false);
-        connect(submit, &QProcess::finished, this, [this, submit, body](int code, QProcess::ExitStatus exit) { status->setText(exit == QProcess::NormalExit && code == 0 ? "PR submitted: " + QString::fromUtf8(submit->readAllStandardOutput()).trimmed() : "PR submission failed: " + QString::fromUtf8(submit->readAllStandardError()).trimmed()); submit->deleteLater(); delete body; review->setEnabled(authenticated); });
-        connect(submit, &QProcess::errorOccurred, this, [this, submit, body](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) { status->setText("Cannot start GitHub CLI PR submission."); review->setEnabled(authenticated); delete body; submit->deleteLater(); } });
-        submit->start(gh, {"pr", "create", "--repo", fields.value("repo").toString(), "--base", fields.value("base").toString(), "--head", fields.value("head").toString(), "--title", fields.value("title").toString(), "--body-file", body->fileName()});
-    });
-    connect(check, &QProcess::errorOccurred, this, [this, check](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) { status->setText("Cannot start GitHub CLI; no PR submitted."); check->deleteLater(); } });
-    check->start(gh, {"api", "repos/" + fork + "/commits/" + QString::fromLatin1(QUrl::toPercentEncoding(head[1])), "--jq", ".sha"});
+    status->setText(LauncherTroubleshooting::reviewProposal(file).error);
 }
