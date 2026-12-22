@@ -10,6 +10,8 @@ namespace FixRun {
 // darlinghq/<repo> proposed for a missing library. A guess: the user confirms or changes it before the run.
 QString proposedRepo(const QString &library);
 bool validRepo(const QString &repo);
+// Why a repository of this size should not be cloned into folder; empty when there is room.
+QString spaceProblem(const QString &folder, qint64 repoBytes);
 struct Source { QString workspace, cleanClone, base, error; };
 // Updates the launcher's own clone of repo and makes a new workspace holding the report and that source.
 // Blocks and uses the network: run it off the GUI thread. url exists for tests; empty means github.com.

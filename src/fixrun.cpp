@@ -8,19 +8,28 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QStandardPaths>
+#include <QStorageInfo>
 #include <QUuid>
+#include <csignal>
+#include <unistd.h>
 
 namespace {
 // The user's own git configuration applies (proxy, CA): these repositories are the launcher's, not the agent's.
+// Polled, so that a cancel stops a long clone or lookup. Its own process group: a clone's transport helper is
+// a child of git and would go on downloading.
+void runPolled(QProcess &process, const QString &program, const QStringList &args, const std::function<bool()> &cancelled, int seconds) {
+    process.setChildProcessModifier([] { ::setpgid(0, 0); });
+    process.start(program, args);
+    for (int waited = 0; !process.waitForFinished(200) && process.state() != QProcess::NotRunning; ++waited)
+        if ((cancelled && cancelled()) || waited > 5 * seconds) { ::kill(-pid_t(process.processId()), SIGKILL); process.waitForFinished(5000); break; }
+}
 bool git(const QStringList &args, const std::function<bool()> &cancelled, QString *error, QByteArray *out = nullptr) {
     QProcess process;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("GIT_TERMINAL_PROMPT", "0");
     process.setProcessEnvironment(env);
-    process.start("git", QStringList{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"} + args);
-    // Polled, so that a cancel stops a long clone. Half an hour at most.
-    for (int waited = 0; !process.waitForFinished(200) && process.state() != QProcess::NotRunning; ++waited)
-        if ((cancelled && cancelled()) || waited > 5 * 60 * 30) { process.kill(); process.waitForFinished(5000); break; }
+    runPolled(process, "git", QStringList{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"} + args, cancelled, 30 * 60);
     if (cancelled && cancelled()) { *error = "Cancelled."; return false; }
     if (process.error() == QProcess::FailedToStart || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
         *error = "git failed: " + QString::fromUtf8(process.readAllStandardError()).trimmed().right(300);
@@ -34,6 +43,22 @@ bool privateDir(const QString &path) {
     return QDir().mkpath(path) && !QFileInfo(path).isSymLink()
         && QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
 }
+// What GitHub says the repository takes, in bytes; 0 when it cannot say.
+qint64 repositoryBytes(const QString &repo, const std::function<bool()> &cancelled) {
+    QProcess process;
+    runPolled(process, QStandardPaths::findExecutable("gh"), {"api", "repos/" + repo, "--jq", ".size"}, cancelled, 30);
+    if (process.error() == QProcess::FailedToStart || process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) return 0;
+    return process.readAllStandardOutput().trimmed().toLongLong() * 1024;
+}
+}
+
+QString FixRun::spaceProblem(const QString &folder, qint64 repoBytes) {
+    constexpr qint64 Spare = 3LL << 30;
+    const qint64 free = QStorageInfo(folder).bytesAvailable();
+    if (free >= 0 && free - Spare >= repoBytes) return {};
+    const auto gb = [](qint64 bytes) { return QString::number(double(bytes) / (1 << 30), 'f', 1) + " GB"; };
+    return "Not enough free space for the source: " + (repoBytes > 0 ? "the repository takes about " + gb(repoBytes) + " and " : QString())
+        + "3 GB must stay spare, but " + (free < 0 ? QString("the free space cannot be read") : "only " + gb(free) + " is free") + " in " + folder + ".";
 }
 
 QString FixRun::proposedRepo(const QString &library) {
@@ -61,7 +86,11 @@ FixRun::Source FixRun::prepare(const QString &repo, const QByteArray &report, co
         QLockFile lock(source.cleanClone + ".lock");
         lock.setStaleLockTime(0);
         if (!lock.tryLock(0)) return failed("Another fix is updating the source of " + repo + ". Try again when its agent has started.");
-        if (!QFileInfo::exists(source.cleanClone)) {
+        const bool cloned = QFileInfo::exists(source.cleanClone);
+        // An existing clone still needs room to fetch into and for the workspace.
+        const qint64 bytes = cloned || !url.isEmpty() ? 0 : repositoryBytes(repo, cancelled);
+        if (const QString full = spaceProblem(clones, bytes); !full.isEmpty()) return failed(full);
+        if (!cloned) {
             // Cloned under another name, so that an interrupted clone is never taken for a complete one.
             const QString partial = source.cleanClone + ".partial";
             QDir(partial).removeRecursively();

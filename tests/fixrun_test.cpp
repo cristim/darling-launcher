@@ -2,9 +2,11 @@
 #include "agentharvest.h"
 #include "fixrun.h"
 #include <QDir>
+#include <QLockFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <csignal>
 
 namespace {
 QByteArray git(const QString &dir, const QStringList &args) {
@@ -64,6 +66,60 @@ private slots:
         QVERIFY(!FixRun::prepare("darlinghq/absent", "{}", {}, home.path() + "/nowhere").error.isEmpty());
         QVERIFY(!FixRun::prepare("darlinghq/absent", "{}", [] { return true; }, home.path() + "/nowhere").error.isEmpty());
         QVERIFY(!QFileInfo::exists(clean + "/absent") && !QFileInfo::exists(clean + "/absent.partial"));
+    }
+
+    void cancellingACloneAlsoEndsItsHelpers() {
+        QTemporaryDir bin;
+        const QString pidFile = bin.path() + "/helper";
+        QFile git(bin.path() + "/git");
+        QVERIFY(git.open(QIODevice::WriteOnly));
+        // Stands for git with its transport helper: the helper must not outlive the cancel.
+        git.write("#!/bin/sh\n/usr/bin/sleep 60 &\necho $! > '" + pidFile.toUtf8() + "'\nwait\n");
+        git.close();
+        QVERIFY(git.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto path = qgetenv("PATH");
+        const auto restore = qScopeGuard([=] { qputenv("PATH", path); });
+        qputenv("PATH", bin.path().toUtf8() + ':' + path);
+        auto helper = [&] { QFile f(pidFile); return f.open(QIODevice::ReadOnly) ? pid_t(f.readAll().trimmed().toInt()) : pid_t(0); };
+        QVERIFY(!FixRun::prepare("darlinghq/slow", "{}", [&] { return helper() > 0; }, "unused").error.isEmpty());
+        QVERIFY(helper() > 0);
+        QTRY_VERIFY(::kill(helper(), 0) != 0);
+    }
+
+    void oneUpdateOfARepositoryAtATime() {
+        const QString clones = home.path() + "/.darling-launcher/clean";
+        QVERIFY(QDir().mkpath(clones));
+        QLockFile held(clones + "/busy.lock");
+        QVERIFY(held.tryLock(0));
+        QVERIFY(FixRun::prepare("darlinghq/busy", "{}", {}, "unused").error.startsWith("Another fix"));
+    }
+
+    void refusesToCloneWithoutRoom() {
+        const QString problem = FixRun::spaceProblem(home.path(), 1LL << 60);
+        QVERIFY2(problem.contains("about 1073741824.0 GB") && problem.contains("3 GB") && problem.contains("is free"), qPrintable(problem));
+    }
+
+    void asksGitHubForTheSizeAndCanBeCancelledMeanwhile() {
+        QTemporaryDir bin;
+        auto script = [&](const char *name, const QByteArray &body) {
+            QFile file(bin.path() + '/' + name);
+            return file.open(QIODevice::WriteOnly) && file.write("#!/bin/sh\n" + body + "\n") > 0
+                && file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        };
+        const auto path = qgetenv("PATH");
+        const auto restore = qScopeGuard([=] { qputenv("PATH", path); });
+        qputenv("PATH", bin.path().toUtf8() + ':' + path);
+        // A failing git, so that nothing can reach the network whatever the space check says.
+        QVERIFY(script("git", "exit 1"));
+        QVERIFY(script("gh", "echo 1073741824")); // KB, as GitHub reports it: 1 TB
+        const QString full = FixRun::prepare("darlinghq/huge", "{}", {}).error;
+        QVERIFY2(full.contains("about 1024.0 GB"), qPrintable(full));
+
+        const QByteArray asked = (bin.path() + "/asked").toUtf8();
+        QVERIFY(script("gh", "echo > '" + asked + "'; /usr/bin/sleep 60"));
+        QElapsedTimer timer; timer.start();
+        QVERIFY(!FixRun::prepare("darlinghq/slowgh", "{}", [&] { return QFileInfo::exists(QString::fromUtf8(asked)); }).error.isEmpty());
+        QVERIFY2(timer.elapsed() < 10000, qPrintable(QString::number(timer.elapsed())));
     }
 
     void savesThePatchOutsideTheWorkspace() {
