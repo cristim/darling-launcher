@@ -102,6 +102,19 @@ class ServerTest(test_job.Fixture):
         self.assertEqual((data["removed"]["count"], data["added"]["count"]), (150, 151))
         self.assertTrue(10 < len(data["removed"]["rows"]) == len(data["added"]["rows"]) < 100)
 
+    def test_every_result_of_the_largest_run_can_be_paged_to(self):
+        run, lock = rundir.create(self.top + "/data", {})
+        apps = [{"id": f"app{n}", "status": "exited", "context": ["x" * 2000] * 20, "env": {"MY_VAR": "y" * 500}} for n in range(128)]
+        run.write_state({"state": "done", "arms": [{"name": f"arm{n}", "apps": apps} for n in range(8)]})
+        os.close(lock)
+        session, seen, offset = self.server(allow="0"), [], 0
+        while offset is not None:
+            data = self.ok(session, "run_apps_status", {"run_id": run.id, "offset": offset, "limit": 50})
+            seen += [f"{app['arm']}/{app['id']}" for app in data["apps"]]
+            offset = data["next_offset"]
+        self.assertEqual((data["total_apps"], len(set(seen)), seen[-1]), (1024, 1024, "arm7/app127"))
+        self.assertEqual(len(self.ok(session, "run_apps_status", {"run_id": run.id, "offset": 1023})["apps"]), 1)
+
     def test_refusals_start_nothing(self):
         request = self.raw([("a", "true", {})])
         locked, session = self.server(allow="0"), self.server()

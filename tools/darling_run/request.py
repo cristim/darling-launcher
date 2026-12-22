@@ -9,7 +9,7 @@ from . import evidence, fields, nightly, paths, verdict
 from .fields import RequestError
 
 MAX_REQUEST_BYTES = 256 * 1024
-MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 64, 8, 64, 64, 16, 16
+MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 128, 8, 64, 64, 16, 16
 MAX_REQUIRE, MAX_COUNT = 8, 100_000
 MAX_FILES = 16
 SIZE_RE = re.compile(r"[1-9]\d{2,3}x[1-9]\d{2,3}")

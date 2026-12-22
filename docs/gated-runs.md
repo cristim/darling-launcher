@@ -218,7 +218,8 @@ The install's `darling shutdown` must be scoped to one container; older ones may
 `darlingserver` of your user and are refused, both at submission and again before a start. It is
 recognised by a message of one of the two VibeDarling implementations (28d50dc08, c93bbd47b).
 
-A run is one batch: its apps run in turn under one hold of the gate, with core dumps off. A
+A run is one batch: its apps run in turn under one hold of the gate, with core dumps off; a shared session pauses
+2 s between apps. A
 request whose `bound_s` values, summed over all apps and arms, exceed `limits.max_run_s`
 (default 5400) is refused; split it into several requests. Setup time and pauses between apps
 are not counted. The tool knows nothing about queues: a site that has one points `gate.argv`
@@ -228,8 +229,9 @@ The gate must run the job as its own descendant (not through `systemd-run` or `s
 It holds the slot's locks, so when any process of it goes away while the job runs, the job
 stops, tears down its own session and ends `failed`.
 
-Limits: 64 apps and 8 arms; `bound_s` 10 to 3600; `max_wait_s` at least 1; a session may take the sum of
-`bound_s` + 5 s plus 300 s, after which the whole run ends `partial`; an `expect` pattern is at
+Limits: 128 apps and 8 arms, and 256 KiB for the whole request (with many settings per app, that is reached
+first); `bound_s` 10 to 3600; `max_wait_s` at least 1; a session may take the sum of `bound_s` + 5 s plus 300 s,
+after which the whole run ends `partial`; an `expect` pattern is at
 most 200 characters and is stopped after 5 s. `run_apps_status` returns as many apps as fit
 (follow `next_offset`) and shortens long strings and lists; the run directory has everything.
 The MCP server is not installed by CMake: register the checkout's `tools/launcher-mcp.py`,

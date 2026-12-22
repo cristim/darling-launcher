@@ -115,7 +115,7 @@ def tools(tool_type, error_type, require_actions, confirm_property, read_only_no
         tool_type("run_apps_status", "Run status",
                   read_only_note + "State of a run: waiting (with the gate's reason), running, done, invalid, partial, failed, cancelled or "
                   "lost; then per-app results, paged with offset and limit (next_offset).",
-                  {"run_id": run_id, "offset": {"type": "integer", "minimum": 0, "maximum": 1000},
+                  {"run_id": run_id, "offset": {"type": "integer", "minimum": 0, "maximum": request.MAX_APPS * request.MAX_ARMS - 1},
                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
                   ["run_id"], status, True, {"run_id": {"type": "string"}, "state": {"type": "string"}, "apps": {"type": "array"}}),
         tool_type("run_apps_cancel", "Cancel a run",

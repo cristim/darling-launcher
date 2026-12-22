@@ -73,6 +73,14 @@ class RequestTest(unittest.TestCase):
         for path in (self.top + "/out/tool", self.top + "/over/lib/absent", self.top + "/over/lib", "relative"):
             self.refused("files.path must be an existing file", app={"files": [{**item, "path": path}]})
 
+    def test_128_apps_with_settings_fit_in_one_request(self):
+        item = {"path": self.top + "/over/lib/a.dylib", "sha256": "a" * 64}
+        settings = {"env": {"MY_VAR": "v" * 200}, "prepend": {"framework": [self.top + "/over/fw"]}, "files": [item] * 3,
+                    "expect_loaded": [{"name": "a.dylib", "path": item["path"]}], "expect": {"regex": "RESULT (\\w+)", "want": "PASS"}}
+        apps = [{"id": f"app{n}", "exe": self.top + "/apps/tool", "bound_s": 40, **settings} for n in range(128)]
+        self.assertEqual(len(self.check(apps=apps)["apps"]), 128)
+        self.refused("1 to 128", apps=apps + [{**apps[0], "id": "one-more"}])
+
     def test_defaults(self):
         result = self.check()
         self.assertEqual((result["dprefix"], result["max_wait_s"], result["collect_missing"]),
@@ -227,7 +235,7 @@ class RequestTest(unittest.TestCase):
                 ("keyed by app id", {"arm": {"expect_loaded": {"zz": []}}}),
                 ("must be an object", {"display": []}), ("display.mode", {"display": {"mode": "x"}}),
                 ("display.size", {"display": {"size": "1x1"}}), ("headless", {"display": {"mode": "none", "screenshots": True}}),
-                ("session", {"arm": {"session": "x"}}), ("list of 1", {"apps": []}), ("list of 1", {"apps": [app] * 65}),
+                ("session", {"arm": {"session": "x"}}), ("list of 1", {"apps": []}), ("list of 1", {"apps": [app] * 129}),
                 ("unique name", {"apps": [app, app]}), ("unique name", {"app": {"id": "a..b"}}),
                 ("unique name", {"arms": [{"name": "x"}, {"name": "x"}]}), ("list of 1", {"arms": []}),
                 ("list of 1", {"arms": [{"name": str(i)} for i in range(9)]}),
