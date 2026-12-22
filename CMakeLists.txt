@@ -221,7 +221,7 @@ endif()
 qt_add_resources(darling-launcher runtime_builder PREFIX "/launcher" FILES tools/all-vibedarling-pr-prefix.py)
 qt_add_resources(launcher-gui-tests test_runtime_builder PREFIX "/launcher" FILES tools/all-vibedarling-pr-prefix.py)
 
-target_sources(launcher_core PRIVATE src/nightlies.cpp src/nightliescli.cpp)
+target_sources(launcher_core PRIVATE src/nightlies.cpp src/nightliescli.cpp src/nightlydownload.cpp)
 target_link_libraries(launcher_core PUBLIC Qt6::Network)
 add_executable(launcher-nightlies-tests tests/nightlies_test.cpp)
 target_link_libraries(launcher-nightlies-tests PRIVATE launcher_core Qt6::Test)
