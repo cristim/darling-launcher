@@ -205,7 +205,7 @@ session trash moves without overwriting an existing app; copies remain recoverab
 on disk after closing the launcher. The macOS source is never deleted.
 
 Before launching an app, choose recovery actions for missing dependencies: private
-macOS library imports or an issue draft (background AI fixing is off for now). Recovery
+macOS library imports or an issue draft, or a sandboxed background fix. Recovery
 preferences appear again for every failed launch unless remembered,
 including process startup errors and failures without a diagnosed dependency.
 Library retries within that attempt reuse its accepted choices.
@@ -233,10 +233,13 @@ for central triage. The target is fixed. The authenticated GitHub account
 is used only after **Approve completed issue and submit**. Saving or selecting a
 report option alone never submits it.
 
-**Background fixing is off for now**: a background agent was not sandboxed, so what it
-built or ran had your full rights. The choices for it are disabled, and neither the popup
-nor Settings starts an agent in the background. The clean-room pipeline still can, after
-your consent and without a shell; its window says that it is no sandbox. The popup detects installed Claude, Codex and OpenCode CLIs;
+**Background fixes run in a sandbox** (claude, codex or agy; opencode is refused, its
+database holds every provider's credentials). You confirm the `darlinghq` repository,
+existing issues and PRs are searched, and the agent then works in a new folder under
+`source-fixes/` with a copy of the launcher's own clone. It can write only there and
+reach only its model service. A run that was cancelled, timed out or ran out of memory
+says so and yields no patch. Where bubblewrap cannot sandbox, the choices are disabled
+and say why. The popup detects installed Claude, Codex and OpenCode CLIs;
 after you approve the displayed data, **Start selected agent** creates an independent
 workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a
 terminal. No Apple payloads are attached. Tools keep their configured authentication and

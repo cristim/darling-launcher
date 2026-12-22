@@ -49,15 +49,14 @@ issue review, and background AI checkboxes. Move main-window failure details and
 workaround explanations into this popup. Keep imports bound to the originating
 prefix and source; a stalled launch requires an explicit prefix shutdown before
 retry. A report checkbox prepares a completed editable draft; only its explicit
-approval submits via authenticated gh. Background CLI jobs are off (see below); when
-they return they use batch interfaces, new workspaces and private logs.
+approval submits via authenticated gh. Background CLI jobs run sandboxed (see below) and use batch interfaces, new workspaces and private logs.
 Test automatic popup/deduplication, all-checkbox actions, consent, issue cancellation
 and approval, background lifecycle, missing tools and prefix changes. Run the actual
 GUI with existing read-only mounts; never start real agents or submit real reports
 as part of verification.
 
 Pre-launch recovery preferences: ask before each manual launch unless the user
-remembers import/report choices (background AI is off); Settings edits the same stored
+remembers import/report/background AI choices; Settings edits the same stored
 choices. Retries inherit the original choices. AI consent explicitly covers future
 loader/path provenance; issue/PR drafts always require their own completed-draft
 approval. Never start a different agent if the remembered one is unavailable.
@@ -87,8 +86,8 @@ at darlinghq/darling; display the target read-only. Verify exact target/body wit
 fake gh and retain separate approval of completed issue and PR drafts.
 
 Multi-library recovery: keep one accepted action set throughout automatic dependency
-retries. Resolve libraries in loader order; no background AI job starts for them while
-that is off. Manual
+retries. Resolve libraries in loader order; each new missing library asks for its
+own background fix once. Manual
 popup action selection applies to subsequent dependencies too. Group reporting into
 one central issue draft that tracks the chain; preserve user edits, mark stale drafts
 and require explicit refresh/review before submitting changed provenance.
@@ -138,16 +137,15 @@ prefix is ready; a desktop notification (notify-send) and the window reappear wh
 failed. Scan/Stop/Brewfile buttons sit below the panels; the app lists have a Size column and
 clickable Name/Size headers (replacing the sort dropdown).
 
-Off for now: background agent runs, fix verification and PR proposals. A background agent
-was not sandboxed and the checks ran git in its folder. They come back with sandboxed runs and
-a patch taken without running git there; only the terminal way starts an agent until then.
+Background fixes: only through AgentRun::sandboxed(). Fix verification and PR proposals stay off
+until the patch can be verified from a clean clone.
 
 Runtime choice: the launcher uses only the runtime it built (under <data>/workspaces) or one
 the user adopts explicitly; an installed /usr or /opt darling is not adopted automatically.
 Agent access: the agent works in the imported prefix through launcher-written scripts in
 <data>/agent-tools/<id> (run-in-prefix.sh, build.sh, deploy.sh with backup/change log); its
 source is a git worktree on <data>/sources/vibedarling; Claude gets a narrow tool allowlist.
-This describes background runs, which are off: there are no verification records now. Tests use an isolated lock
+Those scripts serve the terminal agent only; there are no verification records now. Tests use an isolated lock
 directory (DARLING_LAUNCHER_LOCK_DIR) so they never wait on other sessions' builds.
 
 Prefix maintenance: Verify, Repair and Darling icon buttons sit beside the Stop and Trash buttons.
