@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# usage, on a throwaway runner, in this order: nightly.sh install <darling-launcher> | boot | programs |
+# tamper <darling-launcher>. Installs the newest darlinghq nightly for this user and runs it.
+set -euo pipefail
+shopt -s inherit_errexit
+
+data=$HOME/.darling-launcher work=$HOME/nightly-ci
+die() { echo "::error::nightly: $*" >&2; exit 1; }
+proved() { echo "PROVED: $*"; }
+nightly_id() { cat "$work/id"; }
+root() { echo "$data/runtimes/$(nightly_id)/opt/darling"; }
+
+install_newest() {
+	local launcher=$1 build result dir
+	mkdir -p "$work"
+	build=$("$launcher" nightly list --json --limit 20 |
+		jq -er '[.data.builds[] | select(.complete and (.tooOld | not))] | max_by(.date).id')
+	echo "$build" > "$work/id"
+	result=$("$launcher" nightly install "$build" --json) || die "install failed: $result"
+	dir=$data/runtimes/$build
+	[[ -x $dir/opt/darling/bin/darling ]] || die "no bin/darling in $build"
+	[[ -s $data/runtimes/$build.manifest ]] || die "$build has no manifest"
+	jq -e '.manifest_sha256 | test("^[0-9a-f]{64}$")' "$dir/nightly-receipt.json" > /dev/null || die "the receipt names no manifest"
+	[[ ! -u $dir/opt/darling/bin/darling ]] || die "bin/darling is setuid"
+	proved "installed $build as uid $UID, manifest $(wc -c < "$data/runtimes/$build.manifest") bytes, receipt $(jq -c '{commit, manifest_sha256}' "$dir/nightly-receipt.json")"
+}
+
+# The run engine starts guests only through a gate; a runner has nothing to wait for. $1: further app_roots.
+configure() {
+	mkdir -p "$HOME/.config/cristim" "$work/slot" "$work/apps"
+	chmod go-w "$HOME/.config" "$HOME/.config/cristim"
+	jq -n --arg work "$work" --arg runtimes "$data/runtimes" --arg system "$(root)/libexec/darling" '{
+		gate: {argv: ["/usr/bin/bash", "-c", "shift; exec \"$@\"", "gate", "{slot}"]},
+		slot_roots: [$work], install_roots: [$runtimes], app_roots: [$system, ($work + "/apps")]}' \
+		> "$HOME/.config/cristim/darling-launcher-run.json"
+	chmod 600 "$HOME/.config/cristim/darling-launcher-run.json"
+}
+
+# run <request json>: prints the state of the finished run
+run() {
+	local out id rc=0
+	out=$(DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 python3 -I tools/darling-run.py start - --confirm --wait <<< "$1") || rc=$?
+	echo "$out" >&2
+	id=$(head -1 <<< "$out")
+	((rc == 0)) || { cat "$data/runs/$id"/{supervisor,gate}.log >&2 || :; die "the run $id did not end as done"; }
+	python3 -I tools/darling-run.py status "$id" --json
+}
+
+request() { # <apps json>
+	jq -n --arg slot "$work/slot" --arg install "$(root)" --argjson apps "$1" \
+		'{slot: $slot, install: $install, apps: $apps, max_wait_s: 60, display: {mode: "none"}}'
+}
+
+boot() {
+	local state exe
+	configure
+	exe=$(root)/libexec/darling/usr/bin/sw_vers
+	[[ -x $exe ]] || die "the nightly has no usr/bin/sw_vers"
+	[[ ! -e $work/slot/dprefix ]] || die "the prefix exists already"
+	state=$(run "$(request "$(jq -n --arg exe "$exe" \
+		'[{id: "sw_vers", exe: $exe, bound_s: 120, expect: {regex: "^ProductName:", want: "ProductName:"}}]')")")
+	cat "$(jq -r '.arms[0].apps[0].log' <<< "$state")"
+	[[ -d $work/slot/dprefix/private/etc ]] || die "the prefix was not initialized"
+	jq -e '.state == "done" and .arms[0].apps[0].status == "passed" and .arms[0].apps[0].rc == 0' <<< "$state" > /dev/null ||
+		die "sw_vers did not pass: $(jq -c '.arms' <<< "$state")"
+	# "checked" once the run engine compares the files with the manifest (branch feat/runtime-files-check).
+	jq -e '.install.runtime_files == "unchecked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
+	proved "first boot in an empty prefix, $(jq -c '{state, app: .arms[0].apps[0] | {id, status, rc}, install: .install | {version, runtime_files}}' <<< "$state")"
+}
+
+programs() {
+	local state got system exe=$work/apps/probe
+	system=$(root)/libexec/darling
+	# No SDK: declare the one function used, and link against the nightly's own libSystem.
+	cat > "$work/probe.c" <<-'END'
+		long write(int, const void *, unsigned long);
+		int main(int argc, char **argv) {
+		    char how = argc > 1 ? argv[1][0] : 0;
+		    write(1, "probe ran\n", 10);
+		    if (how == 'c') *(volatile int *)0 = 1;
+		    return how == '3' ? 3 : 0;
+		}
+	END
+	clang -target x86_64-apple-macos11 -ffreestanding -c "$work/probe.c" -o "$work/probe.o"
+	ld64.lld -arch x86_64 -platform_version macos 11.0 11.0 -syslibroot "$system" -lSystem -o "$exe" "$work/probe.o"
+	chmod +x "$exe"
+	state=$(run "$(request "$(jq -n --arg exe "$exe" \
+		'[["exit0", "0"], ["exit3", "3"], ["crash", "crash"]] | map({id: .[0], exe: $exe, args: [.[1]], bound_s: 60})')")")
+	got=$(jq -r '.arms[0].apps[] | "\(.id) \(.status) rc=\(.rc) signal=\(.crash.signal? // "-")"' <<< "$state")
+	echo "$got"
+	while read -r log; do grep -qx 'probe ran' "$log" || { cat "$log"; die "the program did not run: $log"; }; done \
+		< <(jq -r '.arms[0].apps[].log' <<< "$state")
+	jq -e '[.arms[0].apps[] | [.status, .rc]] == [["exited", 0], ["exited", 3], ["crashed", 139]]' <<< "$state" > /dev/null ||
+		die "wrong results: $got"
+	proved "compiled C program: ${got//$'\n'/; }"
+}
+
+tamper() {
+	local launcher=$1 prefix=$work/use-prefix file=usr/bin/sw_vers path result rc=0 byte
+	path=$(root)/libexec/darling/$file
+	use() { "$launcher" nightly use "$(nightly_id)" --prefix "$prefix" --json; }
+	stop() { DPREFIX=$prefix DARLING_ROOTLESS=1 timeout 60 "$(root)/bin/darling" shutdown; }
+	# first the untouched nightly is accepted, so that the refusal below is about the change
+	result=$(use) || die "nightly use refused the untouched nightly: $result"
+	stop
+	[[ -f $path && ! -L $path && -w $path ]] || die "cannot change $file in place"
+	byte=$(tail -c1 "$path" | od -An -tu1 | tr -d ' ')
+	printf '%b' "\\x$(printf %02x $((byte ^ 1)))" | dd of="$path" bs=1 seek=$(($(stat -c %s "$path") - 1)) conv=notrunc status=none
+	result=$(use) || rc=$?
+	echo "$result"
+	((rc == 3)) || die "nightly use ended with $rc, not with a refusal, after a byte of $file changed"
+	jq -e --arg file "$file was changed" '.error.code == "refused" and (.error.message | contains($file))' <<< "$result" > /dev/null ||
+		die "the refusal does not name $file"
+	proved "one byte of $file changed: $(jq -c .error <<< "$result")"
+}
+
+case ${1:-} in
+install) install_newest "$2" ;;
+boot) boot ;;
+programs) programs ;;
+tamper) tamper "$2" ;;
+*) die "unknown command: ${1:-}" ;;
+esac
