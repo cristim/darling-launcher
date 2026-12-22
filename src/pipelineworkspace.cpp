@@ -212,6 +212,7 @@ QString PipelineWorkspace::importTrace(const QString &path) const {
     QString result = makePrivateDir(research, "trace");
     const int trace = result.isEmpty() ? ::openat(research, "trace", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
     if (result.isEmpty()) result = trace < 0 ? "cannot open research/trace" : writeNew(trace, "T0.jsonl", data);
+    if (result.isEmpty()) placed.insert("research/trace/T0.jsonl", sha256(data));
     if (trace >= 0) ::close(trace);
     ::close(research);
     return result;
@@ -230,9 +231,14 @@ QString PipelineWorkspace::deliver(const HandoffStore::Release &release, const Q
     QString result = makePrivateDir(dir, "inputs");
     const int inputs = result.isEmpty() ? ::openat(dir, "inputs", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
     if (result.isEmpty()) result = inputs < 0 ? "cannot open " + stage + "/inputs" : writeNew(inputs, release.name, data);
+    if (result.isEmpty()) placed.insert(stage + "/inputs/" + release.name, release.sha256);
     if (inputs >= 0) ::close(inputs);
     ::close(dir);
     return result;
+}
+bool PipelineWorkspace::placedByLauncher(const QString &stage, const QString &rel) const {
+    const QString want = placed.value(stage + '/' + rel);
+    return !want.isEmpty() && hashPath(local(root + '/' + stage + '/' + rel)) == want;
 }
 QString PipelineWorkspace::lockFor(const QString &stage) {
     const int rootFd = openPath(root);

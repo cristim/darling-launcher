@@ -37,6 +37,9 @@ case $mode in
   bominputs) out; d=$(printf '\357\273\277inputs'); mkdir "$d"; echo 'Notes: the function calls sub_1A2B first.' > "$d/01-research-to-spec.md" ;;
   strayfifo) out; mkfifo extra ;;
   straylink) out; ln -s /dev/null extra ;;
+  inputsnote) out; echo 'Notes: the function calls sub_1A2B first.' > inputs/x.md ;;
+  tracenote) out; echo 'Notes: the function calls sub_1A2B first.' > trace/x.md ;;
+  editinput) out; echo 'Notes: the function calls sub_1A2B first.' >> inputs/01-research-to-spec.md ;;
   hidesub) out; mkdir hide; echo 'private research notes' > hide/a.txt; chmod 000 hide ;;
   copyresearch) out; echo 'private research notes' > copy.md ;;
   r10mute) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 OUTPUT.md ;;

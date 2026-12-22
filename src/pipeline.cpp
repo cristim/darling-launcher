@@ -427,7 +427,7 @@ void MissingSymbolPipeline::stageExited(int code, QProcess::ExitStatus) {
         else if (S_ISDIR(e.mode)) continue;
         else if (!S_ISREG(e.mode)) reasons << rel + " is not a regular file or folder";
         // OUTPUT.md gets the full check with rule-level compliance reporting below.
-        else if (rel.startsWith("inputs/") || rel.startsWith("trace/") || rel == "OUTPUT.md") continue;
+        else if (rel == "OUTPUT.md" || ws.placedByLauncher(activeStage, rel)) continue;
         else if (const QString problem = scanFile(dir + '/' + rel); !problem.isEmpty()) reasons << rel + problem;
     }
     for (const QByteArray &u : unlisted) reasons << activeStage + (u.isEmpty() ? QString() : '/' + SafeFs::printableName(u)) + " is a folder the launcher cannot check";

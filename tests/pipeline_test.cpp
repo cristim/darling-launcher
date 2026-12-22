@@ -626,6 +626,19 @@ private slots:
         const auto recs = audit(r.ws);
         QVERIFY(std::any_of(recs.begin(), recs.end(), [&](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == "spec" && o.value("reason").toString().contains(reason); }));
     }
+    // Only what the launcher put in inputs/ and trace/, unchanged, goes unscanned.
+    void agentFilesBesideLauncherFilesAreScanned_data() {
+        QTest::addColumn<QString>("stage"); QTest::addColumn<QString>("mode"); QTest::addColumn<QString>("file");
+        QTest::newRow("new input") << "spec" << "inputsnote" << "inputs/x.md";
+        QTest::newRow("new trace file") << "research" << "tracenote" << "trace/x.md";
+        QTest::newRow("edited input") << "spec" << "editinput" << "inputs/01-research-to-spec.md";
+    }
+    void agentFilesBesideLauncherFilesAreScanned() {
+        QFETCH(QString, stage); QFETCH(QString, mode); QFETCH(QString, file); plan(stage + " 1 " + mode + "\n");
+        const auto r = run(); QCOMPARE(r.state, State::Done);
+        const auto recs = audit(r.ws);
+        QVERIFY(std::any_of(recs.begin(), recs.end(), [&](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == stage && o.value("reason").toString().contains(file + " contains disassembly"); }));
+    }
     void launcherNeverWritesThroughALinkTheAgentLeft() {
         QFile victim(fake + "/victim"); QVERIFY(victim.open(QIODevice::WriteOnly)); victim.write("keep"); victim.close();
         plan("spec 1 linkbrief\n"); // rejected (R6), so the launcher writes REJECTED.txt and a new BRIEF.md in that folder
