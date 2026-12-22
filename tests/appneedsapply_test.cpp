@@ -295,6 +295,130 @@ private slots:
         QCOMPARE(s.report.report.items.size(), AppNeeds::kMaxItems);
         QCOMPARE(s.offered(), QStringList{"data:langid"});
     }
+    void plantedTextNeverReachesTheTerminal() {
+        Setup s;
+        put(s.log, kLog.toUtf8());
+        const QByteArray data = qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME", QFile::encodeName(s.dir.path() + "/data"));
+        const auto restore = qScopeGuard([&] { data.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", data); });
+        QString out, err;
+        const auto run = [&](const QStringList &args) {
+            out.clear(); err.clear();
+            QTextStream o(&out), e(&err);
+            return depsMain(args, o, e);
+        };
+        const QStringList base{"import", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--log", s.log};
+        const QStringList volume{"--volume", s.volume};
+        QVERIFY(s.run(kLog));
+        // The guest writes libraries.json; its loader quotes the bad name in the error.
+        put(s.prefix + "/.darling-launcher/libraries.json",
+            "{\"version\":1,\"enabled\":true,\"libraries\":[{\"installName\":\"/usr/lib/x\\n\\u001b[2JTo agree\",\"id\":\"0\",\"enabled\":true,"
+            "\"source\":{\"kind\":\"volume\",\"cacheUUID\":\"\",\"toolVersion\":\"\",\"sha256\":\"\"}}]}");
+        QCOMPARE(run(base + volume + QStringList{"--executable", s.report.executable, "--agree", "library:" + kHydra}), 1);
+        QVERIFY2(out.contains("??[2JTo agree") && !out.contains(QChar(0x1b)) && !out.contains("\n[2J"), qPrintable(out));
+        QVERIFY(s.run(kLog, {"library:" + kHydra}));
+        QVERIFY(!s.item(kHydra).detail.contains(QChar(0x1b)) && !s.item(kHydra).detail.contains('\n'));
+        QCOMPARE(run(base + volume + QStringList{"--executable", s.report.executable, "--agree", "data:\x1b[2J", "--json"}), 1);
+        QVERIFY2(!err.contains(QChar(0x1b)) && !out.contains("\\u001b"), qPrintable(err + out));
+        QCOMPARE(run(base + QStringList{"--volume", s.dir.path() + "/v\x1b[2J"}), 3);
+        QVERIFY2(!out.contains(QChar(0x1b)) && out.contains("v?[2J (unavailable)") && out.contains("command is not printed"), qPrintable(out));
+    }
+    void storedVolumeBeatsAMountedOne() {
+        Setup s;
+        s.request.need.volume.clear();
+        s.request.mountedVolume = s.volume;
+        QVERIFY(s.agreeTo(kLog, {"data:langid"})); // nothing stored yet: the mounted one
+        QCOMPARE(s.copied(kLangidData), QByteArray("lang"));
+        const QString other = s.dir.path() + "/other";
+        QDir().mkpath(other + "/Applications"); put(other + kHydra, kMachO); put(other + "/System/Library/x");
+        QVERIFY(QFile::rename(s.volume, s.volume + ".away"));
+        s.request.mountedVolume = other;
+        QVERIFY(s.run(kLog, {"library:" + kHydra}));
+        QCOMPARE(s.report.volume, s.volume);
+        QCOMPARE(s.status(kHydra), QString("volume_unavailable"));
+        QVERIFY(s.item(kHydra).detail.contains(s.volume));
+        QCOMPARE(s.copied(kHydra), QByteArray("<none>"));
+    }
+    void unavailableVolumeIsStoredAsAnAbsolutePath() {
+        Setup s;
+        const QString here = QDir::currentPath();
+        const auto restore = qScopeGuard([&] { QDir::setCurrent(here); });
+        QVERIFY(QDir::setCurrent(s.dir.path()));
+        s.request.need.volume = "gone";
+        QVERIFY(s.agreeTo(kLog, {"data:langid"}));
+        QVERIFY(read(s.record()).contains((s.dir.path() + "/gone").toUtf8()));
+    }
+    void whatIsShownIsWhatIsChecked() {
+        Setup s;
+        put(s.volume + kHydra, kMachO + QByteArray(100000, 'm'));
+        QVERIFY(s.run(kLog));
+        const qint64 total = s.report.offers[0].bytes;
+        QVERIFY(total >= 2 * 100000 + 4096); // both copies of the library and its resources
+        QCOMPARE(s.report.offers[0].resources, QString("Hydra"));
+        s.request.freeBytes = [total](const QString &) { return total + FrameworkResources::Plan::kReserveBytes - 1; };
+        QVERIFY(s.run(kLog, {"library:" + kHydra}));
+        QCOMPARE(s.status(kHydra), QString("failed"));
+        QVERIFY(s.nothingCopied());
+        s.request.freeBytes = [total](const QString &) { return total + FrameworkResources::Plan::kReserveBytes; };
+        QVERIFY(s.run(QString()));
+        QCOMPARE(s.status(kHydra), QString("present"));
+    }
+    void libraryIsRefusedBeforeAnythingIsCopied() {
+        Setup s;
+        const QString versions = s.volume + "/System/Library/PrivateFrameworks/Hydra.framework/Versions";
+        QVERIFY(QFile::link("C", versions + "/Current"));
+        const QString linked = QString(kHydra).replace("/C/", "/Current/");
+        QVERIFY(s.run(notFound(linked)));
+        QCOMPARE(s.status(linked), QString("unmapped"));
+        QVERIFY(s.offered().isEmpty());
+        s.request.options.maxImageBytes = 4;
+        QVERIFY(s.agreeTo(kLog, {"library:" + kHydra}));
+        QCOMPARE(s.status(kHydra), QString("failed"));
+        QVERIFY(s.nothingCopied());
+    }
+    void runtimeFilesAreNotCounted() {
+        Setup s;
+        const QString big = "/System/Library/PrivateFrameworks/CoreEmoji.framework/Resources/big";
+        put(s.volume + big, QByteArray(1 << 20, 'b')); put(s.tree + big);
+        QVERIFY(s.run(kEmoji));
+        QVERIFY2(s.report.offers[0].bytes < (1 << 20), qPrintable(QString::number(s.report.offers[0].bytes)));
+    }
+    void totalIsKeptAcrossRunsAndBuilds() {
+        Setup s;
+        const auto total = [&] { return QJsonDocument::fromJson(read(s.record())).object().value("bytes").toInteger(); };
+        QVERIFY(s.agreeTo(kLog, {"data:langid"}));
+        const qint64 first = total();
+        QVERIFY(first > 0);
+        QVERIFY(s.run(kLog, {"framework-resources:CoreEmoji"}));
+        const qint64 second = total();
+        QVERIFY(second > first);
+        put(s.binary, "another build");
+        QVERIFY(s.agreeTo(kLog, {"data:langid"}));
+        QCOMPARE(total(), second);
+        QByteArray stored = read(s.record());
+        put(s.record(), stored.replace("\"bytes\": " + QByteArray::number(second), "\"bytes\": " + QByteArray::number(AppNeeds::kMaxImportBytes)));
+        QVERIFY(s.run(kLog, {"library:" + kHydra}));
+        QCOMPARE(s.status(kHydra), QString("over_limit"));
+    }
+    void agreementFileIsPrivateLockedAndVersioned() {
+        Setup s;
+        QVERIFY(s.agreeTo(kLog, {"data:langid"}));
+        QVERIFY(!(QFile::permissions(s.record()) & (QFile::ReadGroup | QFile::WriteGroup | QFile::ReadOther | QFile::WriteOther)));
+        {
+            const QStringList locks = QDir(s.store).entryList({"*.lock"});
+            QCOMPARE(locks.size(), 1);
+            QString why;
+            SafeFs::Fd held(SafeFs::lockFile(s.store, locks[0], 0700, &why));
+            QVERIFY(held.fd >= 0);
+            QVERIFY(!s.run(kLog));
+            QCOMPARE(s.code, QString("bad-store"));
+        }
+        QByteArray stored = read(s.record());
+        QVERIFY(stored.contains("\"version\": 1"));
+        put(s.record(), stored.replace("\"version\": 1", "\"version\": 2"));
+        QVERIFY(!s.run(kLog));
+        QCOMPARE(s.code, QString("bad-store"));
+    }
     void commandLine() {
         Setup s;
         put(s.log, kLog.toUtf8());
