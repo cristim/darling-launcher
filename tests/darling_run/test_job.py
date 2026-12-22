@@ -119,6 +119,74 @@ class NightlyRunTest(Fixture):
         self.assertNotIn("version", self.run_on(install)["install"])
 
 
+class PerAppTest(Fixture):
+    SHOW = 'echo "${MY_VAR-unset}|${DARLING_OSLOG_STDERR-unset}|${DYLD_FRAMEWORK_PATH-unset}|${DYLD_SHARED_CACHE_SPLIT_POLICY-unset}"'
+
+    def run_job(self, apps, **more):
+        run, fd = rundir.create(self.config.data_dir, request.validate(self.raw(apps, **more), self.config))
+        self.addCleanup(os.close, fd)
+        state = job.Job(self.config, run, os.environ).run()
+        return run, state, {app["id"]: app for app in state["arms"][0]["apps"]}
+
+    def log(self, app):
+        return Path(app["log"]).read_text().strip().replace(paths.GUEST_ROOT, "").replace(self.top, "")
+
+    def test_each_app_of_a_session_has_its_own_settings(self):
+        over = self.top + "/over/"
+        for name in ("armfw", "appfw"):
+            os.makedirs(over + name + "/X.framework")
+        for name in ("one.txt", "two.txt"):
+            Path(over + name).write_text(name)
+        run, state, apps = self.run_job(
+            [("one", self.SHOW, {"env": {"MY_VAR": "app", "DYLD_SHARED_CACHE_SPLIT_POLICY": over + "one.txt"},
+                                 "prepend": {"framework": [over + "appfw"]}}),
+             ("two", self.SHOW, {"env": {"MY_VAR": None, "DARLING_OSLOG_STDERR": None, "DARLING_CRASH_REPORT": None}}),
+             ("three", self.SHOW + '; echo "$DARLING_CRASH_REPORT"', {})],
+            env={"MY_VAR": "top", "DARLING_OSLOG_STDERR": "1"},
+            arms=[{"name": "a", "env": {"MY_VAR": "arm", "DYLD_SHARED_CACHE_SPLIT_POLICY": over + "two.txt"},
+                   "prepend": {"framework": [over + "armfw"]}}])
+        self.assertEqual(self.log(apps["one"]), "app|1|/over/appfw:/over/armfw|/over/one.txt")
+        self.assertEqual(self.log(apps["two"]), "unset|unset|/over/armfw|/over/two.txt")
+        self.assertEqual(self.log(apps["three"]), "arm|1|/over/armfw|/over/two.txt\n1")
+        self.assertEqual(len(state["teardown"]), 1)  # one session
+        one = apps["one"]
+        self.assertEqual((one["env"]["MY_VAR"], one["policy"]["path"]), ("app", over + "one.txt"))
+        self.assertEqual([o["path"] for o in one["overrides"]], [over + "appfw/X.framework", over + "armfw/X.framework"])
+        self.assertEqual(one["policy"]["sha256"], hashlib.sha256(b"one.txt").hexdigest())
+        self.assertNotIn("MY_VAR", apps["two"]["env"])
+        self.assertNotIn("env", apps["three"])
+
+    def test_an_app_prepend_needs_an_expect_loaded_path_and_no_dangling_link(self):
+        os.makedirs(self.top + "/over/bad")
+        os.symlink("nowhere", self.top + "/over/bad/link")
+        insert = {"prepend": {"insert": [self.top + "/over/lib/a.dylib"]}}
+        _, state, apps = self.run_job([("plain", "true", {}), ("own", "true", insert),
+                                       ("bad", "true", {"prepend": {"framework": [self.top + "/over/bad"]}})])
+        self.assertEqual({k: v["status"] for k, v in apps.items()}, {"plain": "exited", "own": "unverified", "bad": "INVALID"})
+        self.assertIn("dangling symlink", apps["bad"]["invalid_reason"])
+        self.assertNotIn("rc", apps["bad"])
+        self.assertEqual(state["state"], "invalid")
+
+    def test_a_session_with_no_app_left_is_not_started(self):
+        os.makedirs(self.top + "/over/fw/d")
+        raw = self.raw([("gone", "true", {"prepend": {"framework": [self.top + "/over/fw"]}}), ("ok", "true", {})],
+                       arms=[{"name": "a", "session": "per_app"}])
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        os.symlink("nowhere", self.top + "/over/fw/d/link")  # appears while the run waits
+        state = job.Job(self.config, run, os.environ).run()
+        self.assertEqual([a["status"] for a in state["arms"][0]["apps"]], ["INVALID", "exited"])
+        self.assertEqual(self.called().count(" shell ") + self.called().count("\tshell "), 1)
+
+    def test_a_request_without_per_app_settings_writes_the_same_spec(self):
+        run, _, _ = self.run_job([("say", "true", {"args": ["x"]})], env={"MY_VAR": "1", "DARLING_OSLOG_STDERR": "1"})
+        guest = lambda name: paths.GUEST_ROOT + run.path + "/arms/default/apps/say/" + name
+        tokens = ["DRSPEC1", "app", "say", paths.GUEST_ROOT + self.top + "/apps/say", "10", guest("log"), "", "3",
+                  "DARLING_CRASH_REPORT=1", "MY_VAR=1", "DARLING_OSLOG_STDERR=1", "1", "x", "end"]
+        self.assertEqual(Path(run.path, "arms/default/sessions/0.spec").read_bytes(),
+                         "".join(t + "\0" for t in tokens).encode())
+
+
 class JobTest(Fixture):
     def job(self, apps, **more):
         run, fd = rundir.create(self.config.data_dir, request.validate(self.raw(apps, **more), self.config))

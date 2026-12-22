@@ -183,9 +183,22 @@ class Job:
     def _guest(self, index, number, apps, directory, display):
         arm = self.req["arms"][index]
         spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
+        results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
+        runnable = []
+        for app in apps:
+            reason = outcome.blocked(app)
+            if reason:
+                results[app["id"]]["invalid_reason"] = reason
+            else:
+                results[app["id"]].update(outcome.describe_app(arm, app))
+                runnable.append(app)
+        apps = runnable
+        if not apps:
+            return True
         spec.write_spec(spec_path, [spec.GuestApp(
-            app["id"], paths.guest_path(app["exe"]), tuple(app["args"]), self._app_env(arm, app, directory, display),
-            app["bound_s"], paths.guest_path(f"{directory}/apps/{app['id']}/log"),
+            app["id"], paths.guest_path(app["exe"]), tuple(app["args"]),
+            self._app_env(outcome.effective(arm, app), app, directory, display), app["bound_s"],
+            paths.guest_path(f"{directory}/apps/{app['id']}/log"),
             paths.guest_path(f"{directory}/apps/{app['id']}/stderr") if app["separate_stderr"] else "") for app in apps])
         # Start, shell and shutdown all get this. host_env holds no mode variable, so the request alone chooses.
         env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"],
@@ -193,13 +206,13 @@ class Job:
         if "DARLING_LAUNCHD_STDERR" in arm["env"]:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
         watches, timed_out, broken = {}, False, False
-        deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
         # Every app, again: the run may have waited at the gate for hours, and an earlier session could write to the host.
         for app in self.req["apps"]:
             changed = app["sha256"] and evidence.changed_file(app["exe"], app["sha256"])
             if changed:
                 self._abandon(index, f"{app['id']}: {changed}", "failed")
                 return False
+        deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
         # Looked at here, after everything slow (a display takes seconds to start, large exes to hash), right before the start.
         if self._stop():
             return False
@@ -253,14 +266,13 @@ class Job:
         stop = self._stop()
         why = stop[0] if stop else ("overall timeout" if timed_out else "headless compositor died" if broken
                                     else f"the guest session ended (rc={guest.returncode})")
-        results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
         for app in apps:
             record, result = records[app["id"]], results[app["id"]]
             if record.end is None:
                 result["invalid_reason"] = f"not finished: {why}"
                 self.end = self.end or "partial"
             else:
-                result.update(outcome.app_result(arm, app, record, f"{directory}/apps/{app['id']}",
+                result.update(outcome.app_result(outcome.effective(arm, app), app, record, f"{directory}/apps/{app['id']}",
                                                  watches.get(app["id"]), self.req["collect_missing"]))
         if timed_out:
             self._abandon(index, "not reached: overall timeout", "partial")

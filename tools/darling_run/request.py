@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Validates a run request and normalizes it: host paths resolved, defaults filled, top-level env and per-app
-expect and expect_loaded folded into each arm."""
+expect and expect_loaded folded into each arm. An app's own env and prepend stay on the app (outcome.effective)."""
 import json
 import os
 import re
@@ -62,7 +62,8 @@ def _expect(value, label):
             "rc": fields.number(value.get("rc", 0), f"{label}.rc", 0, 255), **({"require": require} if require else {})}
 
 
-def _env(value, label, config):
+def _env(value, label, config, session=()):
+    """A None value leaves the variable out, whatever an outer level set. session: names only the session can have."""
     if not isinstance(value, dict) or len(value) > MAX_ENV:
         raise RequestError(f"{label} must be an object of at most {MAX_ENV} variables")
     roots = config.override_roots + config.app_roots + config.install_roots + (config.mount_root,)
@@ -74,6 +75,11 @@ def _env(value, label, config):
             raise RequestError(f"{label}: {name} can only be set through an arm's prepend")
         if name not in ENV_NAMES + config.extra_env_names:
             raise RequestError(f"{label}: {name!r} is not an allowed variable")
+        if name in session:
+            raise RequestError(f"{label}: {name} belongs to the session, so it cannot be set per app")
+        if text is None:
+            result[name] = None
+            continue
         text = fields.text(text, f"{label}.{name}", low=0)
         if name in PATH_ENV_NAMES:
             guest = paths.FALLBACK_NAMES if name in paths.FALLBACK_NAMES else ()
@@ -106,9 +112,25 @@ def _loaded(value, label):
     return loaded
 
 
+def _prepend(value, label, config):
+    """The resolved directories and files, the frameworks they override and why they must not be used, or None."""
+    fields.mapping(value, label, ("framework", "library", "insert"))
+    resolved, overrides, invalid = {}, [], None
+    for key, check in (("framework", os.path.isdir), ("library", os.path.isdir), ("insert", os.path.isfile)):
+        items = fields.items(value.get(key, []), f"{label}.{key}", MAX_PATHS)
+        resolved[key] = [_path(p, f"{label}.{key}", config.override_roots, check) for p in items]
+        if any(":" in p for p in resolved[key]):
+            raise RequestError(f"{label}.{key} paths must not contain ':'")
+    for directory in resolved["framework"]:
+        found, reason = paths.inspect_frameworks(directory)
+        overrides += found
+        invalid = invalid or reason
+    return resolved, overrides, invalid
+
+
 def _app(value, label, config, dprefix, taken):
     fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr",
-                           "fail_on_child_crash", "sha256"),
+                           "fail_on_child_crash", "sha256", "env", "prepend"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
@@ -122,7 +144,15 @@ def _app(value, label, config, dprefix, taken):
         changed = evidence.changed_file(exe, sha256)
         if changed:
             raise RequestError(f"{label}.exe: {changed}")
-    return {"id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
+    # Keys only when asked for: a request without them stays what it was.
+    own = {}
+    if "env" in value:
+        own["env"] = _env(value["env"], f"{label}.env", config, session=("DARLING_LAUNCHD_STDERR",))
+    if "prepend" in value:
+        own["prepend"], own["overrides"], invalid = _prepend(value["prepend"], f"{label}.prepend", config)
+        if invalid:
+            own["invalid_reason"] = invalid
+    return {**own, "id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
             "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),
             "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr"),
@@ -138,21 +168,11 @@ def _per_app(value, label, base, parse):
 
 def _arm(value, label, config, env, expect, loaded, taken):
     fields.mapping(value, label, ("name", "env", "prepend", "expect", "expect_loaded", "session"), ("name",))
-    prepend = fields.mapping(value.get("prepend", {}), f"{label}.prepend", ("framework", "library", "insert"))
-    resolved, overrides, invalid = {}, [], None
-    for key, check in (("framework", os.path.isdir), ("library", os.path.isdir), ("insert", os.path.isfile)):
-        items = fields.items(prepend.get(key, []), f"{label}.prepend.{key}", MAX_PATHS)
-        resolved[key] = [_path(p, f"{label}.prepend.{key}", config.override_roots, check) for p in items]
-        if any(":" in p for p in resolved[key]):
-            raise RequestError(f"{label}.prepend.{key} paths must not contain ':'")
-    for directory in resolved["framework"]:
-        found, reason = paths.inspect_frameworks(directory)
-        overrides += found
-        invalid = invalid or reason
+    resolved, overrides, invalid = _prepend(value.get("prepend", {}), f"{label}.prepend", config)
     merged = _per_app(value.get("expect", {}), f"{label}.expect", expect, _expect)
     return {"name": fields.name(value["name"], f"{label}.name", taken),
             "session": fields.choice(value.get("session", "shared"), f"{label}.session", ("shared", "per_app")),
-            "env": {**env, **_env(value.get("env", {}), f"{label}.env", config)},
+            "env": {k: v for k, v in {**env, **_env(value.get("env", {}), f"{label}.env", config)}.items() if v is not None},
             "prepend": resolved, "overrides": overrides, "invalid_reason": invalid,
             "expect": {app: v for app, v in merged.items() if v is not None},
             "expect_loaded": _per_app(value.get("expect_loaded", {}), f"{label}.expect_loaded", loaded, _loaded)}
@@ -206,6 +226,8 @@ def validate(raw, config):
         loaded[app["id"]] = _loaded(value.get("expect_loaded", []), f"{label}.expect_loaded")
         apps.append(app)
     env = _env(raw.get("env", {}), "env", config)
+    if None in env.values():
+        raise RequestError("env: null only leaves out what an outer level set; drop the variable instead")
     arms = []
     for index, value in enumerate(fields.items(raw.get("arms", [{"name": "default"}]), "arms", MAX_ARMS, 1)):
         arms.append(_arm(value, f"arms[{index}]", config, env, expect, loaded, {a["name"] for a in arms}))

@@ -51,6 +51,19 @@ class RequestTest(unittest.TestCase):
         with self.subTest(changes=str(changes)[:100]), self.assertRaisesRegex(request.RequestError, pattern):
             self.check(**changes)
 
+    def test_per_app_env_and_prepend_are_checked_like_an_arms(self):
+        for name in ("DPREFIX", "DARLING_DYLD_COLLECT_MISSING", "GUEST_X", "DYLD_LIBRARY_PATH", "NOT_ALLOWED",
+                     "DARLING_LAUNCHD_STDERR"):
+            for value in ("1", None):
+                self.refused(name, app={"env": {name: value}})
+        self.refused("belongs to the session", app={"env": {"DARLING_LAUNCHD_STDERR": "1"}})
+        self.refused("must be an existing", app={"env": {"DYLD_SHARED_CACHE_SPLIT_DIR": self.top + "/out"}})
+        self.refused("must be an existing", app={"prepend": {"framework": [self.top + "/out"]}})
+        self.refused("unknown key", app={"prepend": {"frameworks": []}})
+        self.refused("null only leaves out", env={"MY_VAR": None})
+        self.assertNotIn("MY_VAR", self.check(env={"MY_VAR": "1"}, arm={"env": {"MY_VAR": None}})["arms"][0]["env"])
+        self.assertEqual({"env", "prepend", "overrides"} & set(self.check()["apps"][0]), set())
+
     def test_defaults(self):
         result = self.check()
         self.assertEqual((result["dprefix"], result["max_wait_s"], result["collect_missing"]),

@@ -71,6 +71,24 @@ counts, default 0), `expect_loaded`
 `display` (`{"mode": "headless" | "none", "size": "1280x720", "screenshots": true}`; headless
 needs `sway`, `swaymsg` and `grim`).
 
+An app may carry `env` and `prepend` of its own, so that apps of one session differ. The variables are those of the
+top level and an arm, checked the same way, and the most specific wins: top level, then arm, then app. `null` as a
+value in an arm's or an app's `env` leaves out what an outer level set; it cannot remove what the engine sets, such as
+`DARLING_CRASH_REPORT`. `DARLING_LAUNCHD_STDERR` belongs to the session and is refused per app. An app's `prepend`
+directories come before the arm's, and as for an arm, an app with any `prepend` and no `expect_loaded` path is
+`unverified` (one such path is enough, from whichever level). A dangling link under an app's framework directory makes
+only that app `INVALID`. Each app gets its environment in a subshell of the guest script, so none reaches the next
+app; what an app writes to the prefix, such as user defaults, does stay. Where an app differs from its arm, its result
+has `env`, `overrides` and `policy` like an arm's.
+
+```json
+"apps": [{"id": "scaffold", "exe": "/home/me/mnt/probe", "bound_s": 60,
+          "env": {"DYLD_SHARED_CACHE_SPLIT_POLICY": "/home/me/work/stage/calculate.txt"},
+          "prepend": {"framework": ["/home/me/work/stage/Frameworks"]},
+          "expect_loaded": [{"name": "Foo", "path": "/home/me/work/stage/Frameworks/Foo.framework/Versions/A/Foo"}]},
+         {"id": "plain", "exe": "/home/me/mnt/probe", "bound_s": 60, "env": {"DYLD_SHARED_CACHE_SPLIT_DIR": null}}]
+```
+
 `mode` chooses the container mode, for start, shell and shutdown alike:
 
 | `mode` | Set for `darling` | Use |

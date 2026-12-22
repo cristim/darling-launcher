@@ -36,6 +36,32 @@ def describe_arm(arm):
             "session": arm["session"]}
 
 
+def effective(arm, app):
+    """arm as this app gets it: the app's env on top, its directories in front."""
+    if "env" not in app and "prepend" not in app:
+        return arm
+    env = {name: value for name, value in {**arm["env"], **app.get("env", {})}.items() if value is not None}
+    own = app.get("prepend", {})
+    return {**arm, "env": env, "prepend": {key: own.get(key, []) + value for key, value in arm["prepend"].items()},
+            "overrides": app.get("overrides", []) + arm["overrides"]}
+
+
+def describe_app(arm, app):
+    """What a result adds for an app that does not run as its arm does."""
+    own = effective(arm, app)
+    if (own["env"], own["prepend"]) == (arm["env"], arm["prepend"]):
+        return {}
+    described = describe_arm(own)
+    del described["session"]
+    return described
+
+
+def blocked(app):
+    """Why this app alone must not run now, or None."""
+    found = (paths.inspect_frameworks(d)[1] for d in app.get("prepend", {}).get("framework", []))
+    return app.get("invalid_reason") or next(filter(None, found), None)
+
+
 def app_result(arm, app, record, directory, watch, collect_missing):
     """record is the guest's END line; directory holds this app's log."""
     log = f"{directory}/log"
