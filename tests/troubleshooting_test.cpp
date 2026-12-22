@@ -178,7 +178,8 @@ private slots:
         QTest::qWait(500);
         QVERIFY2(!QFileInfo::exists(temporary.path() + "/agent-ran"), "a background agent was started");
         QVERIFY(!dialog.findChild<QCheckBox *>("backgroundAgent")->isEnabled());
-        QVERIFY(dialog.findChild<QCheckBox *>("backgroundAgent")->toolTip().contains("turned off"));
+        QVERIFY(dialog.findChild<QCheckBox *>("backgroundAgent")->toolTip().contains("bubblewrap"));
+        QVERIFY(!dialog.findChild<QDialog *>("fixConfirmDialog"));
         if (missing) QVERIFY(!dialog.findChild<QCheckBox *>("aiFixOption")->isEnabled());
         LaunchChoicesDialog choices("Fixture", false); QVERIFY(!choices.findChild<QCheckBox *>("launchAiOption")->isEnabled()); QVERIFY(!choices.choices().ai);
         QVERIFY(dialog.findChild<QPushButton *>("startFixAgent")->isVisibleTo(&dialog)); // the terminal way stays

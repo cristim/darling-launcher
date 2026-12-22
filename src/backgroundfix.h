@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "fixrun.h"
+#include <QJsonObject>
+#include <QObject>
+#include <atomic>
+#include <memory>
+
+class QProcess;
+// One background fix: prepares the source, then runs the agent through AgentRun::sandboxed(), the only way a
+// background agent is started. It says how it ended and never reports a stopped run as finished.
+class BackgroundFix : public QObject {
+    Q_OBJECT
+public:
+    struct Request { QString agent, repo; QJsonObject diagnostic; };
+    // Why no background fix can start on this system; empty when one can.
+    static QString unavailable();
+    static QString instructions(const QString &repo);
+    BackgroundFix(const Request &request, QObject *parent);
+    ~BackgroundFix() override;
+    bool isRunning() const { return running; }
+    QString workspace() const { return source.workspace; }
+public slots:
+    void start();
+    void stop();
+signals:
+    void statusChanged(const QString &message);
+    void finished(const QString &message);
+private:
+    void launch();
+    void append(const QByteArray &output);
+    void ended(int code, bool crashed);
+    void end(const QString &message);
+    Request request;
+    FixRun::Source source;
+    QProcess *process = nullptr;
+    std::shared_ptr<std::atomic_bool> cancel = std::make_shared<std::atomic_bool>(false);
+    bool running = false;
+};

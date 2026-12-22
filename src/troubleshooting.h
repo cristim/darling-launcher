@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QStringList>
 #include <QProcess>
+#include "backgroundfix.h"
 #include "prsubmit.h"
 class QLabel;
 class QPushButton;
@@ -11,17 +12,6 @@ class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QTextEdit;
-// Background runs are off until they are sandboxed: this starts nothing and says why.
-class BackgroundFix : public QObject {
-    Q_OBJECT
-public:
-    explicit BackgroundFix(QObject *parent);
-    bool isRunning() const { return false; }
-public slots:
-    void stop() {}
-signals:
-    void statusChanged(const QString &message);
-};
 struct PrProposal {
     QJsonObject fields;
     QByteArray patch;
@@ -30,6 +20,8 @@ struct PrProposal {
 };
 namespace LauncherTroubleshooting {
 QStringList agents();
+// The agents a sandboxed background fix can be asked of; opencode is listed so that the refusal can say why.
+QStringList fixAgents();
 QStringList agentArguments(const QString &agent, const QString &prompt);
 struct AgentAccess { QStringList directories; QStringList tools; };
 struct AgentTools { QString directory, run, build, deploy, git, error; bool valid() const { return error.isEmpty(); } };
@@ -88,8 +80,10 @@ signals:
     void importRequested();
     void mountRequested();
     void stopRequested();
-    void backgroundStatus(const QString &message);
 private:
+    // Asks the user to confirm the repository, searches it, then starts a sandboxed run.
+    void requestBackgroundFix(const QString &agent);
+    void showStatus(const QString &message);
     // Runs then() at once when nothing was found, else after the user chose to start anyway.
     void searchExistingPrs(const std::function<void()> &then);
     bool searching = false;

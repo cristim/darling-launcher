@@ -253,7 +253,7 @@ private slots:
         QTimer approval; connect(&approval, &QTimer::timeout, [&] {
             if (auto *choices = window.findChild<LaunchChoicesDialog *>()) {
                 if (choices->property("failurePreferences").toBool()) {
-                    ++failurePrompts; choices->findChild<QCheckBox *>("launchImportOption")->setChecked(true); choices->findChild<QCheckBox *>("launchReportOption")->setChecked(true); QVERIFY(!choices->findChild<QCheckBox *>("launchAiOption")->isEnabled()); choices->findChild<QComboBox *>("launchAgent")->setCurrentText("codex");
+                    ++failurePrompts; choices->findChild<QCheckBox *>("launchImportOption")->setChecked(true); choices->findChild<QCheckBox *>("launchReportOption")->setChecked(true); QCOMPARE(choices->findChild<QCheckBox *>("launchAiOption")->isEnabled(), BackgroundFix::unavailable().isEmpty()); choices->findChild<QComboBox *>("launchAgent")->setCurrentText("codex");
                 }
                 choices->accept();
             }
@@ -286,11 +286,12 @@ private slots:
         LauncherTroubleshooting::saveRecoveryChoices({false, false, true, true, "codex"});
         QVERIFY(LauncherTroubleshooting::recoveryChoices().ai);
         Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
-        QVERIFY(!window.findChild<QPushButton *>("Stop background agents"));
         auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
         QTRY_VERIFY_WITH_TIMEOUT(window.findChild<TroubleshootingDialog *>(), 5000);
         QTest::qWait(1000);
         QVERIFY2(!QFileInfo::exists(started), "a process was started for a remembered agent choice");
+        // Where a sandbox works, the remembered choice still only asks which repository.
+        QCOMPARE(window.findChild<QDialog *>("fixConfirmDialog") != nullptr, BackgroundFix::unavailable().isEmpty());
     }
 
     void failurePreferencesRepeatUntilRemembered_data() {

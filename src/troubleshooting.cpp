@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
+#include "agentrun.h"
 #include "log.h"
 #include "prsearch.h"
 #include "core.h"
@@ -40,8 +41,6 @@
 namespace {
 const char ProposalsOff[] = "PR proposals and fix verification are turned off for now: they ran git in the agent's folder, where the agent can make git run any program. "
                             "They come back when the launcher takes the patch out of a sandboxed run without doing that.";
-const char BackgroundOff[] = "Background fixing is turned off for now: a background agent was not sandboxed, so what it built or ran had your full rights. "
-                             "Starting the agent in a terminal stays available.";
 class IssueApprovalDialog : public QDialog {
 public:
     using QDialog::QDialog;
@@ -64,6 +63,11 @@ QStringList LauncherTroubleshooting::agents() {
     for (const QString &name : {"claude", "codex", "opencode"}) if (!QStandardPaths::findExecutable(name).isEmpty()) result << name;
     return result;
 }
+QStringList LauncherTroubleshooting::fixAgents() {
+    QStringList result = agents();
+    if (!QStandardPaths::findExecutable("agy").isEmpty()) result.insert(result.size() - (result.contains("opencode") ? 1 : 0), "agy");
+    return result;
+}
 QStringList LauncherTroubleshooting::agentArguments(const QString &agent, const QString &prompt) {
     if (agent == "opencode") return {"--prompt", prompt};
     if (agent == "codex") return {"--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"low\"", prompt};
@@ -81,10 +85,6 @@ QStringList LauncherTroubleshooting::backgroundArguments(const QString &agent, c
     }
     if (agent == "opencode") return {"run", "--format", "json", prompt};
     return {};
-}
-BackgroundFix::BackgroundFix(QObject *parent) : QObject(parent) {
-    setObjectName("backgroundFix");
-    QTimer::singleShot(0, this, [this] { emit statusChanged(BackgroundOff); });
 }
 LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(const QJsonObject &diagnostic, const QString &workspace, const QString &clone) {
     AgentTools tools;
@@ -153,9 +153,10 @@ LaunchChoicesDialog::LaunchChoicesDialog(const QString &app, bool mounted, QWidg
     copy = new QCheckBox("Import missing libraries from mounted macOS into this private prefix and retry"); copy->setObjectName("launchImportOption"); layout->addWidget(copy);
     mount = new QPushButton("Mount or select macOS source…"); mount->setObjectName("launchMountSource"); layout->addWidget(mount); connect(mount, &QPushButton::clicked, this, [this] { reject(); emit mountRequested(); });
     report = new QCheckBox("Prepare an issue draft using my GitHub account; ask before submitting the completed draft"); report->setObjectName("launchReportOption"); layout->addWidget(report);
-    ai = new QCheckBox("Use AI in the background to implement missing functionality (off for now)"); ai->setObjectName("launchAiOption"); layout->addWidget(ai);
-    agent = new QComboBox; agent->setObjectName("launchAgent"); agent->addItems(LauncherTroubleshooting::agents()); layout->addWidget(agent); ai->setEnabled(false); ai->setToolTip(BackgroundOff);
-    auto *sharing = new QLabel(BackgroundOff); sharing->setWordWrap(true); layout->addWidget(sharing);
+    ai = new QCheckBox("Use AI in the background to implement missing functionality"); ai->setObjectName("launchAiOption"); layout->addWidget(ai);
+    agent = new QComboBox; agent->setObjectName("launchAgent"); agent->addItems(LauncherTroubleshooting::fixAgents()); layout->addWidget(agent);
+    const QString off = BackgroundFix::unavailable(); ai->setEnabled(off.isEmpty() && agent->count() > 0); ai->setToolTip(off);
+    auto *sharing = new QLabel(!off.isEmpty() ? "Background fixing is off: " + off : QString("The agent runs in a sandbox and receives the loader output and local paths of the failure; you confirm the repository before each run. No Apple payloads are shared.")); sharing->setWordWrap(true); layout->addWidget(sharing);
     remember = new QCheckBox("Remember these choices for subsequent launches"); remember->setObjectName("rememberLaunchChoices"); layout->addWidget(remember);
     const auto saved = LauncherTroubleshooting::recoveryChoices(); copy->setChecked(saved.importLibrary); report->setChecked(saved.report); ai->setChecked(saved.ai && ai->isEnabled()); remember->setChecked(saved.remember);
     if (agent->findText(saved.agent) >= 0) agent->setCurrentText(saved.agent);
@@ -211,16 +212,13 @@ MissingSymbolPipeline::Options PipelineConsentDialog::options() const {
 void TroubleshootingDialog::chooseActions(bool copy, bool report, bool ai, const QString &selectedAgent) {
     if (auto *agents = findChild<QComboBox *>("agentChoices"))
         if (agents->findText(selectedAgent) >= 0) agents->setCurrentText(selectedAgent);
-    if (ai) { // a choice remembered from before
-        auto *job = new BackgroundFix(parentWidget() ? parentWidget() : this);
-        connect(job, &BackgroundFix::statusChanged, this, [this](const QString &message) { status->setText(message); });
-        if (auto *window = qobject_cast<QMainWindow *>(parentWidget())) connect(job, &BackgroundFix::statusChanged, window, [window](const QString &message) { window->statusBar()->showMessage(message); });
-    }
     if (!importOption) {
         if (report) reviewIssue();
+        if (ai) requestBackgroundFix(selectedAgent);
         return;
     }
-    importOption->setChecked(copy && importOption->isEnabled()); issueOption->setChecked(report);
+    importOption->setChecked(copy && importOption->isEnabled()); issueOption->setChecked(report); aiOption->setChecked(ai && aiOption->isEnabled());
+    if (aiOption->isChecked()) findChild<QCheckBox *>("approveAgentData")->setChecked(true);
     applyingChoices = true;
     findChild<QPushButton *>("runDependencyActions")->click();
     applyingChoices = false;
@@ -236,7 +234,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         importOption = new QCheckBox("Import the missing library from my mounted macOS source and retry"); importOption->setObjectName("importDependencyOption"); layout->addWidget(importOption);
         mountSource = new QPushButton("Mount or select macOS source…"); mountSource->setObjectName("mountDependencySource"); layout->addWidget(mountSource); connect(mountSource, &QPushButton::clicked, this, &TroubleshootingDialog::mountRequested);
         issueOption = new QCheckBox("Report an issue — prepare the completed draft for review"); issueOption->setObjectName("reportIssueOption"); layout->addWidget(issueOption);
-        aiOption = new QCheckBox("Use AI to implement the missing library or symbols in the background (off for now)"); aiOption->setObjectName("aiFixOption"); layout->addWidget(aiOption);
+        aiOption = new QCheckBox("Use AI to implement the missing library or symbols in the background"); aiOption->setObjectName("aiFixOption"); layout->addWidget(aiOption);
         stopPrefix = new QPushButton("Stop processes in this prefix"); stopPrefix->setObjectName("stopDependencyPrefix"); layout->addWidget(stopPrefix); connect(stopPrefix, &QPushButton::clicked, this, &TroubleshootingDialog::stopRequested);
     }
     auto *choices = new QLabel("Local workaround: import the exact missing library into this private prefix and retry from the launcher.\nIssue draft: save reproduction steps and dependency provenance for your review; saving does not submit it.\nSource fix: start an installed agent in a separate workspace using the troubleshooting data shown below."); choices->setObjectName("contributionChoices"); choices->setWordWrap(true); layout->addWidget(choices);
@@ -254,13 +252,17 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
     auto *toggleDetails = new QPushButton("Show details"); toggleDetails->setObjectName("showDependencyDetails"); toggleDetails->setCheckable(true); layout->insertWidget(layout->indexOf(details), toggleDetails); details->hide();
     connect(toggleDetails, &QPushButton::toggled, this, [this, toggleDetails](bool shown) { details->setVisible(shown); toggleDetails->setText(shown ? "Hide details" : "Show details"); });
     auto *agentPanel = new QGroupBox("Clean-room source fix"); auto *agentLayout = new QVBoxLayout(agentPanel); layout->addWidget(agentPanel);
-    auto *agents = new QComboBox; agents->setObjectName("agentChoices"); agents->addItems(LauncherTroubleshooting::agents()); agentLayout->addWidget(agents);
+    auto *agents = new QComboBox; agents->setObjectName("agentChoices"); agents->addItems(LauncherTroubleshooting::fixAgents()); agentLayout->addWidget(agents);
     auto *workspace = new QLineEdit(LauncherDiscovery::dataRoot() + "/source-fixes/" + QUuid::createUuid().toString(QUuid::WithoutBraces)); workspace->setObjectName("agentWorkspace"); workspace->setParent(agentPanel); workspace->hide();
     auto *consent = new QCheckBox("I approve sharing the displayed troubleshooting data with the selected agent’s configured service."); consent->setObjectName("approveAgentData"); agentLayout->addWidget(consent);
-    auto *background = new QCheckBox("Run in the background without opening a terminal (off for now)"); background->setObjectName("backgroundAgent"); background->setEnabled(false); background->setToolTip(BackgroundOff); agentLayout->addWidget(background);
+    const QString off = BackgroundFix::unavailable();
+    auto *background = new QCheckBox("Run in the background in a sandbox"); background->setObjectName("backgroundAgent"); background->setEnabled(off.isEmpty()); background->setToolTip(off); agentLayout->addWidget(background);
+    if (!off.isEmpty()) { auto *reason = new QLabel("Background fixing is off: " + off); reason->setObjectName("backgroundOffReason"); reason->setWordWrap(true); reason->setTextFormat(Qt::PlainText); agentLayout->addWidget(reason); }
     auto *start = new QPushButton("Start selected agent"); start->setObjectName("startFixAgent"); start->setEnabled(false);
-    connect(consent, &QCheckBox::toggled, this, [=](bool approved) { start->setEnabled(approved && agents->count() > 0 && !QStandardPaths::findExecutable("xdg-terminal-exec").isEmpty()); }); agentLayout->addWidget(start);
-    auto *pipelineStart = new QPushButton("Clean-room pipeline from a missing-symbol trace…"); pipelineStart->setObjectName("startCleanRoomPipeline"); pipelineStart->setEnabled(agents->count() > 0); agentLayout->addWidget(pipelineStart);
+    auto updateStart = [=] { start->setEnabled(consent->isChecked() && agents->count() > 0 && (background->isChecked() || !QStandardPaths::findExecutable("xdg-terminal-exec").isEmpty())); };
+    for (auto *option : {consent, background}) connect(option, &QCheckBox::toggled, this, updateStart);
+    agentLayout->addWidget(start);
+    auto *pipelineStart = new QPushButton("Clean-room pipeline from a missing-symbol trace…"); pipelineStart->setObjectName("startCleanRoomPipeline"); pipelineStart->setEnabled(!LauncherTroubleshooting::agents().isEmpty()); agentLayout->addWidget(pipelineStart);
     auto choosePipeline = [this](const QJsonObject diagnostic) {
         const QString trace = QFileDialog::getOpenFileName(this, "Choose the missing-symbol trace", {}, "Trace (*.jsonl);;All files (*)");
         if (trace.isEmpty()) return;
@@ -321,19 +323,25 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         const bool launched = QProcess::startDetached(QStandardPaths::findExecutable("xdg-terminal-exec"), QStringList{"--dir=" + directory, "--", executable} + arguments, directory);
         status->setText(launched ? "Agent started in " + directory + ". Review what it changed; the launcher does not verify or publish it." : "Could not open the selected agent in a terminal.");
     };
-    connect(start, &QPushButton::clicked, this, [=] { if (consent->isChecked()) searchExistingPrs([=, data = diagnostic] { launch(data); }); });
+    connect(start, &QPushButton::clicked, this, [=] {
+        if (!consent->isChecked()) return;
+        if (background->isChecked()) requestBackgroundFix(agents->currentText());
+        else if (agents->currentText() == "agy") status->setText("agy can only run in the background here.");
+        else searchExistingPrs([=, data = diagnostic] { launch(data); });
+    });
     if (missing) {
         saveIssue->hide(); choices->hide();
-        aiOption->setEnabled(false); aiOption->setToolTip(BackgroundOff);
+        aiOption->setEnabled(off.isEmpty() && agents->count() > 0); aiOption->setToolTip(off);
         auto *apply = new QPushButton("Run selected actions"); apply->setObjectName("runDependencyActions"); apply->setEnabled(false); layout->addWidget(apply);
-        auto updateActions = [=] { apply->setEnabled(importOption->isChecked() || issueOption->isChecked()); };
-        for (auto *option : {importOption, issueOption}) connect(option, &QCheckBox::toggled, this, updateActions);
+        auto updateActions = [=] { apply->setEnabled((importOption->isChecked() || issueOption->isChecked() || aiOption->isChecked()) && (!aiOption->isChecked() || consent->isChecked())); };
+        for (auto *option : {importOption, issueOption, aiOption, consent}) connect(option, &QCheckBox::toggled, this, updateActions);
         connect(apply, &QPushButton::clicked, this, [=] {
-            const bool copy = importOption->isChecked(), report = issueOption->isChecked();
-            if (!applyingChoices) emit actionsChosen(copy, report, false, agents->currentText());
+            const bool copy = importOption->isChecked(), report = issueOption->isChecked(), fix = aiOption->isChecked();
+            if (!applyingChoices) emit actionsChosen(copy, report, fix, agents->currentText());
             if (copy) emit importRequested();
             if (report) reviewIssue();
-            importOption->setChecked(false); issueOption->setChecked(false);
+            if (fix) requestBackgroundFix(agents->currentText());
+            importOption->setChecked(false); issueOption->setChecked(false); aiOption->setChecked(false);
         });
     }
     updateDiagnostic(diagnostic, false, false);
@@ -449,6 +457,40 @@ void TroubleshootingDialog::searchExistingPrs(const std::function<void()> &then)
         box->open();
     });
     watcher->setFuture(QtConcurrent::run([terms] { return PrSearch::search({}, terms); }));
+}
+void TroubleshootingDialog::showStatus(const QString &message) {
+    status->setText(message);
+    if (auto *window = qobject_cast<QMainWindow *>(parentWidget())) window->statusBar()->showMessage(message);
+}
+void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
+    if (const QString off = BackgroundFix::unavailable(); !off.isEmpty()) return showStatus("Background fixing is off: " + off);
+    if (const QString why = AgentRun::refusal(agent); !why.isEmpty()) return showStatus(why);
+    QWidget *owner = parentWidget() ? parentWidget() : this;
+    const QString library = diagnostic.value("missingLibrary").toString(), key = diagnostic.value("prefix").toString() + '\n' + diagnostic.value("bundle").toString() + '\n' + library;
+    for (auto *job : owner->findChildren<BackgroundFix *>())
+        if (job->isRunning() && job->property("failure").toString() == key) return showStatus("A fix for this failure is already running.");
+    if (findChild<QDialog *>("fixConfirmDialog")) return;
+    auto *box = new QDialog(this); box->setObjectName("fixConfirmDialog"); box->setWindowTitle("Start a sandboxed fix"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(640, 260);
+    auto *layout = new QVBoxLayout(box);
+    auto *notice = new QLabel(agent + " will work in a sandbox: it can write only a new folder holding a copy of the repository below, and reach only its model service. "
+        "It receives the troubleshooting data shown in the popup, including local paths. Its patch is saved for you; it is not verified and no PR is offered."
+        + (library.isEmpty() ? QString() : " Missing library: " + library)); notice->setWordWrap(true); notice->setTextFormat(Qt::PlainText); layout->addWidget(notice);
+    auto *repo = new QLineEdit(FixRun::proposedRepo(library)); repo->setObjectName("fixRepository"); layout->addWidget(new QLabel("Repository to fix:")); layout->addWidget(repo);
+    auto *go = new QPushButton("Start the fix in this repository"); go->setObjectName("startSandboxedFix"); layout->addWidget(go);
+    auto *stop = new QPushButton("Do not start"); stop->setObjectName("cancelSandboxedFix"); layout->addWidget(stop);
+    connect(repo, &QLineEdit::textChanged, go, [go](const QString &text) { go->setEnabled(FixRun::validRepo(text)); });
+    connect(stop, &QPushButton::clicked, box, &QDialog::reject);
+    connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data = diagnostic] {
+        const BackgroundFix::Request request{agent, repo->text(), data};
+        box->accept();
+        searchExistingPrs([this, owner, key, request] {
+            auto *job = new BackgroundFix(request, owner); job->setProperty("failure", key);
+            connect(job, &BackgroundFix::statusChanged, this, [this](const QString &message) { status->setText(message); });
+            if (auto *window = qobject_cast<QMainWindow *>(owner)) connect(job, &BackgroundFix::statusChanged, window, [window](const QString &message) { window->statusBar()->showMessage(message); });
+            job->start();
+        });
+    });
+    box->open();
 }
 void TroubleshootingDialog::loadProposal(const QString &file) {
     status->setText(LauncherTroubleshooting::reviewProposal(file).error);
