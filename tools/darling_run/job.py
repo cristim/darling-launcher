@@ -130,6 +130,7 @@ class Job:
             files = nightly.check_files(self.data_dirs, self.darling, self._stop)
         except nightly.Refused as error:
             if not self._stop():
+                self.state["install"]["runtime_files"] = "changed"
                 self._abandon(index, str(error), "failed")
             return False
         if files:
@@ -144,8 +145,8 @@ class Job:
         # older build would run even `status` in a guest.
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
                                  **nightly.identity(self.data_dirs, self.darling)}
-        if not self._files_unchanged(0):
-            return
+        if nightly.locate(self.data_dirs, self.darling)[0]:
+            self.state["install"]["runtime_files"] = "not_checked"  # no session has come to the comparison yet
         for index, arm in enumerate(self.req["arms"]):
             if self._stop():
                 return
@@ -161,8 +162,6 @@ class Job:
                 for app in result["apps"]:
                     app["invalid_reason"] = invalid
                 continue
-            if not self._files_unchanged(index):
-                return
             result.update(outcome.describe_arm(arm))
             apps = self.req["apps"]
             for number, group in enumerate([apps] if arm["session"] == "shared" else [[app] for app in apps]):
@@ -258,6 +257,9 @@ class Job:
             if changed:
                 self._abandon(index, f"{app['id']}: {changed}", "failed")
                 return False
+        # Before every session: an earlier one could write to the nightly, and the run may have waited at the gate for hours.
+        if not self._files_unchanged(index):
+            return False
         deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
         # Looked at here, after everything slow (a display takes seconds to start, large exes to hash), right before the start.
         if self._stop():
