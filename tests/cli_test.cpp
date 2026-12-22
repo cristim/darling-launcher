@@ -58,7 +58,7 @@ private slots:
                 QCOMPARE(entry.kind, LauncherCli::EntryKind::Gui); QCOMPARE(probes, 0); QVERIFY(entry.backend.isEmpty());
             }
         }
-        for (const char *sub : {"nightly list", "libs --help", "langid-import --help", "dyld-cache --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
+        for (const char *sub : {"nightly list", "libs --help", "langid-import --help", "dyld-cache --help", "deps --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
     }
     void nullReasonsDisplayProbe() {
         QTemporaryDir runtime; QVERIFY(runtime.isValid());
@@ -288,6 +288,7 @@ private slots:
         QTest::newRow("langid-failure") << QStringList{"--headless", "langid-import", "--volume", "missing", "--prefix", "missing"} << 1 << QByteArray();
         QTest::newRow("dyld-cache-usage") << QStringList{"--headless", "dyld-cache"} << 2 << QByteArray("usage error: missing verb");
         QTest::newRow("nightly-usage") << QStringList{"--headless", "nightly"} << 2 << QByteArray("usage: darling-launcher nightly list");
+        QTest::newRow("deps-usage") << QStringList{"--headless", "deps"} << 2 << QByteArray("usage error: the only verb is check");
     }
     void textCommands() {
         QFETCH(QStringList, arguments); QFETCH(int, code); QFETCH(QByteArray, message); QTemporaryDir home; QVERIFY(home.isValid());

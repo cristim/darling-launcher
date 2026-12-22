@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "appneeds.h"
 #include "core.h"
+#include "depscli.h"
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QtTest>
 #include <unistd.h>
 
@@ -316,6 +320,40 @@ private slots:
         QCOMPARE(report.items.size(), 1); // a cut at a line end loses nothing
         report = s.run(kEmojiLine + "\n" + padding); // the start is cut off: finding nothing is not "satisfied"
         QVERIFY(report.logTruncated && report.items.isEmpty() && !report.satisfied());
+    }
+    void commandLine() {
+        Setup s;
+        put(s.volume + kHydra);
+        put(s.log, kPreviewLog.toUtf8());
+        QString out, err;
+        const auto run = [&](const QStringList &args) {
+            out.clear(); err.clear();
+            QTextStream o(&out), e(&err);
+            return depsMain(args, o, e);
+        };
+        const QStringList base{"check", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--volume", s.volume};
+        QCOMPARE(run(base + QStringList{"--log", s.log, "--json"}), 3);
+        auto root = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(root.value("format").toString(), QString("darling-app-needs")); QCOMPARE(root.value("version").toInt(), 1);
+        QVERIFY(root.value("volume").toObject().value("available").toBool()); QCOMPARE(root.value("unchecked_relative").toInt(-1), 0);
+        const auto item = root.value("items").toArray().at(0).toObject();
+        QCOMPARE(item.keys(), (QStringList{"detail", "evidence", "guest_path", "kind", "name", "status"}));
+        QCOMPARE(item.value("status").toString(), QString("available")); QCOMPARE(item.value("guest_path").toString(), kHydra);
+        QVERIFY(root.value("recognised").toBool());
+        put(s.prefix + kHydra);
+        QCOMPARE(run(base + QStringList{"--log", s.log}), 0); QVERIFY2(out.startsWith("present\tlibrary\t" + kHydra), qPrintable(out));
+        QCOMPARE(run(base + QStringList{"--log", s.log + ".gone", "--json"}), 1);
+        root = QJsonDocument::fromJson(out.toUtf8()).object();
+        QCOMPARE(root.value("error").toObject().value("code").toString(), QString("unreadable-log")); QVERIFY(!root.contains("items"));
+        put(s.log, "unrelated crash\n");
+        QCOMPARE(run(base + QStringList{"--log", s.log, "--json"}), 0);
+        root = QJsonDocument::fromJson(out.toUtf8()).object();
+        QVERIFY(root.contains("recognised") && !root.value("recognised").toBool());
+        QCOMPARE(run(base + QStringList{"--log", s.log}), 0); QVERIFY(out.contains("does not mean the app works"));
+        QCOMPARE(run(base), 2); // no --log
+        QCOMPARE(run({"import"}), 2);
+        QCOMPARE(run(base + QStringList{"--log", s.log, "--prefix", s.prefix}), 2);
+        QCOMPARE(run({"--help"}), 0); QVERIFY(out.startsWith("usage: darling-launcher deps check") && out.contains("does not mean the app works"));
     }
 };
 QTEST_GUILESS_MAIN(AppNeedsTest)

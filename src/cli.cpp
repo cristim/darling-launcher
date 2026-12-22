@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "cli.h"
 #include "core.h"
+#include "depscli.h"
 #include "dyldcachecli.h"
 #include "frameworkscli.h"
 #include "langidcli.h"
@@ -17,7 +18,8 @@ namespace LauncherCli {
 TextCommand textCommand(const QString &name) {
     static const std::pair<const char *, TextCommand> commands[] = {
         {"libs", libsMain}, {"langid-import", langidImportMain}, {"frameworks-import", frameworksImportMain},
-        {"system-resources-import", systemResourcesImportMain}, {"dyld-cache", dyldCacheMain}, {"nightly", nightliesMain}};
+        {"system-resources-import", systemResourcesImportMain}, {"dyld-cache", dyldCacheMain}, {"nightly", nightliesMain},
+        {"deps", depsMain}};
     for (const auto &command : commands)
         if (name == command.first) return command.second;
     return nullptr;
@@ -84,6 +86,7 @@ QString helpText() {
            "       darling-launcher [--headless] frameworks-import ...       (see: frameworks-import --help)\n"
            "       darling-launcher [--headless] system-resources-import ... (see: system-resources-import --help)\n"
            "       darling-launcher [--headless] dyld-cache <verb> ... (see: dyld-cache --help)\n"
+           "       darling-launcher [--headless] deps check ...        (see: deps --help)\n"
            "       darling-launcher [--mount-all]  (requires a reachable desktop)\n\n"
            "help          Show this help without loading a Qt display plugin or writing settings.\n"
            "apps list     List discovered .app bundles from the explicitly named source directory.\n"
@@ -96,6 +99,7 @@ QString helpText() {
            "frameworks-import       Import macOS framework resources into a prefix (frameworks-import --help).\n"
            "system-resources-import Import macOS system resources into a prefix (system-resources-import --help).\n"
            "dyld-cache    Manage the private dyld shared cache store (dyld-cache --help).\n"
+           "deps          Report what an app's output says it lacks and where that is on the macOS volume (deps --help).\n"
            "--headless or DARLING_LAUNCHER_HEADLESS=1 forces CLI mode on a desktop.\n"
            "The environment variable accepts 0 or 1; 0 keeps automatic display detection.\n"
            "--mount-all is GUI-only; headless invocation never mounts implicitly.\n";

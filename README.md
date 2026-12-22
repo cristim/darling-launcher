@@ -25,8 +25,8 @@ JSON on stdout with exit code 2, operational source-enumeration failures return 
 on stdout with exit code 3. When the command itself succeeded, output that cannot
 be written exits 4. Signals keep their default behavior: SIGINT, SIGTERM and a closed
 pipe (SIGPIPE) terminate the launcher.
-Display-probe reasons also go to stderr. The `nightly`, `libs`, `langid-import`, `frameworks-import`, `system-resources-import`
-and `dyld-cache` subcommands (also callable
+Display-probe reasons also go to stderr. The `nightly`, `libs`, `langid-import`, `frameworks-import`, `system-resources-import`,
+`dyld-cache` and `deps` subcommands (also callable
 after a leading `--headless`) use their own documented command outputs and exit codes;
 pass `--help` after the subcommand name for details.
 The read-only app listing requires an explicitly named macOS-layout source directory:
@@ -90,6 +90,16 @@ darling-launcher system-resources-import --volume /path/to/macos --prefix /path/
 darling-launcher system-resources-import --volume /path/to/macos --prefix /path/to/prefix --yes
 darling-launcher system-resources-import --volume /path/to/macos --prefix /path/to/prefix --yes --only CoreGlyphs,CoreGlyphsPrivate
 ```
+
+**Checking a launch log.** `darling-launcher deps check --prefix DIR --app Applications/X.app --log FILE --json` reads what one run of one app printed and reports what was missing; it writes nothing and imports nothing. It reads three messages: `Library not loaded`, `<Name> framework bundle could not be found`, and the assertion about the language data in `/usr/share/langid`. The `Resource lookup` and `Couldn't locate catalog` lines described below are not read yet, so an empty report does not mean nothing is missing. `--runtime-root` is resolved as for the imports, and without `--volume` the one mounted macOS volume is used.
+
+```
+{"format":"darling-app-needs","version":1,"volume":{"available":true},
+ "items":[{"kind":"library","name":"...","guest_path":"/...","status":"available","evidence":"<the log line>","detail":"..."}],
+ "recognised":true,"unchecked_relative":0,"truncated":{"log":false,"items":false}}
+```
+
+`kind` is `library`, `framework-resources` or `data`. `status` is `available` (on the volume), `present` (already in the prefix), `runtime` (Darling's own in any letter case, never imported), `wrong_arch`, `load_failed` (dyld gave another reason, or none), `cache_only` (the volume's dyld cache list names it), `not_on_volume`, `volume_unavailable` `unmapped` (no name, or not one the launcher looks for), `conflict` (something else is in the way, named in `detail`) or `check_failed` (this item could not be checked). `recognised` is false when the log held nothing this check knows: exit 0 then says nothing about whether the app works. `unchecked_relative` is always 0 until the static check exists. At most 8 MiB from the end of the log and 64 items are read; `truncated` says when that cut something off. Exit codes: 0 every item is `present` and nothing was cut off, 3 otherwise, 2 usage, 1 the check failed, with `{"format":...,"version":1,"error":{"code","message"}}` and code `bad-prefix`, `missing-binary` (the app has no executable), `no-runtime`, `unreadable-log` or `check-failed`. The log is the app's own output and is not trusted: its text is shown without control characters, and no line in it can name a file outside the volume or offer something the runtime provides.
 
 **Finding what a guest app needs.** A guest app that cannot find a resource says so in the Darling log, with lines such as `Resource lookup ... Request : X type: bundle Result : None` or `Couldn't locate catalog at path ...`. Read the name or path in the line, find it on your macOS volume (a bundle that is a symlink there, such as one under `System/Library/CoreServices`, usually points into a framework `Resources` folder: import that real path, not the link), and add that absolute path with `--path`, the list file or **Add path...**. If the app looks the data up through a framework's `Resources` directory, add the framework's `Versions/Current` and `Resources` links with `--link`. Run again; repeat until the lookups succeed. Only data is imported: a path that is code is refused.
 
