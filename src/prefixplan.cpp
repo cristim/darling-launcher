@@ -79,6 +79,17 @@ QString unsupported(const PrefixPlan::Request &request, const QString &prefix) {
     return {};
 }
 
+// Differs once the manifest of a nightly has been written again.
+QByteArray manifestStamp(const QString &id) {
+    struct stat st;
+    if (::stat(QFile::encodeName(LauncherDiscovery::dataRoot() + "/runtimes/" + id + ".manifest").constData(), &st) != 0) return {};
+    QByteArray stamp;
+    for (const qint64 value : {qint64(st.st_ino), qint64(st.st_size), qint64(st.st_mtim.tv_sec), qint64(st.st_mtim.tv_nsec),
+                               qint64(st.st_ctim.tv_sec), qint64(st.st_ctim.tv_nsec)})
+        stamp += QByteArray::number(value) + ' ';
+    return stamp;
+}
+
 // The shipped entries of an installed or formerly installed nightly. <recorded> is the digest the prefix record holds.
 bool loadRuntime(const QString &id, const QByteArray &recorded, bool mustExist, Runtime *out, QString *error) {
     const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes", launcher = NightlyRuntime::launcherPath(runtimes + "/" + id);
@@ -111,29 +122,38 @@ bool loadRuntime(const QString &id, const QByteArray &recorded, bool mustExist, 
     return true;
 }
 
-// What was imported, from the two lists that record it. Either one damaged stops the plan.
+// What was imported, from catalog.json (apps and the window's library chain) and libraries.json. A damaged one stops the plan.
 bool loadImports(const QString &prefix, PrefixPlan::Imports *imports, QString *error) {
     QByteArray data;
     bool exists = false;
     QString why;
     if (!SafeFs::readFile(prefix, ".darling-launcher/catalog.json", 4 << 20, &data, &exists, &why))
         return fail(error, "The list of imported apps cannot be read: " + why);
+    static const QRegularExpression framework(R"((^|/)[^/]+\.framework(?=/|$))");
+    const auto addLibrary = [&](const QString &installName) {
+        const QString relative = installName.mid(1);
+        const auto match = framework.match(relative);
+        // An import copies a framework whole.
+        imports->libraries << (match.hasMatch() ? relative.left(match.capturedEnd()) : relative).toUtf8();
+    };
     const QJsonValue apps = QJsonDocument::fromJson(data).object().value("apps");
     if (exists && !apps.isArray()) return fail(error, "The list of imported apps is damaged");
     for (const QJsonValue &app : apps.toArray()) {
         const QString bundle = app.toObject().value("bundle").toString();
         if (!LauncherCore::confinedRelative(bundle)) return fail(error, "The list of imported apps is damaged");
         imports->apps << bundle.toUtf8();
+        const QJsonValue chain = app.toObject().value("chain");
+        if (!chain.isUndefined() && !chain.isArray()) return fail(error, "The list of imported apps is damaged");
+        for (const QJsonValue &step : chain.toArray()) {
+            const QString library = step.toObject().value("library").toString();
+            if (!library.startsWith('/') || !LauncherCore::confinedRelative(library.mid(1)))
+                return fail(error, "The list of imported apps is damaged");
+            addLibrary(library);
+        }
     }
     LibrariesFile libraries;
     if (!Libraries::load(prefix, &libraries, &why)) return fail(error, "The list of imported libraries cannot be read: " + why);
-    static const QRegularExpression framework(R"((^|/)[^/]+\.framework(?=/|$))");
-    for (const LibraryRecord &library : std::as_const(libraries.libraries)) {
-        const QString relative = library.installName.mid(1);
-        const auto match = framework.match(relative);
-        // An import copies a framework whole.
-        imports->libraries << (match.hasMatch() ? relative.left(match.capturedEnd()) : relative).toUtf8();
-    }
+    for (const LibraryRecord &library : std::as_const(libraries.libraries)) addLibrary(library.installName);
     return true;
 }
 }
@@ -157,8 +177,8 @@ bool Table::below(const QByteArray &path, const QList<QByteArray> &roots) const 
 }
 
 void Table::put(Item item) {
-    ++result.counts[int(item.rule)];
-    if (item.markersUnknown) ++result.held;
+    result.counts[int(item.rule)] += item.entries;
+    if (item.markersUnknown) result.held += item.entries;
     if (!item.move && !item.blocking) result.keptCount += item.entries;
     if (item.blocking) result.blocking.append(item);
     else if (item.move) result.moves.append(item);
@@ -266,14 +286,22 @@ bool make(const Request &request, Plan *plan, QString *error) {
         if (!refused.isEmpty()) return fail(error, refused);
 
     const QJsonObject record = NightlyRuntime::record(prefix);
-    const QString recorded = NightlyRuntime::id(record.value("launcher").toString());
+    const QString launcher = record.value("launcher").toString(), recorded = NightlyRuntime::id(launcher);
+    if (recorded.isEmpty() && NightlyRuntime::hasRecord(prefix)) plan->record = launcher.isEmpty() ? "a damaged record" : launcher;
     if (recorded.isEmpty() && request.from.isEmpty())
-        return fail(error, "Which nightly last started this prefix is not recorded. Name it with --from");
+        return fail(error, (plan->record.isEmpty() ? QString("Which nightly last started this prefix is not recorded")
+                            : launcher.isEmpty() ? QString("The record of this prefix is damaged")
+                            : "The record of this prefix names " + launcher + ", which is no nightly of this launcher")
+                               + ". Name the nightly that last started it with --from");
     if (!recorded.isEmpty() && !request.from.isEmpty() && request.from != recorded)
         return fail(error, "This prefix records " + recorded + ", not the --from nightly");
     plan->from = recorded.isEmpty() ? request.from : recorded;
     plan->to = request.to;
-    plan->markersReadable = record.value("never_setuid").toBool();
+    if (plan->from == plan->to) return fail(error, shown(plan->to.toUtf8()) + " last started this prefix: nothing to update");
+    // Only the record of an installed nightly can vouch for this: --from says nothing about how the prefix ran before.
+    plan->markersReadable = !recorded.isEmpty() && QFileInfo::exists(LauncherDiscovery::dataRoot() + "/runtimes/" + recorded)
+                            && record.value("never_setuid").toBool();
+    const QByteArray fromStamp = manifestStamp(plan->from), toStamp = manifestStamp(plan->to);
     Runtime from, to;
     const QByteArray digest = recorded.isEmpty() ? QByteArray() : record.value("runtime_manifest").toString().toLatin1();
     Imports imports;
@@ -293,6 +321,9 @@ bool make(const Request &request, Plan *plan, QString *error) {
         else table.add(e);
         return refused.isEmpty();
     };
+    // Verifying the nightlies takes long enough for a start.
+    if (request.atScan) request.atScan(false);
+    if (const QString now = inUse(request, prefix); !now.isEmpty()) return fail(error, now);
     QVector<Manifest::Problem> problems;
     QString why;
     if (!Manifest::scan(prefix, options, take, &problems, &why)) {
@@ -301,8 +332,11 @@ bool make(const Request &request, Plan *plan, QString *error) {
         return fail(error, QString("%1 entries of the prefix could not be read, first: %2: %3").arg(problems.size())
                                .arg(shown(problems.first().path), problems.first().reason));
     }
-    // Nothing keeps a terminal from starting it meanwhile.
+    if (request.atScan) request.atScan(true);
+    // Nothing keeps a terminal from starting it, or an install from replacing a nightly, meanwhile.
     if (const QString now = inUse(request, prefix); !now.isEmpty()) return fail(error, now);
+    if (manifestStamp(plan->from) != fromStamp || manifestStamp(plan->to) != toStamp)
+        return fail(error, "A nightly was installed anew while the plan was made. Try again");
     plan->result = table.finish();
     return true;
 }

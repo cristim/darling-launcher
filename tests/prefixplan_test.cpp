@@ -47,13 +47,17 @@ QString runtime(const QString &id) { return home(".darling-launcher/runtimes/" +
 QString shippedFile(const QString &id, const QString &path) { return runtime(id) + "/opt/darling/libexec/darling/" + path; }
 
 // An installed nightly with these files, its manifest and the digest in its receipt.
-bool install(const QString &id, const QMap<QString, QByteArray> &files) {
+bool install(const QString &id, const QMap<QString, QByteArray> &files, const QMap<QString, QString> &links = {}) {
     // A plan must run nothing: either program of a nightly leaves this file behind.
     const QByteArray called = "#!/bin/sh\n# userns_allowed\n: > '" + QFile::encodeName(home("was-run")) + "'\n";
     makeNightly(called, id);
     if (!writeFile(runtime(id) + "/opt/darling/bin/darlingserver", called, true)) return false;
     for (auto it = files.cbegin(); it != files.cend(); ++it)
         if (!writeFile(shippedFile(id, it.key()), it.value())) return false;
+    for (auto it = links.cbegin(); it != links.cend(); ++it) {
+        const QString link = shippedFile(id, it.key());
+        if (!QDir().mkpath(QFileInfo(link).absolutePath()) || !QFile::link(it.value(), link)) return false;
+    }
     QCryptographicHash digest(QCryptographicHash::Sha256);
     QString error;
     const auto scan = [&](const Manifest::Sink &add) {
@@ -179,6 +183,112 @@ private slots:
         QCOMPARE(plan.result.counts[int(Rule::Import)], 4); // the bundle, its folder, its file and the library
         QVERIFY(rows(plan.result.kept).contains("usr/lib/stale.dylib:2"));
     }
+    // The window records what it imports for an app in that app's chain, not in libraries.json.
+    void librariesOfTheWindowsChainAreImports() {
+        const QString x = "System/Library/Frameworks/X.framework/";
+        QVERIFY(install(kNew, {{x + "Versions/A/X", "shipped"}}, {{x + "Empty", "Versions"}}));
+        QVERIFY(writeFile(prefix + '/' + x + "Versions/A/X", "imported"));
+        QVERIFY(QDir().mkpath(prefix + '/' + x + "Empty/sub"));
+        QVERIFY(writeFile(prefix + "/.darling-launcher/catalog.json",
+                          "{\"apps\":[{\"bundle\":\"Applications/A.app\",\"chain\":[{\"library\":\"/" + x.toUtf8() + "Versions/A/X\"}]}]}"));
+        QVERIFY(amendRecord("never_setuid", true));
+        Plan plan;
+        QString error;
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QCOMPARE(rows(plan.result.blocking), QStringList({"usr/lib/changed.dylib:12"}));
+        QCOMPARE(rows(plan.result.moves), QStringList({"top:10", "usr/lib/stale.dylib:10"}));
+        QCOMPARE(plan.result.counts[int(Rule::Import)], 6); // the framework and all below it
+    }
+    void aRecordThatNamesNoNightlyIsShownAndVouchesForNothing_data() {
+        QTest::addColumn<QByteArray>("written");
+        QTest::addColumn<QString>("holds");
+        QTest::addColumn<QString>("refusal");
+        QTest::newRow("foreign") << QByteArray(R"({"launcher":"/usr/local/bin/darling","never_setuid":true})")
+                                 << "/usr/local/bin/darling" << "names /usr/local/bin/darling, which is no nightly";
+        QTest::newRow("damaged") << QByteArray("{") << "a damaged record" << "is damaged";
+        QTest::newRow("no launcher") << QByteArray(R"({"never_setuid":true})") << "a damaged record" << "is damaged";
+    }
+    void aRecordThatNamesNoNightlyIsShownAndVouchesForNothing() {
+        QFETCH(QByteArray, written);
+        QFETCH(QString, holds);
+        QFETCH(QString, refusal);
+        QVERIFY(writeFile(recordFile(), written));
+        Request r = request();
+        Plan plan;
+        QString error;
+        QVERIFY(!make(r, &plan, &error));
+        QVERIFY2(error.contains(refusal) && error.contains("--from"), qPrintable(error));
+        r.from = kOld;
+        QVERIFY2(make(r, &plan, &error), qPrintable(error));
+        QVERIFY(!plan.markersReadable);
+        QCOMPARE(rows(plan.result.moves), QStringList({"top:10"}));
+        QString out, err;
+        QCOMPARE(cli({"plan", prefix, "--to", kNew, "--from", kOld}, &out, &err), 0);
+        QVERIFY2(out.contains("from: " + QString(kOld) + " (from --from)\n") && out.contains("the record of the prefix holds: " + holds),
+                 qPrintable(out));
+        QCOMPARE(cli({"plan", prefix, "--to", kNew, "--from", kOld, "--json"}, &out, &err), 0);
+        const QJsonObject data = QJsonDocument::fromJson(out.toUtf8()).object()["data"].toObject();
+        QCOMPARE(data["from"].toString(), kOld);
+        QCOMPARE(data["record_holds"].toString(), holds);
+    }
+    void countsAddUpInEntries_data() {
+        QTest::addColumn<bool>("proven");
+        QTest::addColumn<int>("moved");
+        QTest::addColumn<int>("blocking");
+        QTest::addColumn<int>("held");
+        QTest::newRow("held back") << false << 1 << 6 << 4;
+        QTest::newRow("proven") << true << 5 << 2 << 0;
+    }
+    void countsAddUpInEntries() {
+        QFETCH(bool, proven);
+        QFETCH(int, moved);
+        QFETCH(int, blocking);
+        QFETCH(int, held);
+        QVERIFY(install(kNew, {}, {{"usr/d", "lib"}, {"usr/e", "lib"}}));
+        QVERIFY(QDir().mkpath(prefix + "/usr/d/a/b"));
+        QVERIFY(writeFile(prefix + "/usr/e/mine", "u"));
+        if (proven) QVERIFY(amendRecord("never_setuid", true));
+        QString out, err;
+        QCOMPARE(cli({"plan", prefix, "--to", kNew, "--json"}, &out, &err), 0);
+        const QJsonObject summary = QJsonDocument::fromJson(out.toUtf8()).object()["data"].toObject()["summary"].toObject();
+        QCOMPARE(summary["move"].toInt(), moved);
+        QCOMPARE(summary["blocking"].toInt(), blocking);
+        QCOMPARE(summary["held_for_markers"].toInt(), held);
+        QCOMPARE(summary["by_reason"].toObject()["empty-tree"].toInt(), 3);
+        QCOMPARE(summary["scanned"].toInt(), moved + blocking + summary["kept"].toInt());
+        int byReason = 0;
+        const QJsonObject reasons = summary["by_reason"].toObject();
+        for (const QJsonValue &count : reasons) byReason += count.toInt();
+        QCOMPARE(byReason, summary["scanned"].toInt());
+    }
+    void whatChangesWhileThePlanIsMadeRefuses_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("started before the scan") << "before" << "running or starting";
+        QTest::newRow("started during the scan") << "during" << "running or starting";
+        QTest::newRow("old manifest written again") << kOld << "installed anew while";
+        QTest::newRow("new manifest written again") << kNew << "installed anew while";
+    }
+    void whatChangesWhileThePlanIsMadeRefuses() {
+        QFETCH(QString, how);
+        QFETCH(QString, expected);
+        Request r = request();
+        r.atScan = [&](bool scanned) {
+            const QString pid = prefix + "/.init.pid";
+            // Gone again after the scan, so only a check before it can see it.
+            if (how == "before") scanned ? void(QFile::remove(pid)) : void(writeFile(pid, "x"));
+            if (how == "during" && scanned) writeFile(pid, "x");
+            if (how.startsWith("nightly-") && scanned) {
+                const QString manifest = runtime(how) + ".manifest";
+                writeFile(manifest + ".new", read(manifest));
+                ::rename(QFile::encodeName(manifest + ".new").constData(), QFile::encodeName(manifest).constData());
+            }
+        };
+        Plan plan;
+        QString error;
+        QVERIFY(!make(r, &plan, &error));
+        QVERIFY2(error.contains(expected), qPrintable(error));
+    }
     void namesAreSafeToPrintAndExactInJson() {
         const QByteArray name = "bad\n\x1b[31m\xff 100%";
         QFile file(QFile::decodeName(QFile::encodeName(prefix) + '/' + "plain"));
@@ -217,6 +327,10 @@ private slots:
         QString error;
         QVERIFY2(make(request(), &plan, &error), qPrintable(error));
         QCOMPARE(rows(plan.result.moves), QStringList({"top:10"}));
+        // A nightly that is gone vouches for nothing below a directory.
+        QVERIFY(amendRecord("never_setuid", true));
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QVERIFY(!plan.markersReadable);
         // Without the digest of the record nothing says the manifest is the right one.
         QVERIFY(amendRecord("runtime_manifest", QJsonValue::Undefined));
         QVERIFY(!make(request(), &plan, &error));
@@ -234,7 +348,10 @@ private slots:
             {"full", "are free"}, {"catalog", "imported apps is damaged"}, {"libraries", "imported libraries"},
             {"old-no-manifest", "no file manifest"}, {"new-no-manifest", "no file manifest"}, {"version", "Unknown manifest version"},
             {"old-changed", "cannot be relied on"}, {"new-changed", "cannot be relied on"}, {"reinstalled", "installed anew"},
-            {"new-missing", "is not installed"}, {"not-a-nightly", "is not the id"}};
+            {"new-missing", "is not installed"}, {"not-a-nightly", "is not the id"},
+            {"same-nightly", "nothing to update"}, {"chain-object", "imported apps is damaged"},
+            {"chain-empty-step", "imported apps is damaged"}, {"chain-relative", "imported apps is damaged"},
+            {"chain-outside", "imported apps is damaged"}};
         for (const auto &[how, expected] : cases) QTest::newRow(how) << how << expected;
     }
     void refuses() {
@@ -274,6 +391,14 @@ private slots:
         if (how == "reinstalled") QVERIFY(amendRecord("runtime_manifest", QString(64, 'a')));
         if (how == "new-missing") r.to = "nightly-20261222-cccccccccc";
         if (how == "not-a-nightly") r.to = "../x";
+        if (how == "same-nightly") r.to = kOld;
+        const auto chain = [&](const QByteArray &value) {
+            return writeFile(prefix + "/.darling-launcher/catalog.json", "{\"apps\":[{\"bundle\":\"Applications/A.app\",\"chain\":" + value + "}]}");
+        };
+        if (how == "chain-object") QVERIFY(chain("{}"));
+        if (how == "chain-empty-step") QVERIFY(chain("[{}]"));
+        if (how == "chain-relative") QVERIFY(chain("[{\"library\":\"usr/lib/a.dylib\"}]"));
+        if (how == "chain-outside") QVERIFY(chain("[{\"library\":\"/usr/../a.dylib\"}]"));
         // uid only stands in for the owner of the entries, so the work folder must not be looked at first.
         Plan plan;
         QVERIFY(!make(r, &plan, &error));
