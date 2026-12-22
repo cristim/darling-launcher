@@ -58,3 +58,5 @@
 - Not checked at all: saving the app catalog (`.darling-launcher/catalog.json`; refusing it could lose the record
   of files already copied) and the `deploy.sh` helper handed to a source-fix agent.
 - Repair prefix asks before stopping apps the window launched, but does not warn about guests started elsewhere.
+- A launcher that is a wrapper script, with no runtime root set, gives no way to find the runtime: app imports are refused
+  until a runtime root is set.

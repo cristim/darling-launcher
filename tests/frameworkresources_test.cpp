@@ -345,6 +345,19 @@ private slots:
         QCOMPARE(run(base + QStringList{"--only", "Priv,Nope", "--yes"}, &err), 1);
         QVERIFY(!QFileInfo::exists(s.prefix + "/" + Fake));
     }
+    void copiesAlreadyShadowingTheRuntimeAreReportedAndKept() {
+        QTemporaryDir t; const auto s = layout(t);
+        const QString same = QString(Priv) + "/Resources/p.txt", runtime = t.path() + "/runtime";
+        buildVolume(s.volume, s.outside);
+        QVERIFY(put(s.prefix + "/" + same, "private resource")); QVERIFY(put(runtime + "/" + same, "darling"));
+        QVERIFY(QDir().mkpath(runtime + "/System/Library"));
+        Plan plan; QString error;
+        QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
+        excludeRuntime(&plan, runtime);
+        QCOMPARE(plan.shadowing, QStringList{same});
+        QVERIFY(summarizeIssues(plan).contains("keep them") && summarizeIssues(plan).contains("/" + same));
+        QCOMPARE(slurp(s.prefix + "/" + same), QByteArray("private resource"));
+    }
     void cliDryRunNeedsYesToCopy() {
         QTemporaryDir t; const auto s = layout(t);
         buildVolume(s.volume, s.outside); QVERIFY(QDir().mkpath(s.prefix));
@@ -358,7 +371,7 @@ private slots:
         QCOMPARE(run(base + QStringList{"--dry-run", "--yes"}, &out, &err), 2);
         QCOMPARE(run(base + QStringList{"--volume", s.volume}, &out, &err), 2);
         QCOMPARE(run(base + QStringList{"--dry-run"}, &out, &err), 0);
-        QVERIFY2(out.contains("To copy:") && out.contains("Dry run: nothing was copied."), qPrintable(out));
+        QVERIFY2(err.startsWith("Darling runtime: ") && !out.contains("Darling runtime") && out.contains("To copy:") && out.contains("Dry run: nothing was copied."), qPrintable(out));
         QVERIFY(QDir(s.prefix).isEmpty());
         QCOMPARE(run(base, &out, &err), 2); QVERIFY2(err.contains("--yes"), qPrintable(err));
         QVERIFY(QDir(s.prefix).isEmpty());

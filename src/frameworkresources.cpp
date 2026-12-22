@@ -161,7 +161,7 @@ private:
         const QFileInfo dest(prefix + '/' + rel);
         if (dest.isSymLink() || (dest.exists() && !dest.isFile())) plan->conflicts << rel;
         else if (!dest.exists()) { plan->entries.append({Kind::File, rel, size, {}}); ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(onDiskBytes(size)); }
-        else if (dest.size() == size && sameContent(fd.fd, prefix, rel)) ++plan->alreadyPresent;
+        else if (dest.size() == size && sameContent(fd.fd, prefix, rel)) { ++plan->alreadyPresent; plan->identical << rel; }
         else plan->conflicts << rel;
         return true;
     }
@@ -183,7 +183,7 @@ private:
         const QFileInfo dest(prefix + '/' + rel);
         if (!dest.isSymLink() && !dest.exists()) {
             plan->entries.append({Kind::Symlink, rel, 0, QString::fromUtf8(text)}); ++plan->symlinks; plan->bytes += kBlock;
-        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) ++plan->alreadyPresent;
+        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) { ++plan->alreadyPresent; plan->identical << rel; }
         else plan->conflicts << rel;
         return true;
     }
@@ -350,6 +350,17 @@ void excludeRuntime(Plan *plan, const QString &runtimeTree) {
         }
     }
     plan->entries = kept;
+    plan->shadowing.clear();
+    for (const QString &rel : plan->identical + plan->conflicts)
+        if (LauncherCore::runtimeShips(runtimeTree, rel)) plan->shadowing << rel;
+}
+
+QString shadowReport(const Plan &plan) {
+    if (plan.shadowing.isEmpty()) return {};
+    QString text = QString("Also in the Darling runtime, left unchanged: %1. Did an earlier import put these here? Then they hide the runtime's own. In a prefix made by copying the runtime they are Darling's own: keep them.\n").arg(plan.shadowing.size());
+    for (const QString &rel : plan.shadowing.mid(0, 10)) text += "  /" + rel + '\n';
+    if (plan.shadowing.size() > 10) text += QString("  ... and %1 more\n").arg(plan.shadowing.size() - 10);
+    return text;
 }
 
 bool applyPlan(const QString &volume, const QString &prefix, const QString &runtimeTree, const Plan &scanned, Result *result, QString *error,
@@ -411,6 +422,7 @@ QString requiredConflictMessages(const Plan &plan) {
 QString summarizeIssues(const Plan &plan) {
     QString text;
     if (!plan.runtimeProvided.isEmpty()) text += QString("Provided by the Darling runtime, not copied: %1\n").arg(plan.runtimeProvided.size());
+    text += shadowReport(plan);
     text += QString("Conflicts, left unchanged: %1\n").arg(plan.conflicts.size());
     for (const QString &item : plan.conflicts.mid(0, 10)) text += "  " + item + '\n';
     if (plan.conflicts.size() > 10) text += QString("  ... and %1 more\n").arg(plan.conflicts.size() - 10);

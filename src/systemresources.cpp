@@ -138,7 +138,7 @@ private:
         const QByteArray text = link.target.toUtf8();
         if (!dest.isSymLink() && !dest.exists()) {
             plan->entries.append({Kind::Symlink, link.path, 0, link.target, 0, {}}); ++plan->symlinks; plan->bytes += kBlock;
-        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) ++plan->alreadyPresent;
+        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) { ++plan->alreadyPresent; plan->identical << link.path; }
         else conflict(link.path);
         return true;
     }
@@ -178,7 +178,7 @@ private:
         else if (!dest.exists()) {
             plan->entries.append({Kind::File, dst, size, {}, quint32(st.st_mode & 0644), src == dst ? QString() : src});
             ++plan->files; plan->apparentBytes += quint64(size); plan->bytes += quint64(FrameworkResources::onDiskBytes(size));
-        } else if (dest.size() == size && FrameworkResources::sameContent(fd.fd, prefix, dst)) ++plan->alreadyPresent;
+        } else if (dest.size() == size && FrameworkResources::sameContent(fd.fd, prefix, dst)) { ++plan->alreadyPresent; plan->identical << dst; }
         else conflict(dst);
         return true;
     }
@@ -201,7 +201,7 @@ private:
         const QFileInfo dest(prefix + '/' + dst);
         if (!dest.isSymLink() && !dest.exists()) {
             plan->entries.append({Kind::Symlink, dst, 0, QString::fromUtf8(text), 0, {}}); ++plan->symlinks; plan->bytes += kBlock;
-        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) ++plan->alreadyPresent;
+        } else if (dest.isSymLink() && linkText(dest.filePath()) == text) { ++plan->alreadyPresent; plan->identical << dst; }
         else conflict(dst);
         return true;
     }

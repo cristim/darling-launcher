@@ -24,8 +24,9 @@ int resourceImportMain(const QString &command, const QStringList &args, QTextStr
     FrameworkResources::Plan plan; QString error;
     if (!planner(volume, prefix, names, &plan, &error)) { err << error << Qt::endl; return 1; }
     const QString runtime = LauncherCore::configuredRuntimeTree(runtimeRoot);
-    if (runtime.isEmpty()) { err << "Cannot tell which Darling runtime this prefix runs on; pass --runtime-root DIR. Nothing was copied." << Qt::endl; return 1; }
+    if (runtime.isEmpty()) { err << "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); pass --runtime-root DIR. Nothing was copied." << Qt::endl; return 1; }
     FrameworkResources::excludeRuntime(&plan, runtime);
+    err << "Darling runtime: " << runtime << Qt::endl; // stdout stays the plan and result that scripts read
     out << summary(plan);
     const QString blocked = FrameworkResources::requiredConflictMessages(plan); // a required item that differs is a failure, never "already present"
     if (dryRun) { out << "Dry run: nothing was copied." << Qt::endl; if (!blocked.isEmpty()) { err << blocked; return 1; } return 0; }

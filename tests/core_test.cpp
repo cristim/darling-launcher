@@ -166,7 +166,7 @@ private slots:
         else { held.fd = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &error); QVERIFY(held.fd >= 0); }
         const QString reason = running ? "may be running" : "holds .darling-launcher/lock";
         AppEntry entry;
-        QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
         QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains(reason), qPrintable(error));
         QStringList copied;
         QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
@@ -196,7 +196,7 @@ private slots:
         int quiet = 2, checks = 0;
         PrefixState::systemProcFs().socketMayBeLive = [&](const QString &) { return ++checks > quiet; };
         AppEntry entry; QString error;
-        QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error));
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
         QVERIFY2(error.contains("started in the prefix") && error.contains(prefix + "/Applications/.dlpart-"), qPrintable(error));
         QVERIFY2(error.contains("can be deleted once Darling is stopped"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(prefix + "/Applications/T.app"));
@@ -207,7 +207,7 @@ private slots:
         checks = 0; quiet = 1000;
         std::function<void()> atRename = [&] { QVERIFY(QDir().mkpath(prefix + "/Applications/T.app")); };
         PrefixState::systemProcFs().socketMayBeLive = [&](const QString &) { if (++checks == 4 && atRename) atRename(); return checks > quiet; };
-        QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error));
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
         QVERIFY(QDir(prefix + "/Applications/T.app").isEmpty()); QCOMPARE(siblings(), left);
         // a cleanup that fails is reported with the path
         QVERIFY(QDir().rmdir(prefix + "/Applications/T.app"));
@@ -217,13 +217,13 @@ private slots:
             for (const QString &name : siblings()) if (!left.contains(name)) stuck = applications.filePath(name);
             QVERIFY(QFile::setPermissions(stuck + "/Contents/MacOS", QFile::ReadOwner | QFile::ExeOwner));
         };
-        QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error));
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
         if (::geteuid() != 0) QVERIFY2(error.contains(stuck) && error.contains("can be deleted"), qPrintable(error));
         QFile::setPermissions(stuck + "/Contents/MacOS", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         // leftovers neither block the next import nor show up as apps
         QVERIFY(QDir().rmdir(prefix + "/Applications/T.app"));
         atRename = nullptr; checks = 0;
-        QVERIFY2(LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error), qPrintable(error));
+        QVERIFY2(LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error), qPrintable(error));
         QVERIFY(siblings().contains(left.first()));
         QCOMPARE(LauncherCore::discoverApps(prefix), QStringList{"Applications/T.app"});
         put(volume + "/usr/share/langid/langid.inv", "inv");
@@ -258,6 +258,34 @@ private slots:
         QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "T"}, {"bundle", "Applications/T.app"}, {"executable", "T"}}}}}, &error));
         QVERIFY(!LauncherCore::trashApp(prefix, "Applications/T.app", &error)); QVERIFY2(error.contains("may be running"), qPrintable(error));
         QVERIFY(QFileInfo::exists(prefix + "/Applications/T.app"));
+    }
+    void appsTheRuntimeShipsAreRefusedAndAMissingLauncherNamesNoRuntime() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix", install = temporary.path() + "/install", tree = install + "/libexec/darling";
+        auto put = [](const QString &path, const QByteArray &data) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath())); QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data);
+        };
+        put(volume + "/Applications/T.app/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>T</string></dict></plist>");
+        put(volume + "/Applications/T.app/Contents/MacOS/T", "apple");
+        put(volume + "/usr/share/langid/langid.inv", "inv"); put(prefix + "/usr/share/langid/langid.inv", "inv");
+        put(tree + "/Applications/T.app/Contents/MacOS/T", "darling"); put(tree + "/usr/share/langid/langid.inv", "darling");
+        QVERIFY(QDir().mkpath(tree + "/System/Library")); QVERIFY(QDir().mkpath(install + "/bin"));
+        AppEntry entry; QString error; QStringList copied;
+        QVERIFY(!LauncherCore::importApp(volume, prefix, install, "Applications/T.app", &entry, &error));
+        QVERIFY2(error.contains("already ships /Applications/T.app"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(prefix + "/Applications"));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, install, &copied, &error));
+        QVERIFY2(error.contains("The prefix also holds " + prefix + "/usr/share/langid") && error.contains("keep it"), qPrintable(error));
+        QString out, err; { QTextStream o(&out), e(&err); langidImportMain({"--volume", volume, "--prefix", prefix, "--runtime-root", install}, o, e); }
+        QVERIFY2(err.contains("Darling runtime: " + tree) && !out.contains("Darling runtime"), qPrintable(out + err));
+        QVERIFY(!LauncherCore::importApp(volume, prefix, volume + "/Applications", "Applications/T.app", &entry, &error)); QVERIFY2(error.contains("no System/Library"), qPrintable(error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, volume + "/Applications", &copied, &error)); QVERIFY2(error.contains("no System/Library"), qPrintable(error));
+        err.clear(); { QTextStream o(&out), e(&err); frameworksImportMain({"--volume", volume, "--prefix", prefix, "--runtime-root", volume + "/Applications", "--dry-run"}, o, e); }
+        QVERIFY2(err.contains("no System/Library"), qPrintable(err));
+        const QString before = QDir::currentPath(); QVERIFY(QDir::setCurrent(install + "/bin"));
+        const QString guessed = LauncherCore::runtimeTree({}, temporary.path() + "/nowhere/bin/darling");
+        QVERIFY(QDir::setCurrent(before));
+        QCOMPARE(guessed, QString());
     }
     void theRuntimeIsNeverShadowed() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
@@ -401,7 +429,7 @@ private slots:
         QVERIFY(QFile::link(temporary.path() + "/outside", volume + "/System/Applications/Escape"));
         QCOMPARE(LauncherCore::discoverApps(volume), QStringList{"System/Applications/Utilities/Test.app"});
         AppEntry entry; QString error;
-        QVERIFY2(LauncherCore::importApp(volume, prefix, "System/Applications/Utilities/Test.app", &entry, &error), qPrintable(error));
+        QVERIFY2(LauncherCore::importApp(volume, prefix, bareRuntime(), "System/Applications/Utilities/Test.app", &entry, &error), qPrintable(error));
         QCOMPARE(entry.executable, "Test");
         QCOMPARE(entry.sourceRelative, "System/Applications/Utilities/Test.app");
         QVERIFY(QFileInfo::exists(prefix + "/Applications/Test.app/Contents/MacOS/Test"));

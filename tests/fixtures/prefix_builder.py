@@ -57,6 +57,7 @@ elif args.command == "build":
     (workspace / "prefix/private/etc").mkdir(parents=True)
     (workspace / "prefix/private/etc/passwd").write_text("synthetic fixture\n")
     (workspace / "image/usr/local").mkdir(parents=True)
+    (workspace / "image/usr/local/libexec/darling/System/Library").mkdir(parents=True)
     launcher = workspace / "build/src/startup/darling"
     launcher.parent.mkdir(parents=True)
     launcher.write_text('#!/bin/sh\nprintf "%s\\n" "$DARLING_INSTALL_PREFIX" > "$DPREFIX/runtime-used.txt"\nexit 0\n')

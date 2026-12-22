@@ -286,6 +286,7 @@ private slots:
         QFile executable(app + "/Contents/MacOS/Fixture"); QVERIFY(executable.open(QIODevice::WriteOnly)); executable.write("fixture"); executable.close();
         Window window({}, false, [volume] { return QList<SourceMount>{{volume, "/dev/synthetic", "fuse", true}}; }); window.show();
         window.findChild<QLineEdit *>("volumeField")->setText(volume); window.findChild<QLineEdit *>("prefixField")->setText(prefix);
+        window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         auto *apps = window.findChild<ImportedBrowser *>("importedApps");
         QMimeData outsideMime; outsideMime.setUrls({QUrl::fromLocalFile(outside)});
         QDragEnterEvent outsideEnter(QPoint(10, 10), Qt::CopyAction, &outsideMime, Qt::LeftButton, Qt::NoModifier); QApplication::sendEvent(apps->viewport(), &outsideEnter);
@@ -376,7 +377,7 @@ private slots:
         QVERIFY(!dialog->findChild<QPushButton *>("mountReadOnly")->isEnabled()); QVERIFY(!dialog->findChild<QPushButton *>("useExistingSource")->isEnabled());
         sources->setCurrentIndex(sources->findData(first)); dialog->findChild<QPushButton *>("useExistingSource")->click();
         QCOMPARE(window.findChild<QLineEdit *>("volumeField")->text(), first);
-        window.findChild<QLineEdit *>("prefixField")->setText(prefix);
+        window.findChild<QLineEdit *>("prefixField")->setText(prefix); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         auto *available = window.findChild<QListWidget *>("availableApps"); QTRY_COMPARE(available->count(), 1); QCOMPARE(available->item(0)->text(), QString("Mounted Fixture"));
         available->item(0)->setSelected(true); dropSelected(window, available);
         QTRY_VERIFY(QFileInfo::exists(prefix + "/Applications/Fixture.app/Contents/MacOS/Fixture"));

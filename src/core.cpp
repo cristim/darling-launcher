@@ -61,6 +61,13 @@ using LauncherCore::confinedRelative;
 using LauncherCore::within;
 QString shellQuote(QString value) { value.replace("'", "'\\''"); return "'" + value + "'"; }
 
+// Appended to a refusal: an earlier import may have left a copy that hides the runtime's own.
+QString shadowNote(const QString &tree, const QString &prefix, const QString &rel) {
+    const QFileInfo copy(prefix + '/' + rel);
+    if (!(copy.exists() || copy.isSymLink()) || !LauncherCore::runtimeShips(tree, rel)) return {};
+    return " The prefix also holds " + copy.filePath() + ", left unchanged. If an earlier import put it there, it hides the runtime's own; in a prefix made by copying the runtime it is Darling's own, so keep it.";
+}
+
 bool copyTree(const QString &source, const QString &destination, const QString &sourceRoot, const QString &prefix, QString *error) {
     QFileInfo info(source);
     if (!info.isDir() && !PrefixState::stillStopped(prefix, error)) return false;
@@ -308,7 +315,7 @@ bool validateLocations(const QString &volume, const QString &prefix, QString *er
     return true;
 }
 
-bool importApp(const QString &volume, const QString &prefix, const QString &relativeBundle, AppEntry *result, QString *error) {
+bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error) {
     if (!validateLocations(volume, prefix, error)) return false;
     if (!confinedRelative(relativeBundle) || !relativeBundle.endsWith(".app") || !discoverApps(volume).contains(relativeBundle))
         return fail(error, "Select an app discovered on the volume");
@@ -319,6 +326,10 @@ bool importApp(const QString &volume, const QString &prefix, const QString &rela
     if (!QFileInfo::exists(source + "/Contents/MacOS/" + executable))
         return fail(error, "Bundle executable is missing");
     const QString destRelative = "Applications/" + QFileInfo(source).fileName();
+    const QString tree = LauncherCore::runtimeTree(runtimeTree);
+    if (tree.isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); nothing was copied.");
+    if (runtimeShips(tree, destRelative))
+        return fail(error, "The Darling runtime already ships /" + destRelative + "; nothing was copied." + shadowNote(tree, prefix, destRelative));
     SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
     if (lock.fd < 0) return false;
     if (!safeCopy(source, prefix + '/' + destRelative, volume, prefix, error)) return false;
@@ -404,7 +415,10 @@ bool importLibrary(const QString &volume, const QString &prefix, const QString &
     if (!relative.startsWith("System/Library/") && !relative.startsWith("usr/lib/") && !relative.startsWith("Library/Frameworks/"))
         return fail(error, "Library path is outside supported macOS system locations");
     // pinned and runtime-provided libraries are Darling's; a framework the runtime has is refused as a whole
-    if (!checkRuntimeAllows(runtimeTree, expectedIn, false, error)) return false;
+    if (!checkRuntimeAllows(runtimeTree, expectedIn, false, error)) {
+        if (error) *error += shadowNote(LauncherCore::runtimeTree(runtimeTree), prefix, expectedIn.mid(1));
+        return false;
+    }
     if (!QFileInfo(volume + expectedIn).isFile())
         return fail(error, "The source has no standalone library file at " + expectedIn + ". Framework resources alone cannot satisfy the loader. The library may reside in the macOS dyld shared cache; cache extraction is not supported. No library was imported.");
     SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
@@ -415,9 +429,10 @@ bool importLibrary(const QString &volume, const QString &prefix, const QString &
 bool importLangidData(const QString &volume, const QString &prefix, const QString &runtimeTree, QStringList *copied, QString *error) {
     if (copied) copied->clear();
     if (!validateLocations(volume, prefix, error)) return false;
-    if (LauncherCore::runtimeTree(runtimeTree).isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on; nothing was copied.");
+    if (LauncherCore::runtimeTree(runtimeTree).isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); nothing was copied.");
     if (runtimeShips(LauncherCore::runtimeTree(runtimeTree), "usr/share/langid"))
-        return fail(error, "The Darling runtime already provides /usr/share/langid; nothing was copied.");
+        return fail(error, "The Darling runtime already provides /usr/share/langid; nothing was copied."
+                               + shadowNote(LauncherCore::runtimeTree(runtimeTree), prefix, "usr/share/langid"));
     const QString source = volume + "/usr/share/langid", destination = prefix + "/usr/share/langid";
     if (!QFileInfo(source).isDir())
         return fail(error, "This macOS source has no /usr/share/langid directory. Nothing was copied; the language data may not exist on this macOS version.");
@@ -442,8 +457,9 @@ bool importLangidData(const QString &volume, const QString &prefix, const QStrin
 
 QString runtimeTree(const QString &root, const QString &launcher) {
     QString base = root;
-    if (base.isEmpty() && !launcher.isEmpty()) {
-        QDir install(QFileInfo(launcher).canonicalPath());
+    const QString binary = QFileInfo(launcher).canonicalFilePath(); // empty when missing: never the current directory
+    if (base.isEmpty() && !binary.isEmpty()) {
+        QDir install(QFileInfo(binary).path());
         install.cdUp();
         base = install.absolutePath();
     }

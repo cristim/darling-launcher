@@ -13,7 +13,9 @@ int langidImportMain(const QStringList &args, QTextStream &out, QTextStream &err
     }
     if (volume.isEmpty() || prefix.isEmpty()) { err << usage << Qt::endl; return 2; }
     QStringList copied; QString error;
-    if (!LauncherCore::importLangidData(volume, prefix, LauncherCore::configuredRuntimeTree(runtimeRoot), &copied, &error)) { err << error << Qt::endl; return 1; }
+    const QString runtime = LauncherCore::configuredRuntimeTree(runtimeRoot);
+    if (!runtime.isEmpty()) err << "Darling runtime: " << runtime << Qt::endl;
+    if (!LauncherCore::importLangidData(volume, prefix, runtime, &copied, &error)) { err << error << Qt::endl; return 1; }
     out << (copied.isEmpty() ? QString("already present") : QString("imported %1 files").arg(copied.size())) << Qt::endl;
     return 0;
 }

@@ -34,7 +34,7 @@ AppPreview appPreview(const QString &volume, const QString &relativeBundle);
 QStringList mountedMacVolumes();
 bool looksLikeMacVolume(const QString &root);
 bool validateLocations(const QString &volume, const QString &prefix, QString *error);
-bool importApp(const QString &volume, const QString &prefix, const QString &relativeBundle, AppEntry *result, QString *error);
+bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error);
 bool importLibrary(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &expectedIn, QString *error);
 // Copies <volume>/usr/share/langid into the prefix. `copied` lists relative files written (empty when already present and identical).
 bool importLangidData(const QString &volume, const QString &prefix, const QString &runtimeTree, QStringList *copied, QString *error);

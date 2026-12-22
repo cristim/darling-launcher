@@ -35,6 +35,8 @@ struct Plan {
     QStringList requiredConflicts; // the conflicts under an entry that is required: a caller must not report success for these
     QStringList refused;   // source items not imported: absolute, escaping or dangling symlinks, special files
     QStringList runtimeProvided; // dropped by excludeRuntime: the runtime has them, a copy would shadow its own
+    QStringList identical; // already in the prefix with the same content
+    QStringList shadowing; // set by excludeRuntime: in the prefix although the runtime ships its own
     qint64 availableBytes = -1; // free space on the prefix filesystem
 
     // Free space left untouched after the copy, so a nearly full disk is not driven to zero.
@@ -65,6 +67,8 @@ bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString
 
 // Drops what the runtime tree (LauncherCore::runtimeTree) already has from the plan and its totals.
 void excludeRuntime(Plan *plan, const QString &runtimeTree);
+// The `shadowing` entries as text, empty when there are none.
+QString shadowReport(const Plan &plan);
 
 struct Result {
     int files = 0, directories = 0, symlinks = 0;

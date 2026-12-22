@@ -729,8 +729,9 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
         LauncherLog::write(logTag, "plan for " + v + " into " + p + "\n" + text);
         const QString blocked = FrameworkResources::requiredConflictMessages(*plan);
         if (plan->entries.isEmpty()) {
-            if (!blocked.isEmpty()) stop(blocked.trimmed(), true);
-            else stop(plan->conflicts.isEmpty() ? title + " are already present; nothing to copy." : "Nothing to copy: the items that differ were left unchanged.", false);
+            const QString shadowed = FrameworkResources::shadowReport(*plan);
+            if (!blocked.isEmpty()) stop((blocked + shadowed).trimmed(), true);
+            else stop((plan->conflicts.isEmpty() ? title + " are already present; nothing to copy." : "Nothing to copy: the items that differ were left unchanged.") + (shadowed.isEmpty() ? QString() : "\n\n" + shadowed.trimmed()), !shadowed.isEmpty());
             return;
         }
         if (!plan->enoughSpace()) { stop("Not enough free space in the prefix.\n\n" + text, true); return; }
@@ -777,7 +778,7 @@ void Window::importBundles(const QStringList &names) {
     importRunning = true; setBusy(true, "Importing selected apps…");
     for (const auto &name : names) available->setActivity(name, AppBrowser::State::Queued);
     available->setActivity(names.first(), AppBrowser::State::Importing);
-    const QString v = volume->text(), p = prefix->text();
+    const QString v = volume->text(), p = prefix->text(), runtime = LauncherCore::runtimeTree(runtimeRoot->text(), darling->text());
     connect(watcher, &QFutureWatcher<QPair<QList<AppEntry>, QString>>::finished, this, [this, watcher, p, names] {
         for (const auto &name : names) available->setActivity(name, AppBrowser::State::Ready);
         auto result = watcher->result(); watcher->deleteLater(); importRunning = false;
@@ -795,12 +796,12 @@ void Window::importBundles(const QStringList &names) {
         progress->setRange(0, names.size()); progress->setValue(completed);
         for (int index = 0; index < names.size(); ++index) available->setActivity(names[index], index < completed ? AppBrowser::State::Ready : index == completed ? AppBrowser::State::Importing : AppBrowser::State::Queued);
     });
-    watcher->setFuture(QtConcurrent::run([v, p, names](QPromise<QPair<QList<AppEntry>, QString>> &promise) {
+    watcher->setFuture(QtConcurrent::run([v, p, runtime, names](QPromise<QPair<QList<AppEntry>, QString>> &promise) {
         promise.setProgressRange(0, names.size());
         QList<AppEntry> result; QString error;
         for (const QString &name : names) {
             AppEntry entry;
-            if (!LauncherCore::importApp(v, p, name, &entry, &error)) break;
+            if (!LauncherCore::importApp(v, p, runtime, name, &entry, &error)) break;
             result << entry;
             promise.setProgressValue(result.size());
         }
