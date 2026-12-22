@@ -1065,7 +1065,7 @@ def build_tools(server):
             files = nightlies.check_files(dirs, binary)  # before anything of a nightly runs
             if files:
                 nightly_preflight(binary, env)
-            nightlies.record(dirs, binary, str(prefix))
+            nightlies.start(dirs, binary, str(prefix))  # asked again: the checks above may have taken long
             server.launch_logs()  # refuses a symlinked logs directory
             log_dir = config.log_dir / LAUNCH_LOG_DIR
             log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)

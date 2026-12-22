@@ -1226,6 +1226,21 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         self.assertEqual([path.exists() for path in called], [False, False])
         self.assertFalse((self.fx.data / "prefix-records").exists())
 
+    def test_a_prefix_set_up_by_another_runtime_during_the_check_is_not_started(self):
+        self.nightly()
+        prefix = self.fx.data / "prefixes/default"
+        dirs = mcp.nightlies.data_dirs(self.fx.data, self.fx.home)
+
+        def another_runtime(*_):
+            (prefix / "private/etc").mkdir(parents=True)
+            mcp.nightlies.record(dirs, "/other/darling", str(prefix))
+
+        with patch.object(mcp, "nightly_preflight", another_runtime):
+            self.refused("launch_app", {"prefix": "default", "app": "Calc", "confirm": True}, "prefix_needs_update")
+        [record] = (self.fx.data / "prefix-records").iterdir()
+        self.assertEqual(json.loads(record.read_text())["launcher"], "/other/darling")
+        self.assertFalse(Path(str(prefix) + ".calls").exists())
+
     def test_an_older_nightly_is_never_run(self):
         root = self.nightly()
         (root / "bin/darling").write_text('#!/bin/sh\n: > "$DPREFIX.ran"\n')
