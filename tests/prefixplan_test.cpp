@@ -1,6 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "libraries.h"
+#include "nightly_fixture.h"
 #include "prefixplan.h"
+#include "safefs.h"
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QScopeGuard>
 #include <QtTest>
+#include <sys/file.h>
+#include <sys/xattr.h>
 
 using namespace PrefixPlan;
 using Manifest::Entry;
@@ -27,11 +36,176 @@ QStringList rows(const QVector<Item> &items) {
     for (const Item &item : items) out << QString::fromUtf8(item.path) + ':' + QString::number(int(item.rule));
     return out;
 }
+
+const char *const kOld = "nightly-20261220-aaaaaaaaaa", *const kNew = "nightly-20261221-bbbbbbbbbb";
+QString home(const QString &below) { return QDir::homePath() + '/' + below; }
+QString runtime(const QString &id) { return home(".darling-launcher/runtimes/" + id); }
+QString shippedFile(const QString &id, const QString &path) { return runtime(id) + "/opt/darling/libexec/darling/" + path; }
+
+// An installed nightly with these files, its manifest and the digest in its receipt.
+bool install(const QString &id, const QMap<QString, QByteArray> &files) {
+    makeNightly(fakeDarling("exit 0"), id);
+    for (auto it = files.cbegin(); it != files.cend(); ++it)
+        if (!writeFile(shippedFile(id, it.key()), it.value())) return false;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    QString error;
+    const auto scan = [&](const Manifest::Sink &add) {
+        QVector<Manifest::Problem> problems;
+        const auto take = [&](const Manifest::Entry &e) { digest.addData(Manifest::shipped(e)); return add(e); };
+        return Manifest::scan(shippedFile(id, {}), {}, take, &problems, &error);
+    };
+    return Manifest::save(home(".darling-launcher/runtimes"), id + ".manifest", scan, &error)
+           && writeFile(runtime(id) + "/nightly-receipt.json", "{\"manifest_sha256\":\"" + digest.result().toHex() + "\"}");
+}
+QString recordFile() {
+    const QDir records(home(".darling-launcher/prefix-records"));
+    return records.filePath(records.entryList(QDir::Files).value(0));
+}
+QByteArray read(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+}
+bool amendRecord(const QString &key, const QJsonValue &value) {
+    QJsonObject record = QJsonDocument::fromJson(read(recordFile())).object();
+    record.insert(key, value);
+    return writeFile(recordFile(), QJsonDocument(record).toJson());
+}
 }
 
 class PrefixPlanTest : public QObject {
     Q_OBJECT
+    QString prefix;
+    PrefixState::ProcFs procFs;
+    Request request() {
+        Request r{prefix, {}, kNew};
+        r.procFs = &procFs;
+        return r;
+    }
 private slots:
+    // A prefix last started by the old nightly: a stale copy, a changed file and the user's own.
+    void init() {
+        QDir(home(".darling-launcher")).removeRecursively();
+        QDir(home("p")).removeRecursively();
+        QDir(home("p.workdir")).removeRecursively();
+        QDir(home("proc")).removeRecursively();
+        QVERIFY(QDir().mkpath(home("proc")));
+        procFs.procRoot = home("proc");
+        QVERIFY(install(kOld, {{"usr/lib/stale.dylib", "old"}, {"usr/lib/changed.dylib", "old"}, {"top", "old"}}));
+        QVERIFY(install(kNew, {{"usr/lib/stale.dylib", "new"}, {"usr/lib/changed.dylib", "new"}, {"top", "new"}}));
+        prefix = home("p");
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        for (const char *name : {"usr/lib/stale.dylib", "usr/lib/changed.dylib", "top"})
+            QVERIFY(writeFile(prefix + '/' + name, "old"));
+        QVERIFY(writeFile(prefix + "/usr/lib/changed.dylib", "mine"));
+        QVERIFY(writeFile(prefix + "/Users/u/notes", "mine"));
+        QString error;
+        QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
+    }
+    void staleCopiesBelowADirectoryNeedProofAboutMarkers() {
+        Plan plan;
+        QString error;
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QVERIFY(!plan.markersReadable);
+        QCOMPARE(rows(plan.result.moves), QStringList({"top:10"}));
+        QCOMPARE(rows(plan.result.blocking), QStringList({"usr/lib/changed.dylib:12", "usr/lib/stale.dylib:10"}));
+    }
+    void importedFilesAreKept() {
+        QVERIFY(writeFile(prefix + "/Applications/A.app/Contents/x", "a"));
+        QVERIFY(writeFile(prefix + "/.darling-launcher/catalog.json", "{\"apps\":[{\"bundle\":\"Applications/A.app\"}]}"));
+        QString error;
+        const QString name = "/usr/lib/stale.dylib";
+        QVERIFY2(Libraries::save(prefix, {true, {{name, Libraries::idFor(name), true, {"fixture", {}, {}, QString(64, 'a')}}}}, &error),
+                 qPrintable(error));
+        Plan plan;
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QCOMPARE(plan.result.counts[int(Rule::Import)], 4); // the bundle, its folder, its file and the library
+        QVERIFY(rows(plan.result.kept).contains("usr/lib/stale.dylib:2"));
+    }
+    void fromIsNeededOnlyWhenNothingRecordsIt() {
+        Plan plan;
+        QString error;
+        Request r = request();
+        r.from = kNew;
+        QVERIFY(!make(r, &plan, &error));
+        QVERIFY2(error.contains("records " + QString(kOld)), qPrintable(error));
+        QVERIFY(QFile::remove(recordFile()));
+        QVERIFY(!make(request(), &plan, &error));
+        QVERIFY2(error.contains("--from"), qPrintable(error));
+        r.from = kOld;
+        QVERIFY2(make(r, &plan, &error), qPrintable(error));
+        // A runtime that is no nightly is as good as no record.
+        QVERIFY(NightlyRuntime::recordRuntime("/usr/local/bin/darling", prefix, &error));
+        QVERIFY(!make(request(), &plan, &error));
+        QVERIFY2(make(r, &plan, &error), qPrintable(error));
+    }
+    void aRemovedOldNightlyIsJudgedByItsManifest() {
+        QVERIFY(QDir(runtime(kOld)).removeRecursively());
+        Plan plan;
+        QString error;
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QCOMPARE(rows(plan.result.moves), QStringList({"top:10"}));
+        // Without the digest of the record nothing says the manifest is the right one.
+        QVERIFY(amendRecord("runtime_manifest", QJsonValue::Undefined));
+        QVERIFY(!make(request(), &plan, &error));
+        QVERIFY2(error.contains("no file manifest"), qPrintable(error));
+    }
+    void refuses_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("expected");
+        const std::pair<const char *, const char *> cases[] = {
+            {"running", "running or starting"}, {"starting", "running or starting"}, {"journal", "did not finish"},
+            {"locked", "is changing this prefix"}, {"uninitialized", "Not an initialized"}, {"relative", "Not an initialized"},
+            {"copy", "records copy"}, {"fuse", "records fuse-overlayfs"}, {"mode-link", "cannot be read"},
+            {"forced-copy", "DARLING_NOOVERLAYFS"}, {"index", "index was used"}, {"redirect", "overlay feature"},
+            {"metacopy", "overlay feature"}, {"foreign-owner", "Not owned by this user"}, {"unreadable", "could not be read"},
+            {"full", "are free"}, {"catalog", "imported apps is damaged"}, {"libraries", "imported libraries"},
+            {"old-no-manifest", "no file manifest"}, {"new-no-manifest", "no file manifest"}, {"version", "Unknown manifest version"},
+            {"old-changed", "cannot be relied on"}, {"new-changed", "cannot be relied on"}, {"reinstalled", "installed anew"},
+            {"new-missing", "is not installed"}, {"not-a-nightly", "is not the id"}};
+        for (const auto &[how, expected] : cases) QTest::newRow(how) << how << expected;
+    }
+    void refuses() {
+        QFETCH(QString, how);
+        QFETCH(QString, expected);
+        Request r = request();
+        SafeFs::Fd lock;
+        QString error;
+        const auto env = qScopeGuard([] { qunsetenv("DARLING_NOOVERLAYFS"); });
+        if (how == "running") QVERIFY(writeFile(prefix + "/.init.pid", "x"));
+        if (how == "starting")
+            QVERIFY(writeFile(home("proc/7/comm"), "darling\n") && writeFile(home("proc/7/environ"), "DPREFIX=" + prefix.toUtf8()));
+        if (how == "journal") QVERIFY(writeFile(prefix + "/.darling-launcher/updates/1/journal.json", "{\"state\":\"applying\"}"));
+        if (how == "locked") QVERIFY((lock.fd = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &error)) >= 0);
+        if (how == "uninitialized") QVERIFY(QDir(prefix + "/private").removeRecursively());
+        if (how == "relative") r.prefix = "p";
+        if (how == "copy") QVERIFY(writeFile(prefix + "/.darling-fsmode", "copy\n"));
+        if (how == "fuse") QVERIFY(writeFile(prefix + "/.darling-fsmode", "fuse-overlayfs\n"));
+        if (how == "mode-link") QVERIFY(QFile::link("top", prefix + "/.darling-fsmode"));
+        if (how == "forced-copy") qputenv("DARLING_NOOVERLAYFS", "1");
+        if (how == "index") QVERIFY(QDir().mkpath(prefix + ".workdir/private/index"));
+        if (how == "redirect" || how == "metacopy")
+            QCOMPARE(::setxattr(QFile::encodeName(prefix + "/usr").constData(), ("user.overlay." + how).toLatin1().constData(), "x", 1, 0), 0);
+        if (how == "foreign-owner") r.uid += 1;
+        if (how == "unreadable") QVERIFY(QFile::setPermissions(prefix + "/Users/u/notes", {}));
+        if (how == "full") r.minFreeBytes = std::numeric_limits<qint64>::max();
+        if (how == "catalog") QVERIFY(writeFile(prefix + "/.darling-launcher/catalog.json", "{"));
+        if (how == "libraries") QVERIFY(writeFile(prefix + "/.darling-launcher/libraries.json", "{"));
+        if (how == "old-no-manifest") QVERIFY(QFile::remove(runtime(kOld) + ".manifest"));
+        if (how == "new-no-manifest") QVERIFY(QFile::remove(runtime(kNew) + ".manifest"));
+        if (how == "version") {
+            const QByteArray manifest = read(runtime(kOld) + ".manifest").replace("\"version\":1", "\"version\":2");
+            QVERIFY(writeFile(runtime(kOld) + ".manifest", manifest));
+        }
+        if (how == "old-changed") QVERIFY(writeFile(shippedFile(kOld, "top"), "edited"));
+        if (how == "new-changed") QVERIFY(writeFile(shippedFile(kNew, "top"), "edited"));
+        if (how == "reinstalled") QVERIFY(amendRecord("runtime_manifest", QString(64, 'a')));
+        if (how == "new-missing") r.to = "nightly-20261222-cccccccccc";
+        if (how == "not-a-nightly") r.to = "../x";
+        // uid only stands in for the owner of the entries, so the work folder must not be looked at first.
+        Plan plan;
+        QVERIFY(!make(r, &plan, &error));
+        QVERIFY2(error.contains(expected), qPrintable(error));
+    }
     void plan_exempts_var_tmp() {
         const Runtime to{{"var", {kLink, "private/var"}}, {"tmp", {kLink, "private/tmp"}}};
         const Result result = run({}, to, {entry("tmp", kDir), entry("var", kFile, "mine")});
