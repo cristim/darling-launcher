@@ -199,9 +199,14 @@ private slots:
         const auto restore = qScopeGuard([&] { qputenv("HOME", previous); qunsetenv("TAR_OPTIONS"); });
         for (int i = 1; i <= NightlyStore::kLimit; ++i)
             write(f.runtimes() + QString("/nightly-2026010%1-000000000%1/nightly-receipt.json").arg(i), QString(R"({"date":"2026010%1","commit":"000000000%1"})").arg(i).toUtf8());
+        // Refused before the disk is even asked for room, so nothing was unpacked.
+        int asked = 0;
+        f.diskFloor = [&](const QString &, qint64) { ++asked; return QString(); };
         QVERIFY(f.install().error.contains("limit 3"));
+        QCOMPARE(asked, 0);
         QVERIFY(QDir(f.runtimes() + "/nightly-20260101-0000000001").removeRecursively());
         QCOMPARE(f.install().error, QString());
+        QCOMPARE(asked, 2);
     }
     void publishRechecksTheStoreLimit() {
         Fixture f; f.pack();
