@@ -218,7 +218,7 @@ def validate(raw, config):
     except (TypeError, ValueError, RecursionError):
         raise RequestError("the request must be plain JSON")
     if size > MAX_REQUEST_BYTES:
-        raise RequestError(f"the request is larger than {MAX_REQUEST_BYTES} bytes")
+        raise RequestError(f"the request is {size} bytes, over the limit of {MAX_REQUEST_BYTES}")
     fields.mapping(raw, "request", ("slot", "install", "max_wait_s", "collect_missing", "apps", "env", "arms", "display", "mode"),
             ("slot", "install", "apps"))
     slot = _path(raw["slot"], "slot", config.slot_roots, os.path.isdir)

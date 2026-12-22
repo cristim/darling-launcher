@@ -243,7 +243,7 @@ class RequestTest(unittest.TestCase):
                 ("bound_s", {"app": {"bound_s": 9}}), ("bound_s", {"app": {"bound_s": 3601}}),
                 ("max_wait_s", {"max_wait_s": 0}),
                 ("expect.rc", {"app": {"expect": {**good, "rc": 256}}}), ("max_wait_s", {"max_wait_s": True}),
-                ("true or false", {"collect_missing": 1}), ("larger than", {"env": {"MY_VAR": "x" * 300000}}),
+                ("true or false", {"collect_missing": 1}), ("over the limit", {"env": {"MY_VAR": "x" * 300000}}),
                 ("plain JSON", {"env": {"MY_VAR": object()}}),
                 ("list of 0", {"app": {"expect_loaded": [{}] * 17}}),
                 ("absolute host path", {"app": {"expect_loaded": [{"name": "a", "path": "a"}]}}),

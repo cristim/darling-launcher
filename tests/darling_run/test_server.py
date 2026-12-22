@@ -115,6 +115,12 @@ class ServerTest(test_job.Fixture):
         self.assertEqual((data["total_apps"], len(set(seen)), seen[-1]), (1024, 1024, "arm7/app127"))
         self.assertEqual(len(self.ok(session, "run_apps_status", {"run_id": run.id, "offset": 1023})["apps"]), 1)
 
+    def test_an_oversized_request_is_refused_with_its_size(self):
+        request = {**self.raw([("a", "true", {})]), "env": {"MY_VAR": "x" * 300_000}}
+        failed, text = self.call(self.server(), "run_apps_start", {"request": request, "confirm": True})
+        self.assertTrue(failed)
+        self.assertRegex(text, r"the request is 3\d{5} bytes, over the limit of 262144")
+
     def test_refusals_start_nothing(self):
         request = self.raw([("a", "true", {})])
         locked, session = self.server(allow="0"), self.server()

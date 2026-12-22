@@ -231,7 +231,7 @@ It holds the slot's locks, so when any process of it goes away while the job run
 stops, tears down its own session and ends `failed`.
 
 Limits: 128 apps and 8 arms, and 256 KiB for the whole request (with many settings per app, that is reached
-first); `bound_s` 10 to 3600; `max_wait_s` at least 1; a session may take the sum of `bound_s` + 5 s plus 300 s,
+first: 128 apps with 8 `files` each fit with paths of about 94 characters, with 12 each they do not); `bound_s` 10 to 3600; `max_wait_s` at least 1; a session may take the sum of `bound_s` + 5 s plus 300 s,
 after which the whole run ends `partial`; an `expect` pattern is at
 most 200 characters and is stopped after 5 s. `run_apps_status` returns as many apps as fit
 (follow `next_offset`) and shortens long strings and lists; the run directory has everything.
