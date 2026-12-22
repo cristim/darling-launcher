@@ -67,6 +67,7 @@ QList<Finding> parseLog(const QString &text) {
 namespace {
 using LauncherCore::fail;
 using LauncherCore::within;
+using FrameworkResources::Plan;
 
 // Printable characters only, and bounded: names and lines come from the app, paths from the volume.
 QString clean(const QString &text) {
@@ -186,6 +187,87 @@ void libraryStatus(const Request &r, bool volume, const Finding &f, CacheNames *
     set(item, "not_on_volume", "not a file on this volume; it may be in its library cache");
 }
 
+// lstat of root/rel reached through real folders only: no link below root is followed.
+bool statBelow(const QString &root, const QString &rel, struct stat *st) {
+    const QStringList parts = rel.split('/');
+    QString path = root;
+    for (int i = 0; i < parts.size(); ++i) {
+        path += '/' + parts[i];
+        if (::lstat(QFile::encodeName(path).constData(), st) != 0 || (i + 1 < parts.size() && !S_ISDIR(st->st_mode))) return false;
+    }
+    return true;
+}
+
+// Whether the prefix's entry is as the runtime has it: the same content for a file, the same link text for a link.
+bool sameAsRuntime(const QString &prefix, const QString &tree, const QString &rel) {
+    struct stat mine, theirs;
+    if (!statBelow(prefix, rel, &mine) || !statBelow(tree, rel, &theirs)) return false;
+    if (S_ISLNK(mine.st_mode) && S_ISLNK(theirs.st_mode)) {
+        const QByteArray text = FrameworkResources::linkText(prefix + '/' + rel);
+        return !text.isEmpty() && text == FrameworkResources::linkText(tree + '/' + rel);
+    }
+    if (!S_ISREG(mine.st_mode) || !S_ISREG(theirs.st_mode) || mine.st_size != theirs.st_size) return false;
+    qint64 size = 0;
+    QString why;
+    SafeFs::Fd file(SafeFs::openRead(tree, rel, &size, &why));
+    return file.fd >= 0 && FrameworkResources::sameContent(file.fd, prefix, rel);
+}
+
+// What a plan that has had the runtime's own files taken out leaves to do. A doubt is never "present".
+void planStatus(const Plan &plan, const Request &r, Item *item) {
+    QStringList differing;
+    for (const QString &rel : plan.conflicts) // the runtime's own, as in a prefix copied from it, is no conflict
+        if (!sameAsRuntime(r.prefix, r.runtimeTree, rel)) differing << '/' + rel;
+    if (!differing.isEmpty())
+        return set(item, "conflict", "the prefix has something else at " + differing.mid(0, 3).join(", "));
+    const QString refused = plan.refused.isEmpty() ? QString() : "not copied from the volume: " + plan.refused.mid(0, 3).join("; ");
+    if (plan.files + plan.symlinks > 0)
+        return set(item, "available", "on the macOS volume, missing from the prefix" + (refused.isEmpty() ? refused : "; " + refused));
+    if (!refused.isEmpty()) return set(item, "conflict", refused);
+    if (!plan.identical.isEmpty()) return set(item, "present", "already in the prefix");
+    if (!plan.runtimeProvided.isEmpty() || !plan.shadowing.isEmpty()) return set(item, "runtime", "Darling ships these files itself");
+    set(item, "not_on_volume", "the macOS volume has nothing to copy for " + item->guestPath);
+}
+
+void frameworkStatus(const Request &r, bool volume, const QString &name, Item *item) {
+    bool shipped = false;
+    QString found;
+    for (const char *folder : {"System/Library/Frameworks/", "System/Library/PrivateFrameworks/"}) {
+        const QString rel = folder + name + ".framework";
+        shipped = shipped || shipsInAnyCase(r.runtimeTree, rel + "/Resources");
+        if (volume && found.isEmpty() && QFileInfo(r.volume + '/' + rel).isDir() && onVolume(r.volume, rel)) found = rel;
+    }
+    if (!volume) {
+        if (shipped) return set(item, "runtime", "Darling ships this framework's resources");
+        return set(item, "volume_unavailable", "volume unavailable");
+    }
+    if (found.isEmpty()) return set(item, "not_on_volume", "not on this macOS volume: " + name + ".framework");
+    item->guestPath = '/' + found;
+    Plan plan;
+    QString error;
+    if (!FrameworkResources::buildPlan(r.volume, r.prefix, &plan, &error, {}, {name})) return set(item, "check_failed", error);
+    FrameworkResources::excludeRuntime(&plan, r.runtimeTree);
+    planStatus(plan, r, item);
+}
+
+void dataStatus(const Request &r, bool volume, const SystemResources::Resource &resource, Item *item) {
+    const QString rel = resource.source;
+    item->guestPath = '/' + rel;
+    if (volume && QFileInfo::exists(r.volume + '/' + rel) && onVolume(r.volume, rel)) {
+        Plan plan;
+        QString error;
+        if (!SystemResources::buildPlan(r.volume, r.prefix, &plan, &error, {}, {resource})) return set(item, "check_failed", error);
+        FrameworkResources::excludeRuntime(&plan, r.runtimeTree);
+        return planStatus(plan, r, item);
+    }
+    if (LauncherCore::runtimeShips(r.runtimeTree, resource.destination)) return set(item, "runtime", "Darling ships this itself");
+    // A copy in the prefix cannot be compared with anything, so it does not count as present.
+    const QFileInfo copy(r.prefix + '/' + resource.destination);
+    const QString unchecked = copy.exists() || copy.isSymLink() ? QString("; what the prefix has there was not checked") : QString();
+    if (!volume) return set(item, "volume_unavailable", "volume unavailable" + unchecked);
+    set(item, "not_on_volume", "not on this macOS volume: " + item->guestPath + unchecked);
+}
+
 // Which of two reports of one library says more; a reason other than "not found" must not be lost.
 int weight(const Finding &f) { return f.wrongArch ? 3 : f.reason.isEmpty() ? 0 : f.reason.startsWith("image not found") ? 1 : 2; }
 }
@@ -233,9 +315,13 @@ bool check(const Request &request, Report *report, QString *code, QString *error
         if (f.kind == Finding::Library) {
             item.kind = "library";
             libraryStatus(r, report->volumeAvailable, f, &cache, &item);
+        } else if (f.kind == Finding::Framework) {
+            item.kind = "framework-resources";
+            frameworkStatus(r, report->volumeAvailable, f.name, &item);
         } else {
-            item.kind = f.kind == Finding::Framework ? "framework-resources" : "data";
-            set(&item, "check_failed", "this kind of item is not checked yet");
+            item.kind = "data";
+            for (const KnownNeed &need : knownNeeds())
+                if (need.resource.name == f.name) dataStatus(r, report->volumeAvailable, need.resource, &item);
         }
         for (QString *field : {&item.name, &item.guestPath, &item.evidence, &item.detail}) *field = clean(*field);
         report->items << item;

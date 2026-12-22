@@ -126,6 +126,115 @@ private slots:
         QCOMPARE(s.status(notFound("/usr/lib/liby.dylib") + "Library not loaded: /usr/lib/liby.dylib\n Referenced from: /a\n Reason: Incompatible library version\n"),
                  QString("load_failed"));
     }
+    void frameworkResources() {
+        Setup s;
+        QCOMPARE(s.status(kEmojiLine), QString("not_on_volume"));
+        put(s.volume + kEmoji + "/Resources/emoji.dat");
+        auto report = s.run(kEmojiLine);
+        QCOMPARE(report.items.size(), 1); QCOMPARE(report.items[0].kind, QString("framework-resources"));
+        QCOMPARE(report.items[0].status, QString("available")); QCOMPARE(report.items[0].guestPath, kEmoji);
+        put(s.prefix + kEmoji + "/Resources/emoji.dat");
+        QCOMPARE(s.status(kEmojiLine), QString("present"));
+        put(s.tree + kEmoji + "/Resources/emoji.dat", "the runtime's own");
+        put(s.prefix + kEmoji + "/Resources/emoji.dat", "the runtime's own");
+        QCOMPARE(s.status(kEmojiLine), QString("runtime"));
+        QFile::remove(s.prefix + kEmoji + "/Resources/emoji.dat");
+        QCOMPARE(s.status(kEmojiLine), QString("runtime"));
+    }
+    void languageData() {
+        Setup s;
+        QCOMPARE(s.status(kLangidLine), QString("not_on_volume"));
+        put(s.volume + "/usr/share/langid/langid.inv");
+        auto report = s.run(kLangidLine);
+        QCOMPARE(report.items.size(), 1); QCOMPARE(report.items[0].kind, QString("data"));
+        QCOMPARE(report.items[0].status, QString("available")); QCOMPARE(report.items[0].guestPath, QString("/usr/share/langid"));
+        put(s.prefix + "/usr/share/langid/langid.inv");
+        QCOMPARE(s.status(kLangidLine), QString("present"));
+        put(s.tree + "/usr/share/langid/langid.inv");
+        QFile::remove(s.prefix + "/usr/share/langid/langid.inv");
+        QCOMPARE(s.status(kLangidLine), QString("runtime")); // with the volume: the plan leaves the runtime's files out
+        auto r = s.request(); r.volume.clear();
+        QCOMPARE(s.run(kLangidLine, r).items.value(0).status, QString("runtime"));
+    }
+    void fourFailuresAreDistinct() {
+        Setup s;
+        put(s.log, kPreviewLog.toUtf8());
+        AppNeeds::Report report; QString code, error;
+        auto r = s.request(); r.app = "Applications/Gone.app";
+        QVERIFY(!AppNeeds::check(r, &report, &code, &error)); QCOMPARE(code, QString("missing-binary"));
+        for (const QString &bad : {s.dir.path() + "/no.log", s.dir.path()}) {
+            r = s.request(); r.log = bad;
+            QVERIFY(!AppNeeds::check(r, &report, &code, &error)); QCOMPARE(code, QString("unreadable-log"));
+        }
+        r = s.request(); r.runtimeTree.clear();
+        QVERIFY(!AppNeeds::check(r, &report, &code, &error)); QCOMPARE(code, QString("no-runtime"));
+        r = s.request(); r.volume = s.dir.path() + "/unmounted";
+        report = s.run(kPreviewLog + kEmojiLine + "\n" + kLangidLine, r);
+        QVERIFY(!report.volumeAvailable && !report.satisfied()); QCOMPARE(report.items.size(), 3);
+        for (const auto &item : report.items) QCOMPARE(item.status, QString("volume_unavailable"));
+        QCOMPARE(s.status(kPreviewLog), QString("not_on_volume"));
+    }
+    void resourceDoubts() {
+        {   // a dangling link in the prefix where the framework's resources belong
+            Setup s;
+            put(s.volume + kEmoji + "/Resources/emoji.dat");
+            QDir().mkpath(s.prefix + kEmoji);
+            QVERIFY(QFile::link(s.dir.path() + "/nowhere", s.prefix + kEmoji + "/Resources"));
+            const auto report = s.run(kEmojiLine);
+            QCOMPARE(report.items.value(0).status, QString("conflict")); QVERIFY(!report.satisfied());
+            QVERIFY(report.items.value(0).detail.contains("CoreEmoji.framework/Resources"));
+        }
+        {   // the volume's side holds something that is never copied
+            Setup s;
+            put(s.volume + kEmoji + "/Resources/emoji.dat"); put(s.prefix + kEmoji + "/Resources/emoji.dat");
+            QVERIFY(QFile::link(s.dir.path() + "/nowhere", s.volume + kEmoji + "/Resources/broken"));
+            QCOMPARE(s.status(kEmojiLine), QString("conflict"));
+        }
+        {   // no volume: an empty folder, or any copy, is not proof
+            Setup s;
+            QDir().mkpath(s.prefix + "/usr/share/langid");
+            auto r = s.request(); r.volume.clear();
+            QCOMPARE(s.run(kLangidLine, r).items.value(0).status, QString("volume_unavailable"));
+            QCOMPARE(s.status(kLangidLine), QString("not_on_volume"));
+        }
+        {   // one item that cannot be checked does not hide the others
+            Setup s;
+            put(s.volume + "/usr/share/langid/langid.inv"); put(s.volume + kEmoji + "/Resources/emoji.dat");
+            QDir().mkpath(s.prefix + "/usr"); QDir().mkpath(s.dir.path() + "/elsewhere");
+            QVERIFY(QFile::link(s.dir.path() + "/elsewhere", s.prefix + "/usr/share"));
+            const auto report = s.run(kLangidLine + "\n" + kEmojiLine);
+            QCOMPARE(report.items.size(), 2);
+            QCOMPARE(report.items[0].status, QString("check_failed")); QVERIFY(!report.items[0].detail.isEmpty());
+            QCOMPARE(report.items[1].status, QString("available"));
+        }
+    }
+    void damagedCopiesOfRuntimeFiles() {
+        Setup s;
+        for (const char *name : {"/Resources/emoji.dat", "/Resources/other.dat"}) put(s.volume + kEmoji + name);
+        put(s.prefix + kEmoji + "/Resources/other.dat"); // present, so only the damaged file is in question
+        put(s.tree + kEmoji + "/Resources/emoji.dat", "intact");
+        for (const char *damaged : {"", "intacx"}) {
+            put(s.prefix + kEmoji + "/Resources/emoji.dat", damaged);
+            const auto report = s.run(kEmojiLine);
+            QCOMPARE(report.items.value(0).status, QString("conflict"));
+            QVERIFY(report.items.value(0).detail.contains("Resources/emoji.dat"));
+        }
+        put(s.prefix + kEmoji + "/Resources/emoji.dat", "intact");
+        QCOMPARE(s.status(kEmojiLine), QString("present"));
+    }
+    void linksCopiedFromTheRuntime() {
+        Setup s;
+        const QString versions = kEmoji + "/Versions";
+        put(s.volume + versions + "/C/Resources/emoji.dat"); put(s.prefix + versions + "/C/Resources/emoji.dat");
+        put(s.tree + versions + "/A/Resources/own.dat");
+        QVERIFY(QFile::link("C", s.volume + versions + "/Current"));
+        QVERIFY(QFile::link("A", s.tree + versions + "/Current"));
+        QVERIFY(QFile::link("A", s.prefix + versions + "/Current"));
+        QCOMPARE(s.status(kEmojiLine), QString("present"));
+        QVERIFY(QFile::remove(s.prefix + versions + "/Current"));
+        QVERIFY(QFile::link("B", s.prefix + versions + "/Current"));
+        QCOMPARE(s.status(kEmojiLine), QString("conflict"));
+    }
     void doubtsStayOutstanding() {
         for (const bool dangling : {false, true}) {   // a library behind a link in the prefix
             Setup s;
@@ -159,6 +268,16 @@ private slots:
         const QString status = s.status(notFound("/usr/lib/locked/libq.dylib"));
         QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QCOMPARE(status, QString("runtime"));
+    }
+    void linksOutOfTheVolume() {
+        Setup s;
+        put(s.dir.path() + "/outside/Resources/emoji.dat");
+        QDir().mkpath(s.volume + "/System/Library/PrivateFrameworks");
+        QVERIFY(QFile::link(s.dir.path() + "/outside", s.volume + kEmoji));
+        QCOMPARE(s.status(kEmojiLine), QString("not_on_volume"));
+        QDir().mkpath(s.volume + "/usr/share");
+        QVERIFY(QFile::link(s.dir.path() + "/outside", s.volume + "/usr/share/langid"));
+        QCOMPARE(s.status(kLangidLine), QString("not_on_volume"));
     }
     void hostileLines() {
         Setup s;
