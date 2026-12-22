@@ -100,6 +100,12 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(evidence.classify(self.log(ours), want), (None, None))
         old = ours + f"dyld: loaded: {UUID} /usr/lib/libfoo.dylib\n"
         self.assertEqual(evidence.classify(self.log(old), want)[0], "load_failed")
+        cached = ours + "dyld: loaded: /usr/lib/libfoo.dylib\n"
+        self.assertEqual(evidence.classify(self.log(cached), want)[0], "load_failed")
+        many = "".join(f"dyld: loaded: /usr/lib/lib{n}.dylib\n" for n in range(1000)) * 5
+        self.assertEqual(evidence.classify(self.log(many + cached), want)[0], "load_failed")
+        self.assertEqual(evidence.classify(self.log(many + ours), want), (None, None))
+        self.assertIsNone(self.log("dyld: /usr/lib/libfoo.dylib\n").loaded)
 
     def test_caught_selectors_are_deduplicated_and_never_hide_the_uncaught_one(self):
         loop = "".join(f"-[A b]: unrecognized selector sent to instance 0x{i:x}\n" for i in range(200))

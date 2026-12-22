@@ -18,7 +18,8 @@ MAX_LOADED = 4000
 _RAISE = re.compile(r"Terminating app due to uncaught exception '([^']*)', reason: '(.*)")
 _SELECTOR = re.compile(r"[-+]\[[^\]]+\]: unrecognized selector sent to \S+ \S+")
 _FRAME = re.compile(r"^\s*\d+\s+(.+?)\s+0x[0-9a-fA-F]+\s+(.*?),?$")
-_LOADED = re.compile(r"^dyld(?:\[\d+\])?: (?:loaded: )?<[0-9A-Fa-f-]{36}> (/.+)$")
+# dyld prints images from its shared cache without a UUID.
+_LOADED = re.compile(r"^dyld(?:\[\d+\])?: (?:loaded: (?:<[0-9A-Fa-f-]{36}> )?|<[0-9A-Fa-f-]{36}> )(/.+)$")
 _LOAD_FAILURE = re.compile(r"(?:^|dyld(?:\[\d+\])?: )(Symbol not found|Library not loaded): (.+)$")
 _SIGNAL = re.compile(r"^signal: (\w+) \((\d+)\)")
 
@@ -189,7 +190,7 @@ def parse_log(path, expect=None):
     """expect is None or {"regex": str, "want": str}. A missing log raises."""
     lines, truncated = read_lines(path)
     raises, uncaught = _raises(lines)
-    loaded = tuple(m.group(1) for m in map(_LOADED.match, lines) if m)[:MAX_LOADED]
+    loaded = tuple(dict.fromkeys(m.group(1) for m in map(_LOADED.match, lines) if m))[:MAX_LOADED]  # each process prints its own
     verdict = evaluate(expect, "\n".join(lines)) if expect else None
     return LogEvidence(parse_crash(lines, uncaught), raises, _load_failures(lines), loaded or None,
                        verdict, truncated)
