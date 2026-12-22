@@ -412,7 +412,8 @@ class ReadOnlyToolsTest(ToolTestCase):
         self.assertEqual(by_name["good"]["catalog_problem"], "")
         self.assertIn("nested too deeply", by_name["bad"]["catalog_problem"])
         self.refused("list_apps", {"prefix": "bad"}, "nested too deeply")
-        (bad / ".darling-launcher/catalog.json").write_text('{"apps": ' + "[" * 100000 + "]" * 100000 + "}")
+        # Python 3.14 refuses nesting by the stack it has left: 100000 levels parse with a 16 MB stack.
+        (bad / ".darling-launcher/catalog.json").write_text('{"apps": ' + "[" * 1000000 + "]" * 1000000 + "}")
         self.refused("list_apps", {"prefix": "bad"}, "nested too deeply")
         self.assertEqual(len(self.ok("list_apps", {"prefix": "good"})["apps"]), 1)
 
