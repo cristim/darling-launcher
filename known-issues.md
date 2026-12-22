@@ -43,6 +43,8 @@
   `darlingserver` stay on the slot. The supervisor keeps the finished arms, reports the run as
   partial or failed and does not tear down outside the gate, and the next run refuses that dprefix until `darling shutdown` has been
   run for it.
+- An app's time bound is counted with bash's SECONDS, which follows the clock of the computer: setting the clock
+  while an app runs makes its bound shorter or longer. The limit of the whole session is not affected.
 - An `expect` time limit uses SIGALRM, so `verdict.evaluate` works only in a main thread.
 - A server another run starts between teardown's check and `darling shutdown` acting on the prefix
   would be shut down. The gap is under 0.1 s and needs a lost gate or a user outside the gate. Next
@@ -52,14 +54,26 @@
 
 ## Writing into a running prefix
 
-- The launcher checks that a prefix is stopped before it writes and before each imported file, but nothing
-  stops a guest from starting in between: MCP `launch_app` and a terminal take no lock. The GUI blocks its own
-  launches during an import. The shared start lock is the first task of the prefix update work.
+- Imports and starts by the window, the MCP server and the run engine exclude each other through the lock
+  `<prefix>/.darling-launcher/lock` (src/prefixgate.h). A `darling` command typed in a terminal does not know that
+  lock: the launcher checks that the prefix is stopped before each imported file, but a guest started that way can
+  still come in between. The first start of a prefix that is not initialized yet takes no lock either, because
+  Darling refuses to initialize a folder that holds a file.
 - Not checked at all: saving the app catalog (`.darling-launcher/catalog.json`; refusing it could lose the record
   of files already copied) and the `deploy.sh` helper handed to a source-fix agent.
 - Repair prefix asks before stopping apps the window launched, but does not warn about guests started elsewhere.
 - A launcher that is a wrapper script, with no runtime root set, gives no way to find the runtime: app imports are refused
   until a runtime root is set.
+
+## Installed nightlies (src/nightlyruntime.cpp, src/manifest.cpp)
+
+- Before a start the launcher compares a nightly's `opt/darling/libexec/darling` with its manifest. Of `bin/darling`
+  and `bin/darlingserver` it checks only that they exist, are executable and not setuid, so changed content is not
+  noticed. Starts over the MCP server or the run engine compare nothing and say `runtime_files: unchecked`.
+- A nightly installed before the manifest existed has none, so changes to its files are not noticed.
+- The mode of that top folder itself is not recorded, so a change to it is not noticed.
+- Quitting during the `darling status` call before a start can take over 10 seconds: that call is not cancelled.
+
 ## Agent folders and clones (src/troubleshooting.cpp, src/window.cpp)
 
 - A clone that a background agent worked with earlier (`~/.darling-launcher/sources/vibedarling`) may hold git
@@ -94,12 +108,14 @@
 - A SIGKILLed proxy leaves its credential copy until the next run sweeps it (or a reboot, on XDG_RUNTIME_DIR).
 - The host lists come from vendor documentation and have not been tried with the real agents.
 - The memory limit needs a systemd user manager with the memory controller. Without one the run starts with
-  no limit and says so in `Command::warning`, which the integration must show.
+  no limit, and the status of the fix says so.
 
 ## Sandboxed fixes (src/backgroundfix.cpp, src/fixrun.cpp)
 
-- No fix is verified, so no PR is offered; `PrSubmission` has no caller until a patch can be built and run from
-  a clean clone.
+- Only a fix for a missing symbol can be verified, and only with the source and build tree of the installed nightly
+  in place (src/componenttree.h). Nothing in this repository makes that tree yet. Every other patch is saved and
+  shown, and no PR is offered.
+- The whole way from a crash to a draft PR has been tested with stand-ins only, not with a real agent and app.
 - The repository proposed for a missing library is a short table with `darlinghq/darling` as the default; the
   user has to check it. Submodules of that repository are not cloned.
 - The agent may run commands in its sandbox, where its own copy of the login is readable; it can reach only the
