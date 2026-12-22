@@ -2,13 +2,13 @@
 """What every start of a prefix holds: <prefix>/.darling-launcher/lock shared, and no unfinished update journal.
 Python twin of src/prefixgate.cpp (and of serverPid in src/prefixstate.cpp); keep alike. Standard library only."""
 import fcntl
-import json
 import os
 import re
 import stat
 import threading
 import time
 
+from .manifest import parse_json
 from .nightly import Refused
 
 PROC = "/proc"
@@ -37,10 +37,6 @@ def _open_below(root, parts, create=False):
     return fd
 
 
-def _not_json(constant):
-    raise ValueError(constant)
-
-
 def _journal_state(folder):
     """The state the journal in the open folder records; None without a journal. Raises when that cannot be told."""
     try:
@@ -55,9 +51,7 @@ def _journal_state(folder):
             data = handle.read(MAX_JOURNAL)
     finally:
         os.close(fd)
-    # UTF-8 and plain JSON only, which is what the C++ parser takes.
-    journal = json.loads(data.decode("utf-8-sig"), parse_constant=_not_json)
-    return str(journal.get("state"))
+    return str(parse_json(data).get("state"))
 
 
 def open_journal(prefix):

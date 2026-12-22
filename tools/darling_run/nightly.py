@@ -46,7 +46,7 @@ def identity(dirs, launcher):
     if not nightly:
         return {}
     try:
-        receipt = json.loads(Path(data, "runtimes", nightly, "nightly-receipt.json").read_bytes()[:1 << 20])
+        receipt = manifest.parse_json(Path(data, "runtimes", nightly, "nightly-receipt.json").read_bytes()[:1 << 20])
         date, commit = receipt["date"], receipt["commit"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return {}
@@ -88,7 +88,7 @@ def manifest_digest(data, nightly):
     except OSError as error:
         raise Refused(f"nightly-receipt.json cannot be read: {error.strerror}")
     try:
-        receipt = json.loads(content) if len(content) <= 1 << 20 else None
+        receipt = manifest.parse_json(content) if len(content) <= 1 << 20 else None
     except (ValueError, RecursionError):
         receipt = None
     if not isinstance(receipt, dict):

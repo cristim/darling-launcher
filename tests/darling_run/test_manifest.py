@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The nightly file check against real files and a manifest the C++ code wrote."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -172,6 +173,42 @@ class ChangesTest(Fixture):
         Path(self.data, "good").write_bytes(good)
         os.symlink(self.data + "/good", self.saved)
         self.differs("cannot be read: Cannot open")
+
+    def test_a_manifest_is_read_as_strictly_as_cpp_reads_it(self):
+        good = Path(self.saved).read_bytes()
+        lines = good.splitlines(keepends=True)
+        sealed = lambda body, **trailer: b"".join(body) + (json.dumps(
+            {"entries": len(body) - 1, "sha256": hashlib.sha256(b"".join(body)).hexdigest(), **trailer}) + "\n").encode()
+        first = lambda old, new: sealed([lines[0], lines[1].replace(old, new), *lines[2:-1]])
+        mode = b'"mode":%d' % json.loads(lines[1])["mode"]
+        for name, content, expected in (
+                ("negative mode", first(mode, b'"mode":-1'), "bad mode"),
+                ("huge mode", first(mode, b'"mode":4294967296'), "bad mode"),
+                ("NaN", first(b'{', b'{"needed_by":NaN,'), "Manifest is damaged"),
+                ("Infinity", first(b'{', b'{"needed_by":-Infinity,'), "Manifest is damaged"),
+                ("overflow", first(b'{', b'{"needed_by":1e999,'), "Manifest is damaged"),
+                ("true version", sealed([lines[0].replace(b'"version":1', b'"version":true'), *lines[1:-1]]),
+                 "Unknown manifest version"),
+                ("true count", sealed(lines[:2], entries=True), "Manifest is damaged"),
+                ("UTF-16", good.decode().encode("utf-16"), "cannot be read")):
+            with self.subTest(name):
+                Path(self.saved).write_bytes(content)
+                self.differs(expected)
+        # C++ takes a byte order mark in front of any line.
+        Path(self.saved).write_bytes(sealed([b"\xef\xbb\xbf" + lines[0], *lines[1:-1]]))
+        self.assertEqual(self.check(), "checked")
+
+    def test_a_receipt_is_read_as_strictly_as_cpp_reads_it(self):
+        good = self.receipt.read_bytes()
+        for name, content in (("NaN", good.replace(b"{", b'{"size":NaN,')),
+                              ("Infinity", good.replace(b"{", b'{"size":Infinity,')),
+                              ("UTF-16", good.decode().encode("utf-16")),
+                              ("UTF-16 without a mark", good.decode().encode("utf-16-le"))):
+            with self.subTest(name):
+                self.receipt.write_bytes(content)
+                self.differs("cannot be checked: nightly-receipt.json is damaged")
+        self.receipt.write_bytes(b"\xef\xbb\xbf" + good)
+        self.assertEqual(self.check(), "checked")
 
     def test_a_manifest_that_is_not_the_recorded_one_refuses(self):
         self.receipt.write_text(json.dumps({"manifest_sha256": "0" * 64}))
