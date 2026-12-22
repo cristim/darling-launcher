@@ -113,6 +113,15 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
+def changed_file(path, sha256):
+    """Why the host file at path is not the one with this hash, or None."""
+    try:
+        found = sha256_file(path)
+    except OSError as error:
+        return f"cannot hash {path}: {error}"
+    return None if found == sha256 else f"{path} has sha256 {found}, not the expected {sha256}"
+
+
 def _same_selector(reason):
     return re.sub(r"0x[0-9a-fA-F]+", "0x?", reason)
 

@@ -5,12 +5,13 @@ import json
 import os
 import re
 
-from . import fields, nightly, paths, verdict
+from . import evidence, fields, nightly, paths, verdict
 from .fields import RequestError
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 64, 8, 64, 64, 16, 16
 SIZE_RE = re.compile(r"[1-9]\d{2,3}x[1-9]\d{2,3}")
+SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
 SPLIT_DIR = "DYLD_SHARED_CACHE_SPLIT_DIR"
 SPLIT_POLICY = "DYLD_SHARED_CACHE_SPLIT_POLICY"
@@ -90,12 +91,21 @@ def _loaded(value, label):
 
 
 def _app(value, label, config, dprefix, taken):
-    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr"),
+    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr", "sha256"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
         raise RequestError(f"{label}.exe is not executable: {exe}")
-    return {"id": fields.name(value["id"], f"{label}.id", taken), "exe": exe,
+    sha256 = None
+    if "sha256" in value:
+        sha256 = value["sha256"]
+        if not isinstance(sha256, str) or not SHA256_RE.fullmatch(sha256):
+            raise RequestError(f"{label}.sha256 must be 64 hex digits")
+        sha256 = sha256.lower()
+        changed = evidence.changed_file(exe, sha256)
+        if changed:
+            raise RequestError(f"{label}.exe: {changed}")
+    return {"id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
             "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),
             "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr")}

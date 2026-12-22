@@ -97,6 +97,11 @@ still decide the result. It does not show that a `prepend` override was loaded. 
 the same output and can forge every such line, so this guards against mistakes, not against a
 hostile app.
 
+`"sha256"` on an app (64 hex digits) is the hash its `exe` must have. A request whose file differs
+is refused. All apps are checked again right before each session starts, since the run may have
+waited at the gate: on a difference nothing more is started and the apps not yet run are `INVALID`
+with the reason. An app whose file differs after its session is `INVALID` too.
+
 Results:
 
 - Run state: `waiting` (with the reason), `running`, `done`, `invalid` (finished,

@@ -23,7 +23,7 @@ class OutcomeTest(unittest.TestCase):
                "expect_loaded": {"a": list(loaded)},
                "prepend": {"framework": [], "library": [], "insert": ["/x"] if prepend else []}}
         record = spec.AppRecord(start=1, end=2, rc=rc, noexec=noexec)
-        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False}, record, str(self.dir), None, False)
+        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False, "sha256": None}, record, str(self.dir), None, False)
 
     def check(self, result, status, met):
         self.assertEqual((result["status"], result["expectation_met"]), (status, met), result)

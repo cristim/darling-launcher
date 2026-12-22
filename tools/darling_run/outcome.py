@@ -54,6 +54,8 @@ def app_result(arm, app, record, directory, watch, collect_missing):
             result["expectation_met"] = None
         return {**result, "status": status, "invalid_reason": reason if status == "INVALID" else None, "reason": reason}
 
+    if app["sha256"] not in (None, result["sha256"]):
+        return outcome("INVALID", "the exe changed while the run used it")
     if record.noexec:
         return outcome("INVALID", "not executable in the guest")
     expected_loaded = arm["expect_loaded"][app["id"]]

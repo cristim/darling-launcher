@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import copy
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -76,6 +77,14 @@ class RequestTest(unittest.TestCase):
                               ("either path or source", {**entry, "path": "/a"}),
                               ("either path or source", {"name": "a"})):
             self.refused(pattern, app={"expect_loaded": [item]})
+
+    def test_an_expected_hash_is_checked_at_submission(self):
+        digest = hashlib.sha256(b"x").hexdigest()  # what self.file writes
+        self.assertIsNone(self.check()["apps"][0]["sha256"])
+        self.assertEqual(self.check(app={"sha256": digest.upper()})["apps"][0]["sha256"], digest)
+        self.refused("not the expected", app={"sha256": "0" * 64})
+        for bad in ("0" * 63, "g" * 64, 5, None):
+            self.refused("64 hex digits", app={"sha256": bad})
 
     def test_env_expect_prepend_per_arm(self):
         lib, over = self.top + "/over/lib", self.top + "/over"

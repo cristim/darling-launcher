@@ -63,6 +63,7 @@ class Job:
         self.req = run.read_request()
         for app in self.req["apps"]:  # a run queued by an older version lacks the newer keys
             app.setdefault("separate_stderr", False)
+            app.setdefault("sha256", None)
         self.darling = self.req["install"] + "/bin/darling"
         self.data_dirs = nightly.data_dirs(config.data_dir, self.env.get("HOME"))
         self.signal = None
@@ -188,7 +189,13 @@ class Job:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
         watches, timed_out, broken = {}, False, False
         deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
-        # Looked at here, after everything slow (a display takes seconds to start), right before the start.
+        # Every app, again: the run may have waited at the gate for hours, and an earlier session could write to the host.
+        for app in self.req["apps"]:
+            changed = app["sha256"] and evidence.changed_file(app["exe"], app["sha256"])
+            if changed:
+                self._abandon(index, f"{app['id']}: {changed}", "failed")
+                return False
+        # Looked at here, after everything slow (a display takes seconds to start, large exes to hash), right before the start.
         if self._stop():
             return False
         foreign = teardown.find_servers(env["DPREFIX"])

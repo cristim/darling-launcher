@@ -2,6 +2,7 @@
 """job.py against fake_darling.py: guest.sh runs on the host, no guest."""
 import ctypes
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -202,7 +203,7 @@ class JobTest(Fixture):
         queued = self.job([("a", "true", {})])
         request_file = Path(queued.run_dir.path, "request.json")
         stored = json.loads(request_file.read_text())
-        for key in ("separate_stderr",):
+        for key in ("separate_stderr", "sha256"):
             del stored["apps"][0][key]
         request_file.write_text(json.dumps(stored))
         state = job.Job(self.config, queued.run_dir, os.environ).run()
@@ -233,6 +234,44 @@ class JobTest(Fixture):
                          arms=[{"name": "x", "prepend": {"insert": [lib]}}]).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "unverified")
         self.assertIn("prepend", self.apps_of(state)["a"]["reason"])
+
+
+    def test_a_changed_exe_starts_nothing(self):
+        def pinned(name, body):
+            digest = hashlib.sha256(f"#!/bin/bash\n{body}\n".encode()).hexdigest()
+            return name, body, {"sha256": digest}
+
+        state = self.job([pinned("a", "true"), pinned("b", "exit 0")]).run()
+        self.assertEqual([app["status"] for app in state["arms"][0]["apps"]], ["exited", "exited"])
+        self.calls.unlink()
+        running = self.job([pinned("a", "true"), pinned("b", "exit 0")], arms=[{"name": "x", "session": "per_app"}])
+        self.script("apps/b", "exit 1")  # changed between submission and start
+        state = running.run()
+        self.assertEqual((state["state"], state["teardown"]), ("failed", []))
+        for app in state["arms"][0]["apps"]:
+            self.assertIn("b: ", app["invalid_reason"])
+        self.assertNotIn("shell", self.calls.read_text())
+
+    def test_a_cancel_that_arrives_while_the_exes_are_hashed_starts_nothing(self):
+        running = self.job([("a", "true", {"sha256": hashlib.sha256(b"#!/bin/bash\ntrue\n").hexdigest()})])
+        with patch.object(job.evidence, "changed_file", lambda *_: running.run_dir.request_cancel()):
+            state = running.run()
+        self.assertEqual((state["state"], state["teardown"]), ("cancelled", []))
+        self.assertNotIn("shell", self.calls.read_text())
+
+    def test_an_exe_that_changes_under_a_session_gives_no_result(self):
+        later = "true"
+        digest = hashlib.sha256(f"#!/bin/bash\n{later}\n".encode()).hexdigest()
+        swap = f'echo "#" >> "{self.top}/apps/late"'
+        apps = [("first", swap, {}), ("late", later, {"sha256": digest})]
+        got = self.apps_of(self.job(apps).run())
+        self.assertEqual((got["first"]["status"], got["late"]["status"]), ("exited", "INVALID"))
+        self.assertIn("changed", got["late"]["invalid_reason"])
+        running = self.job(apps, arms=[{"name": "x", "session": "per_app"}])
+        got = self.apps_of(running.run())
+        self.assertEqual(got["first"]["status"], "exited")
+        self.assertIn("not the expected", got["late"]["invalid_reason"])
+        self.assertNotIn("rc", got["late"])
 
 
 class PrefixGateRunTest(Fixture):
