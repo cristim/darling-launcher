@@ -47,8 +47,8 @@ QStringList realPaths(const QString &dataRoot, const QStringList &names) {
     return result;
 }
 
-// For Unknown, *by says what could not be read; for Recorded it is the prefix.
-Hold hold(const QString &dataRoot, const QStringList &names, QString *by) {
+// For Unknown, *by says what could not be read; for Recorded it is the prefix, and *record the file that says so.
+Hold hold(const QString &dataRoot, const QStringList &names, QString *by, QString *record = nullptr) {
     const auto unknown = [&](const QString &why) { *by = why; return Hold::Unknown; };
     QSettings settings("cristim", "darling-launcher");
     settings.sync();
@@ -73,12 +73,16 @@ Hold hold(const QString &dataRoot, const QStringList &names, QString *by) {
     if (records.exists() && !records.isReadable()) return unknown(records.filePath() + " cannot be read.");
     for (const QString &name : QDir(records.filePath()).entryList({"*.json"}, QDir::Files | QDir::Hidden)) {
         const QString file = records.filePath() + "/" + name;
-        QJsonObject record;
-        const bool read = readObject(file, &record);
-        const QString prefix = record.value("prefix").toString();
-        if (!read || record.value("launcher").toString().isEmpty())
+        QJsonObject saved;
+        const bool read = readObject(file, &saved);
+        const QString prefix = saved.value("prefix").toString();
+        if (!read || saved.value("launcher").toString().isEmpty())
             return unknown("the record " + file + " of the prefix '" + prefix + "' does not say which runtime it uses; delete that file to clear it.");
-        if (inside(record.value("launcher"))) { *by = prefix; return Hold::Recorded; }
+        if (inside(saved.value("launcher"))) {
+            *by = prefix;
+            if (record) *record = file;
+            return Hold::Recorded;
+        }
         recorded << QDir::cleanPath(prefix);
     }
     QString chosen = settings.value("prefix").toString();
@@ -169,10 +173,12 @@ bool noMounts(const QString &dir, const QString &procRoot, QString *error) {
 
 // Why the runtime known by these names must stay, or empty.
 QString inUse(const QString &dataRoot, const QString &id, const QStringList &names, const QString &procRoot) {
-    QString by;
-    switch (hold(dataRoot, names, &by)) {
+    QString by, record;
+    switch (hold(dataRoot, names, &by, &record)) {
     case Hold::Selected: return id + " is the selected runtime. Select another one first.";
-    case Hold::Recorded: return id + " is recorded for the prefix " + by + ".";
+    case Hold::Recorded:
+        // A missing folder is no proof that the prefix is gone (renamed, disk away), so only the user lets go of it.
+        return id + " is recorded for the prefix " + by + "." + (record.isEmpty() ? QString() : " If that prefix is gone for good, delete " + record + ".");
     case Hold::Unknown: return "Cannot tell whether a prefix uses " + id + ": " + by;
     case Hold::None: break;
     }

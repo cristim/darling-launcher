@@ -100,6 +100,26 @@ private slots:
         if (!launcher.isNull()) put(data + "/prefix-records/0.json", "{\"prefix\":\"" + disk.toUtf8() + "\",\"launcher\":\"" + launcher.toUtf8() + "\"}");
         QCOMPARE(int(first().hold), expected);
     }
+    void aRecordedPrefixThatCannotBeFoundStillHolds_data() {
+        QTest::addColumn<bool>("renamed");
+        QTest::newRow("renamed-prefix") << true;
+        QTest::newRow("dangling-prefixes-link") << false;
+    }
+    void aRecordedPrefixThatCannotBeFoundStillHolds() {
+        QFETCH(bool, renamed);
+        const QString record = data + "/prefix-records/0.json";
+        put(record, "{\"prefix\":\"" + prefix.toUtf8() + "\",\"launcher\":\"" + runtime.toUtf8() + "/x\"}");
+        if (renamed) {
+            QVERIFY(QDir().rename(prefix, prefix + "-moved"));
+        } else {
+            // The prefixes folder on a disk that is away.
+            QVERIFY(QDir().rename(data + "/prefixes", outside->path() + "/disk"));
+            QVERIFY(QFile::link(outside->path() + "/away", data + "/prefixes"));
+        }
+        refused("recorded for");
+        QVERIFY2(error.contains("delete " + record), qPrintable(error));
+        QVERIFY(QFileInfo::exists(record));
+    }
     void unreadableProcessesThatCouldBeDarlingCountAsUnknown_data() {
         QTest::addColumn<QByteArray>("comm"); QTest::addColumn<bool>("unknown");
         QTest::newRow("darlingserver") << QByteArray("darlingserver") << true;
