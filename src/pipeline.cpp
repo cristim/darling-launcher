@@ -217,8 +217,10 @@ bool ReconcileTracker::shouldReconcile(const HandoffStore::Release &release, con
 QStringList MissingSymbolPipeline::stageArguments(const QString &cli, const QString &dir) {
     const QString prompt = "Read BRIEF.md in the current folder and follow it exactly.";
     if (cli == "claude")
+        // Edit and Write stay off --allowedTools: a bare name there approves them anywhere. acceptEdits
+        // approves them in the working folder and --add-dir only, and --print cannot answer a prompt.
         return {"--print", "--safe-mode", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "acceptEdits",
-                "--allowedTools", "Read,Edit,Write,Glob,Grep", "--disallowedTools", "Bash,WebFetch,WebSearch,Task", "--add-dir", dir, "--", prompt};
+                "--allowedTools", "Read,Glob,Grep", "--disallowedTools", "Bash,WebFetch,WebSearch,Task", "--add-dir", dir, "--", prompt};
     if (cli == "codex")
         return {"exec", "--sandbox", "workspace-write", "--skip-git-repo-check", "--config", "sandbox_workspace_write.network_access=false",
                 "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"low\"", "--json", prompt};

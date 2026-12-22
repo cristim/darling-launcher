@@ -410,8 +410,11 @@ private slots:
     void stageAgentsRunWithStrictOptions() {
         const auto claude = MissingSymbolPipeline::stageArguments("claude", "/s");
         for (const char *a : {"--safe-mode", "--strict-mcp-config", "--no-session-persistence"}) QVERIFY2(claude.contains(a), a);
-        QCOMPARE(claude.at(claude.indexOf("--disallowedTools") + 1), QString("Bash,WebFetch,WebSearch,Task"));
-        QCOMPARE(claude.at(claude.indexOf("--add-dir") + 1), QString("/s"));
+        // Exact list: Edit or Write in --allowedTools would let the agent write anywhere the user can.
+        QCOMPARE(claude.mid(0, claude.size() - 1), (QStringList{"--print", "--safe-mode", "--strict-mcp-config", "--no-session-persistence",
+                 "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep", "--disallowedTools", "Bash,WebFetch,WebSearch,Task",
+                 "--add-dir", "/s", "--"}));
+        QVERIFY(QByteArray(MissingSymbolPipeline::OpencodePermissions).contains("\"external_directory\":\"deny\""));
         QVERIFY(MissingSymbolPipeline::stageArguments("codex", "/s").contains("sandbox_workspace_write.network_access=false"));
         QVERIFY(MissingSymbolPipeline::stageArguments("opencode", "/s").contains("--pure"));
         for (const char *cli : {"claude", "codex", "opencode"}) QVERIFY(MissingSymbolPipeline::stageArguments(cli, "/s").last().startsWith("Read BRIEF.md"));
