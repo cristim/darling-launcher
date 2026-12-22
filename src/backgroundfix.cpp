@@ -52,7 +52,10 @@ QString BackgroundFix::instructions(const QString &repo, bool verifiable) {
            "commits, branches and git settings are ignored. You are in a sandbox: you cannot run the app, reach other hosts than your model service, "
            "or write outside this folder. Work only from source, published APIs, headers, interface metadata, loader output and process exit status. "
            "Never disassemble, decompile, inspect machine code, dump Apple symbols or add Apple apps or libraries. If a fix cannot be specified "
-           "without binary inspection, explain the blocker. " + tests + "Write proposal.json in the current folder with string fields title "
+           "without binary inspection, explain the blocker. The loader names only the first missing symbol: also define constants of "
+           "the same group that the same header declares and nothing defines. Add another function only if public documentation specifies "
+           "its behaviour and you implement it; never add a stub that only returns. For a constant whose value no public source gives, use the value Darling "
+           "already has for it elsewhere, or choose one, and say in the body that it is Darling's choice. " + tests + "Write proposal.json in the current folder with string fields title "
            "and body, and say in the body what is unproven: nothing you did is verified.";
 }
 BackgroundFix::BackgroundFix(const Request &value, QObject *parent) : QObject(parent), request(value) { setObjectName("backgroundFix"); }
