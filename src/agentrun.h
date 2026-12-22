@@ -23,7 +23,7 @@ struct Command {
     QString warning; // a protection this run goes without
     bool valid() const { return error.isEmpty(); }
 };
-// Wraps a background agent run in bubblewrap. The workspace must be under the launcher's workspaces;
+// Wraps a background agent run in bubblewrap. The workspace must be under the launcher's source-fixes folder;
 // access.directories (read-only) under its data directory or userCheckout, which the caller passes only for
 // a checkout the user named for this fix.
 // There is no unsandboxed fallback: any problem is returned as an error.

@@ -132,7 +132,7 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     const QString home = QDir::homePath(), data = canonical(LauncherDiscovery::dataRoot());
     const QString work = resolveDirectory(workspace, &command.error);
     if (!command.valid()) return command;
-    const QString workspaces = canonical(data + "/workspaces");
+    const QString workspaces = canonical(data + "/source-fixes");
     if (work == workspaces || !within(work, workspaces)) return fail("The agent workspace must be under " + workspaces + ": " + work);
     QString checkout;
     if (!userCheckout.isEmpty()) {

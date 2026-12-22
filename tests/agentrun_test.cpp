@@ -123,7 +123,7 @@ private slots:
         root.reset(new QTemporaryDir(QCoreApplication::applicationDirPath() + "/agentrun-XXXXXX"));
         QVERIFY(root->isValid());
         base = QFileInfo(root->path()).canonicalFilePath();
-        home = base + "/home"; data = home + "/.darling-launcher"; work = data + "/workspaces/one"; tools = data + "/agent-tools/one"; bin = base + "/bin";
+        home = base + "/home"; data = home + "/.darling-launcher"; work = data + "/source-fixes/one"; tools = data + "/agent-tools/one"; bin = base + "/bin";
         qputenv("HOME", home.toUtf8());
         qputenv("XDG_RUNTIME_DIR", (base + "/runtime").toUtf8());
         QVERIFY(QDir().mkpath(base + "/runtime"));
@@ -138,10 +138,10 @@ private slots:
     void allowsOnlyLauncherDirectories() {
         for (const char *dir : {"/.ssh", "/.darling-launcher/dyld-cache/store", "/.darling-launcher/agent-run/old", "/checkout/.git", "/.claude/.git", "/.config/tool/.git", "/elsewhere"})
             QVERIFY(QDir().mkpath(home + dir));
-        QVERIFY(QFile::link(home + "/elsewhere", data + "/workspaces/link"));
-        for (const QString &dir : {home, QString("/"), data, data + "/workspaces", data + "/workspaces/link", home + "/elsewhere", tools, QString("relative")})
+        QVERIFY(QFile::link(home + "/elsewhere", data + "/source-fixes/link"));
+        for (const QString &dir : {home, QString("/"), data, data + "/source-fixes", data + "/source-fixes/link", home + "/elsewhere", tools, QString("relative")})
             QVERIFY2(!AgentRun::sandboxed("claude", "p", dir).valid(), qPrintable(dir));
-        for (const QString &dir : {home, home + "/.ssh", home + "/elsewhere", data, data + "/workspaces", work, data + "/dyld-cache",
+        for (const QString &dir : {home, home + "/.ssh", home + "/elsewhere", data, data + "/source-fixes", work, data + "/dyld-cache",
                                    data + "/agent-run/old", home + "/checkout"})
             QVERIFY2(!AgentRun::sandboxed("claude", "p", work, {{dir}, {}}).valid(), qPrintable(dir));
         QVERIFY(QDir().mkpath(work + "/nested"));
