@@ -252,7 +252,11 @@ database holds every provider's credentials). You confirm the `darlinghq` reposi
 existing issues and PRs are searched, and the agent then works in a new folder under
 `source-fixes/` with a copy of the launcher's own clone. It can write only there and
 reach only its model service. A run that was cancelled, timed out or ran out of memory
-says so and yields no patch. The patch is taken without running git in that folder, saved
+says so and yields no patch. For an app on an installed nightly with a component tree
+(`~/.darling-launcher/component-trees/<nightly id>/component-tree.json`), the copy starts
+at the commit the nightly was built from and the agent is told to change existing files
+only; otherwise it starts at the newest commit and the confirmation says why the result
+cannot be verified. The patch is taken without running git in that folder, saved
 under `fixes/` and shown with what was left out or needs a look. It is not verified, so no
 PR is offered. Where bubblewrap cannot sandbox, the choices are disabled
 and say why. The popup detects installed Claude, Codex and OpenCode CLIs;

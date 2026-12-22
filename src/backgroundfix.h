@@ -19,11 +19,18 @@ signals:
 class BackgroundFix : public QObject {
     Q_OBJECT
 public:
-    struct Request { QString agent, repo; QJsonObject diagnostic; };
+    // base is the commit the source starts from; empty means the newest, and the result cannot be verified.
+    struct Request {
+        QString agent, repo;
+        QJsonObject diagnostic;
+        QString base{};
+        // Only a missing symbol can be verified; any other fix may need new files, so the agent keeps its freedom.
+        bool verifiable() const { return !base.isEmpty() && !diagnostic.value("missingSymbol").toString().isEmpty(); }
+    };
     // Why no background fix can start on this system; empty when one can.
     static QString unavailable();
     static BackgroundJobs *jobs();
-    static QString instructions(const QString &repo);
+    static QString instructions(const QString &repo, bool verifiable = false);
     BackgroundFix(const Request &request, QObject *parent);
     ~BackgroundFix() override;
     bool isRunning() const { return running; }

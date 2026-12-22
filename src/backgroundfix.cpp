@@ -31,13 +31,16 @@ BackgroundJobs *BackgroundFix::jobs() {
     static BackgroundJobs notifier;
     return &notifier;
 }
-QString BackgroundFix::instructions(const QString &repo) {
+QString BackgroundFix::instructions(const QString &repo, bool verifiable) {
+    // A patch is built for verification from the existing build files, so it can change only what they already read.
+    const QString tests = verifiable ? "Change only existing files of this library: add, delete and rename none, and edit no CMake files. "
+                                   "Describe the tests in the proposal. " : "Add meaningful tests. ";
     return "Use TROUBLESHOOTING.json in the current folder (exit status, signal and loader output of a failed launch) to fix this Darling app failure. "
            "The source of " + repo + " is a git repository in ./source: make your changes there. Only the files in ./source are taken as your patch; "
            "commits, branches and git settings are ignored. You are in a sandbox: you cannot run the app, reach other hosts than your model service, "
            "or write outside this folder. Work only from source, published APIs, headers, interface metadata, loader output and process exit status. "
            "Never disassemble, decompile, inspect machine code, dump Apple symbols or add Apple apps or libraries. If a fix cannot be specified "
-           "without binary inspection, explain the blocker. Add meaningful tests. Write proposal.json in the current folder with string fields title "
+           "without binary inspection, explain the blocker. " + tests + "Write proposal.json in the current folder with string fields title "
            "and body, and say in the body what is unproven: nothing you did is verified.";
 }
 BackgroundFix::BackgroundFix(const Request &value, QObject *parent) : QObject(parent), request(value) { setObjectName("backgroundFix"); }
@@ -57,15 +60,15 @@ void BackgroundFix::start() {
     connect(watcher, &QFutureWatcher<FixRun::Source>::finished, this, [this, watcher] {
         source = watcher->result(); watcher->deleteLater(); launch();
     });
-    watcher->setFuture(QtConcurrent::run([repo = request.repo, report = QJsonDocument(request.diagnostic).toJson(), flag = cancel] {
-        return FixRun::prepare(repo, report, [flag] { return flag->load(); });
+    watcher->setFuture(QtConcurrent::run([repo = request.repo, base = request.base, report = QJsonDocument(request.diagnostic).toJson(), flag = cancel] {
+        return FixRun::prepare(repo, report, [flag] { return flag->load(); }, {}, base);
     }));
 }
 void BackgroundFix::launch() {
     if (cancel->load()) return end("The fix was cancelled. No agent was started.");
     if (!source.error.isEmpty()) return end(source.error);
     // The sandbox is the boundary, so the agent may compile inside it.
-    const auto command = AgentRun::sandboxed(request.agent, instructions(request.repo), source.workspace, {{}, {"Bash"}});
+    const auto command = AgentRun::sandboxed(request.agent, instructions(request.repo, request.verifiable()), source.workspace, {{}, {"Bash"}});
     if (!command.valid()) return end(command.error);
     process = new QProcess(this);
     process->setProgram(command.program);

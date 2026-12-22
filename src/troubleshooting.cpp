@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
 #include "agentrun.h"
+#include "componenttree.h"
 #include "log.h"
 #include "prsearch.h"
 #include "core.h"
@@ -513,20 +514,37 @@ void TroubleshootingDialog::askNextFix() {
     auto *box = new QDialog(this); box->setObjectName("fixConfirmDialog"); box->setWindowTitle("Start a sandboxed fix"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(720, 560);
     auto *layout = new QVBoxLayout(box);
     auto *notice = new QLabel(agent + " will work in a sandbox: it can write only a new folder holding a copy of the repository below, and reach only its model service. "
-        "It receives exactly the troubleshooting data below, including local paths. Its patch is saved for you; it is not verified and no PR is offered. "
+        "It receives exactly the instructions and troubleshooting data below, including local paths. Its patch is saved for you; it is not verified and no PR is offered. "
         "The run is stopped after " + QString::number(AgentRun::Limits{}.seconds / 60) + " minutes. The repository's submodules are not included."
         + (fixes.first().memoryLimit ? QString() : QString(" There is no memory limit: this session cannot set one."))
         + (library.isEmpty() ? QString() : " Missing library: " + library)); notice->setWordWrap(true); notice->setTextFormat(Qt::PlainText); layout->addWidget(notice);
     auto *repo = new QLineEdit(FixRun::proposedRepo(library)); repo->setObjectName("fixRepository"); layout->addWidget(new QLabel("Repository to fix:")); layout->addWidget(repo);
-    auto *shown = new QTextEdit; shown->setObjectName("fixData"); shown->setReadOnly(true); shown->setPlainText(PrSubmission::visible(QString::fromUtf8(QJsonDocument(data).toJson()))); layout->addWidget(shown);
+    auto *verifiable = new QLabel; verifiable->setObjectName("fixBase"); verifiable->setWordWrap(true); verifiable->setTextFormat(Qt::PlainText); layout->addWidget(verifiable);
+    auto *shown = new QTextEdit; shown->setObjectName("fixData"); shown->setReadOnly(true); layout->addWidget(shown);
     auto *go = new QPushButton("Start the fix in this repository"); go->setObjectName("startSandboxedFix"); layout->addWidget(go);
     auto *stop = new QPushButton("Do not start"); stop->setObjectName("cancelSandboxedFix"); layout->addWidget(stop);
-    connect(repo, &QLineEdit::textChanged, go, [go](const QString &text) { go->setEnabled(FixRun::validRepo(text)); });
+    // The tree is read once: the commit that is shown is the one the run starts from.
+    const ComponentTree::Tree tree = ComponentTree::read(data.value("launcher").toString());
+    const auto describe = [tree, data, go, verifiable, shown](const QString &name) {
+        go->setEnabled(FixRun::validRepo(name));
+        QString why;
+        const QString base = tree.base(name, &why);
+        const bool testable = BackgroundFix::Request{{}, name, data, base}.verifiable();
+        if (!base.isEmpty() && !testable) why = "only a fix for a missing symbol can be verified.";
+        verifiable->setText(!testable ? "The result cannot be verified: " + PrSubmission::visible(why)
+            : "The source starts at the commit that " + tree.nightly + " was built from, so that the patch can be built and tested against that nightly.");
+        shown->setPlainText(PrSubmission::visible("Instructions to the agent:\n" + BackgroundFix::instructions(name, testable)
+            + "\n\nSource: " + name + " at " + (base.isEmpty() ? QString("the newest commit of its default branch") : "commit " + base)
+            + "\n\nTROUBLESHOOTING.json:\n" + QString::fromUtf8(QJsonDocument(data).toJson())));
+    };
+    describe(repo->text());
+    connect(repo, &QLineEdit::textChanged, go, describe);
     connect(stop, &QPushButton::clicked, box, &QDialog::reject);
     connect(box, &QDialog::rejected, this, &TroubleshootingDialog::fixSettled);
-    connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data] {
+    connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data, tree] {
         if (searching) return showStatus("Still searching existing issues and PRs. Press Start again in a moment.");
-        const BackgroundFix::Request request{agent, repo->text(), data};
+        QString why;
+        const BackgroundFix::Request request{agent, repo->text(), data, tree.base(repo->text(), &why)};
         box->accept();
         searchExistingPrs(request.diagnostic, [this, owner, key, request] {
             auto *job = new BackgroundFix(request, owner); job->setProperty("failure", key);
