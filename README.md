@@ -25,7 +25,7 @@ JSON on stdout with exit code 2, operational source-enumeration failures return 
 on stdout with exit code 3. When the command itself succeeded, output that cannot
 be written exits 4. Signals keep their default behavior: SIGINT, SIGTERM and a closed
 pipe (SIGPIPE) terminate the launcher.
-Display-probe reasons also go to stderr. The `libs`, `langid-import`, `frameworks-import`, `system-resources-import`
+Display-probe reasons also go to stderr. The `nightly`, `libs`, `langid-import`, `frameworks-import`, `system-resources-import`
 and `dyld-cache` subcommands (also callable
 after a leading `--headless`) use their own documented command outputs and exit codes;
 pass `--help` after the subcommand name for details.
@@ -133,6 +133,10 @@ The builder requires GitHub network access and a full Darling build environment.
 **Install Brewfile** stages a copy under the prefix and runs only `/opt/homebrew/bin/brew` as a guest executable. Native guest Homebrew must already be installed there. Brewfiles with MAS entries are refused because Apple ID interaction needs a separate workflow. The Brewfile is never executed on Linux.
 
 The **Opt in: source fix workflow** action opens the troubleshooting dialog described below. Source fixes use published sources, headers, documentation and API observations; completed source patches and PR drafts require explicit approval before submission.
+
+## Nightly builds
+
+`darling-launcher nightly list [--json] [--limit N]` lists darlinghq's public binary nightlies, newest first (20 by default), without a login. It reads the listing of the bucket behind <https://downloads.darlinghq.org/#/nightly/> over HTTPS and refuses redirects. A build is `nightly-<date>-<sha10>` and is complete only when the macho archive, the host archive for this machine's architecture and SHA256SUMS all exist; others are shown as incomplete with the missing files, including a file whose listed size, date or MD5 value is malformed, or an archive over 2 GiB. Object names under `nightly/` that are not recognised are counted and noted on stderr, and the command fails if there are some and no build at all. `--json` uses the same envelope as `apps list`; exit codes are 0, 2 (usage), 3 (listing unavailable) and 4 (output not written). Nothing is downloaded, verified or installed. Nightlies are not signed, and SHA256SUMS comes from the same bucket as the archives, so checking it detects corruption, not tampering.
 
 ## Current limits
 

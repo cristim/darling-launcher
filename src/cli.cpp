@@ -5,6 +5,7 @@
 #include "frameworkscli.h"
 #include "langidcli.h"
 #include "libscli.h"
+#include "nightliescli.h"
 #include "systemresourcescli.h"
 #include <QCommandLineParser>
 #include <QJsonArray>
@@ -16,7 +17,7 @@ namespace LauncherCli {
 TextCommand textCommand(const QString &name) {
     static const std::pair<const char *, TextCommand> commands[] = {
         {"libs", libsMain}, {"langid-import", langidImportMain}, {"frameworks-import", frameworksImportMain},
-        {"system-resources-import", systemResourcesImportMain}, {"dyld-cache", dyldCacheMain}};
+        {"system-resources-import", systemResourcesImportMain}, {"dyld-cache", dyldCacheMain}, {"nightly", nightliesMain}};
     for (const auto &command : commands)
         if (name == command.first) return command.second;
     return nullptr;
@@ -73,6 +74,7 @@ void prepareGuiEnvironment(const Entry &entry) {
 QString helpText() {
     return "Usage: darling-launcher [--headless] [help | --help]\n"
            "       darling-launcher [--headless] apps list --volume PATH\n"
+           "       darling-launcher [--headless] nightly list [--json] [--limit N]\n"
            "       darling-launcher [--headless] libs <verb> ...       (see: libs --help)\n"
            "       darling-launcher [--headless] langid-import ...     (see: langid-import --help)\n"
            "       darling-launcher [--headless] frameworks-import ...       (see: frameworks-import --help)\n"
@@ -81,6 +83,7 @@ QString helpText() {
            "       darling-launcher [--mount-all]  (requires a reachable desktop)\n\n"
            "help          Show this help without loading a Qt display plugin or writing settings.\n"
            "apps list     List discovered .app bundles from the explicitly named source directory.\n"
+           "nightly list  List darlinghq's public binary nightlies (unsigned); installs nothing.\n"
            "libs          Manage per-prefix imported macOS libraries (libs --help).\n"
            "langid-import Copy /usr/share/langid from a mounted volume into a prefix (langid-import --help).\n"
            "frameworks-import       Import macOS framework resources into a prefix (frameworks-import --help).\n"
