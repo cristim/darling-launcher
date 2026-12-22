@@ -204,16 +204,33 @@ private slots:
         QVERIFY(!QFileInfo::exists(sourceDir(other.path())));
     }
 
-    void oldPrivateFoldersAreSwept() {
+    void onlyTheLaunchersOwnOldFoldersAreSwept() {
         Fixture f;
-        const QString old = f.data.path() + "/harvest-old", recent = f.data.path() + "/harvest-recent";
-        put(old + "/x", "x");
-        put(recent + "/x", "x");
-        const timespec then[2] = {{time(nullptr) - 3 * 86400, 0}, {time(nullptr) - 3 * 86400, 0}};
-        QVERIFY(::utimensat(AT_FDCWD, QFile::encodeName(old), then, 0) == 0);
+        const auto folder = [&](const char *name, bool marked, int days) {
+            const QString path = f.data.path() + '/' + name;
+            put(path + "/x", "x");
+            if (marked) put(path + "/.darling-launcher-harvest", "");
+            const timespec then[2] = {{time(nullptr) - days * 86400, 0}, {time(nullptr) - days * 86400, 0}};
+            ::utimensat(AT_FDCWD, QFile::encodeName(path), then, 0);
+            return path;
+        };
+        const QString stale = folder("harvest-Ab12Cd", true, 3), recent = folder("harvest-Ef34Gh", true, 0),
+                      notes = folder("harvest-notes", true, 3), unmarked = folder("harvest-abc123", false, 3);
         QCOMPARE(f.harvest().error, QString());
-        QVERIFY(!QFileInfo::exists(old));
+        QVERIFY(!QFileInfo::exists(stale));
         QVERIFY(QFileInfo::exists(recent));
+        QVERIFY(QFileInfo::exists(notes));
+        QVERIFY(QFileInfo::exists(unmarked));
+    }
+
+    void newNamesThatCollideByCaseAreListed() {
+        Fixture f;
+        for (const char *name : {"/A.txt", "/DIR/other.txt", "/New.md", "/new.md", "/plain.md"}) put(f.src + name, "x\n");
+        const Result r = f.harvest();
+        QCOMPARE(r.error, QString());
+        QStringList sensitive = r.sensitive;
+        sensitive.sort();
+        QCOMPARE(sensitive, (QStringList{"A.txt", "DIR/other.txt", "New.md", "new.md"}));
     }
 
     void refusals_data() {

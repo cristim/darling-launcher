@@ -7,8 +7,9 @@
 
 // Takes a coding agent's edits out of a workspace it controlled. Nothing in that workspace is trusted:
 // git never runs there and its .git is never read. cleanClone and its parent folder must be launcher-owned
-// and not writable by the agent. patch() may run only after the agent's sandbox and every process in it have
-// ended. Nothing looks for secrets in the patch: the user's review is the only guard.
+// and not writable by the agent. The caller guarantees that the agent's sandbox and every process in it have
+// exited before patch() runs; nothing here checks it. Nothing looks for secrets in the patch either: the user's
+// review is the only guard.
 namespace AgentHarvest {
 // The largest patch a draft PR takes; also the cap on the changed content that goes into one.
 constexpr qint64 PatchLimit = 1024 * 1024;
@@ -25,7 +26,7 @@ struct Result {
     QString tree;            // id of the tree the patch produces on baseSha
     QStringList changed;     // both sides of a rename are listed
     QStringList execChanged; // executable bit set, cleared, or set on a new file
-    QStringList sensitive;   // .github/, .gitignore and mode changes, for the confirmation
+    QStringList sensitive;   // .github/, .gitignore, mode changes and case collisions, to confirm
     QStringList excluded;    // new binary and ignored files, left out of the patch
     QString error;           // non-empty: everything else is empty
 };

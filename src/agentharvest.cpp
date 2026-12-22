@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
@@ -14,6 +15,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 #include <cerrno>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <memory>
@@ -92,6 +94,41 @@ bool cleanName(const QByteArray &name) {
 bool gitControlFile(const QByteArray &path) {
     const QByteArray name = path.mid(path.lastIndexOf('/') + 1).toLower();
     return name == ".gitattributes" || name == ".gitmodules";
+}
+
+// Marks a private folder as one the launcher made: its name alone could be the user's own.
+const char Marker[] = ".darling-launcher-harvest";
+
+// A launcher that died mid-harvest leaves its folder; a day is far longer than a harvest takes.
+void sweep(const QString &beside) {
+    const QRegularExpression name("\\Aharvest-[A-Za-z0-9]{6}\\z");
+    for (const QFileInfo &old : QDir(beside).entryInfoList({"harvest-*"}, QDir::Dirs | QDir::NoSymLinks)) {
+        struct stat dir {}, mark {};
+        if (!name.match(old.fileName()).hasMatch() || ::lstat(QFile::encodeName(old.filePath()).constData(), &dir) != 0 || dir.st_uid != ::geteuid()
+            || ::lstat(QFile::encodeName(old.filePath() + '/' + Marker).constData(), &mark) != 0 || !S_ISREG(mark.st_mode) || mark.st_uid != ::geteuid())
+            continue;
+        if (::time(nullptr) - dir.st_mtime > 24 * 3600) QDir(old.filePath()).removeRecursively();
+    }
+}
+
+// New paths that differ from another path only by case, in any component: macOS could not hold both.
+QStringList caseCollisions(const Tree &tree, const Tree &base) {
+    const auto prefixes = [](const QByteArray &path) {
+        QStringList result;
+        const QString text = QString::fromUtf8(path);
+        for (int at = text.indexOf('/'); at >= 0; at = text.indexOf('/', at + 1)) result << text.left(at);
+        return result << text;
+    };
+    QHash<QString, QSet<QString>> spellings;
+    for (auto it = tree.cbegin(); it != tree.cend(); ++it)
+        for (const QString &prefix : prefixes(it.key())) spellings[prefix.toCaseFolded()].insert(prefix);
+    QStringList result;
+    for (auto it = tree.cbegin(); it != tree.cend(); ++it) {
+        if (base.contains(it.key())) continue;
+        for (const QString &prefix : prefixes(it.key()))
+            if (spellings.value(prefix.toCaseFolded()).size() > 1) { result << QString::fromUtf8(it.key()); break; }
+    }
+    return result;
 }
 
 // Walks the agent's tree through held descriptors and records every difference from the base tree.
@@ -286,12 +323,12 @@ Result patch(const QString &cleanClone, const QString &baseSha, const QString &w
     const auto failed = [](const QString &why) { Result r; r.error = why; return r; };
     if (!validSha(baseSha)) return failed("The base commit must be a full object id");
     const QString beside = QFileInfo(cleanClone).absolutePath();
-    // A launcher that died mid-harvest leaves its folder; a day is far longer than a harvest takes.
-    for (const QFileInfo &old : QDir(beside).entryInfoList({"harvest-*"}, QDir::Dirs | QDir::NoSymLinks))
-        if (old.lastModified().secsTo(QDateTime::currentDateTime()) > 24 * 3600) QDir(old.filePath()).removeRecursively();
+    sweep(beside);
     // Beside the clean clone: launcher-owned, unlike /tmp which agent sandboxes can usually write.
     QTemporaryDir temp(beside + "/harvest-XXXXXX");
-    if (!temp.isValid()) return failed("Cannot create a private folder beside the clean clone");
+    QFile marker(temp.path() + '/' + Marker);
+    if (!temp.isValid() || !marker.open(QIODevice::WriteOnly)) return failed("Cannot create a private folder beside the clean clone");
+    marker.close();
     const QString store = temp.path() + "/store", gitDir = "--git-dir=" + store;
     QByteArray objects;
     QString error;
@@ -355,6 +392,8 @@ Result patch(const QString &cleanClone, const QString &baseSha, const QString &w
         if (path.toLower().startsWith(".github/") || path == ".gitignore" || path.endsWith("/.gitignore") || harvest.execChanged.contains(name))
             result.sensitive << name;
     }
+    for (const QString &name : caseCollisions(expected, base))
+        if (!result.sensitive.contains(name)) result.sensitive << name;
     if (!git({gitDir, "diff-tree", "-r", "-p", "-M", "--no-ext-diff", "--no-textconv", "--full-index", "--no-color", "--src-prefix=a/", "--dst-prefix=b/",
               baseSha, result.tree}, &result.patch, &error))
         return failed(error);
