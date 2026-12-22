@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "releases.h"
+#include "safefs.h"
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QRegularExpression>
@@ -25,7 +26,15 @@
 #include <climits>
 #include <unistd.h>
 namespace LauncherReleases {
-static QString finish(QProcess &process, int timeout, const Cancelled &cancelled, QByteArray *output = nullptr) {
+QProcessEnvironment tarEnvironment() {
+    // Nothing is inherited: TAR_OPTIONS or XZ_OPT could change what is extracted after it was vetted.
+    QProcessEnvironment environment;
+    environment.insert("PATH", "/usr/bin:/bin");
+    environment.insert("LC_ALL", "C");
+    environment.insert("XZ_DEFAULTS", "--memlimit-decompress=256MiB");  // xz -9 needs 65 MiB
+    return environment;
+}
+QString finish(QProcess &process, int timeout, const Cancelled &cancelled, QByteArray *output) {
     QElapsedTimer clock; clock.start();
     QByteArray bytes, errors;
     qint64 count = 0;
@@ -119,13 +128,12 @@ QString verifyAttestation(const QString &gh, const QString &archive, const QStri
     if (!error.isEmpty()) return "attestation verification failed: " + error;
     return attestedSourceError(verified, tag);
 }
-// Copies archive to copy (created exclusively) and returns the SHA-256 of the bytes copied, so every later step
-// reads exactly the bytes that were hashed. The final component of archive must not be a symlink.
-static QString copyAndHash(const QString &archive, const QString &copy, QString *error, const Cancelled &cancelled) {
+QString copyAndHash(const QString &archive, const QString &copy, QString *error, const Cancelled &cancelled, qint64 maxBytes) {
     const int fd = ::open(QFile::encodeName(archive).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);  // O_NONBLOCK: opening a FIFO must not wait for a writer
     if (fd < 0) { *error = "cannot open " + archive + (errno == ELOOP ? QString(": it is a symlink") : ": " + QString::fromLocal8Bit(strerror(errno))); return {}; }
     struct stat info;
     if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode)) { ::close(fd); *error = archive + " is not a regular file"; return {}; }
+    if (info.st_size > maxBytes) { ::close(fd); *error = archive + " is larger than " + QString::number(maxBytes) + " bytes"; return {}; }
     QFile source;
     if (!source.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle)) { ::close(fd); *error = "cannot read " + archive; return {}; }
     // Copy only the length it had when opened, so a file that keeps growing cannot fill the disk.
@@ -345,76 +353,50 @@ static std::optional<qint64> regularFileBytes(const QString &dir, const Cancelle
     }
     return total;
 }
-// Gives the owner rwx on every folder below dir, so an archive folder extracted read-only cannot block removal.
-static void openFolders(const QString &dir) {
-    struct stat info;
-    if (lstat(QFile::encodeName(dir).constData(), &info) != 0 || !S_ISDIR(info.st_mode)) return;
-    chmod(QFile::encodeName(dir).constData(), (info.st_mode & 07777) | S_IRWXU);
-    for (const QString &name : QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot)) openFolders(dir + "/" + name);
+bool removeStaging(const QString &staging) {
+    const QFileInfo info(staging);
+    const SafeFs::Fd parent(::open(QFile::encodeName(info.path()).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    QString ignored;
+    return parent.fd >= 0 && SafeFs::removeTree(parent.fd, QFile::encodeName(info.fileName()).constData(), &ignored);
 }
-// Removes .archive-XXXXXX copies and <tag>.partial staging folders this user owns (not symlinks) left by a killed
+// Removes .archive-XXXXXX copies and <tag>.partial (or nightly-*.partial) staging folders this user owns (not symlinks) left by a killed
 // install; the caller must hold .archive.lock exclusively, so no install is running.
 static void removeStaleArchiveCopies(const QString &runtimesRoot) {
-    static const QRegularExpression name(R"(\A(\.archive-[A-Za-z0-9]{6}|v\d{4}\.\d\d\.\d\d-[0-9a-f]{7}(-r\d+)?\.partial)\z)");
+    static const QRegularExpression name(R"(\A(\.archive-[A-Za-z0-9]{6}|v\d{4}\.\d\d\.\d\d-[0-9a-f]{7}(-r\d+)?\.partial|nightly-\d{8}-[0-9a-f]{10}\.partial)\z)");
     for (const QString &entry : QDir(runtimesRoot).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks)) {
         struct stat info;
         const QString path = runtimesRoot + "/" + entry;
+        // A kill after publishing leaves the marker, an empty folder; rmdir cannot take anything else with it.
+        // The partial tree sorts before its marker, so a marker is also dropped right after its tree.
+        if (entry.startsWith("nightly-") && entry.endsWith(".partial.made") && !QFileInfo::exists(path.chopped(5))) ::rmdir(QFile::encodeName(path).constData());
         if (!name.match(entry).hasMatch() || lstat(QFile::encodeName(path).constData(), &info) != 0 || !S_ISDIR(info.st_mode) || info.st_uid != getuid()) continue;
-        openFolders(path);
-        QDir(path).removeRecursively();
+        // A nightly partial is only the launcher's own if the installer left its marker beside it.
+        if (entry.startsWith("nightly-") && !QFileInfo(path + ".made").isDir()) continue;
+        removeStaging(path);
     }
 }
-static QString install(const QString &archive, const QString &sha256, const QString &runtimesRoot, const QString &tag, const QString &gh, const QString &repo, qint64 unpackedSize, Cancelled cancelled) {
-    if (cancelled && cancelled()) return "Cancelled";
-    if (!validTag(tag)) return "not a release tag: " + tag;
-    if (unpackedSize <= 0) return "release has no unpacked size";
-    if (unpackedSize > std::numeric_limits<qint64>::max() - extractionSlack) return "release unpacked size is out of range";
-    if (sha256.isEmpty()) return "release asset has no SHA-256 digest";
-    if (!QDir().mkpath(runtimesRoot)) return "cannot create " + runtimesRoot;
+bool syncFilesystem(const QString &dir) {
+    const int fd = ::open(QFile::encodeName(dir).constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    const bool synced = fd >= 0 && syncfs(fd) == 0;
+    if (fd >= 0) ::close(fd);
+    return synced;
+}
+RuntimesLock::~RuntimesLock() { if (fd >= 0) ::close(fd); }
+QString lockRuntimes(const QString &runtimesRoot, const QString &what, RuntimesLock &lock) {
     // Every install holds .archive.lock shared; whoever gets it exclusively knows no other install is running, so
     // any .archive-* left is from a killed install and can go.
-    const int lockFd = ::open(QFile::encodeName(runtimesRoot + "/.archive.lock").constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (lockFd < 0) return "cannot open " + runtimesRoot + "/.archive.lock: " + QString::fromLocal8Bit(strerror(errno));
-    const struct LockFd { int fd; ~LockFd() { ::close(fd); } } lock{lockFd};
+    lock.fd = ::open(QFile::encodeName(runtimesRoot + "/.archive.lock").constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lock.fd < 0) return "cannot open " + runtimesRoot + "/.archive.lock: " + QString::fromLocal8Bit(strerror(errno));
     if (flock(lock.fd, LOCK_EX | LOCK_NB) == 0) removeStaleArchiveCopies(runtimesRoot);
-    if (flock(lock.fd, LOCK_SH | LOCK_NB) != 0) return "another install of " + tag + " or another release is cleaning archive copies; retry the installation";
-    // A 0700 folder only this user can write: the copy in it cannot be swapped between hashing and extraction.
-    const QTemporaryDir privateDir(runtimesRoot + "/.archive-XXXXXX");
-    if (!privateDir.isValid()) return "cannot create a private folder in " + runtimesRoot + ": " + privateDir.errorString();
-    const QString copy = privateDir.filePath("runtime.tar.zst");
-    QString error;
-    const QString actual = copyAndHash(archive, copy, &error, cancelled);
-    if (!error.isEmpty()) return error;
-    if (actual.compare(sha256, Qt::CaseInsensitive) != 0) return "SHA-256 mismatch for " + archive + ": expected " + sha256 + ", got " + actual;
-    error = verifyAttestation(gh, copy, repo, tag, cancelled);
-    if (!error.isEmpty()) return error;
-    const QString target = runtimesRoot + "/" + tag;
-    if (QFileInfo::exists(target)) return target + " already exists";
-    // A fixed locale, so whether a non-ASCII name is escaped (and refused) does not depend on the user's LANG.
-    QProcessEnvironment tarEnvironment = QProcessEnvironment::systemEnvironment();
-    tarEnvironment.insert("LC_ALL", "C");
-    QProcess list;
-    list.setProcessEnvironment(tarEnvironment);
-    list.start("tar", {"--zstd", "--quoting-style=escape", "--numeric-owner", "-tvf", copy});
-    QByteArray listing;
-    error = finish(list, 600000, cancelled, &listing);
-    if (!error.isEmpty()) return "cannot list archive: " + error;
-    qint64 listedBytes = 0;
-    error = vetMembers(QString::fromUtf8(listing).split('\n'), &listedBytes, cancelled);
-    if (!error.isEmpty()) return error;
-    if (listedBytes > unpackedSize) return "archive unpacks to " + QString::number(listedBytes) + " bytes, more than the " + QString::number(unpackedSize) + " in manifest.json";
-    const qint64 extractionLimit = unpackedSize + extractionSlack;
-    const QString staging = target + ".partial";
+    if (flock(lock.fd, LOCK_SH | LOCK_NB) != 0) return "another install of " + what + " or another release is cleaning archive copies; retry the installation";
+    return {};
+}
+QString extractInto(const QStringList &arguments, const QString &staging, qint64 limit, const Cancelled &cancelled) {
     if (QFile::encodeName(staging).size() + 1 + maxMemberPathBytes >= PATH_MAX) return "the folder path is too long to extract into: " + staging;
-    // mkdir fails when the folder exists, so creating staging is the exclusive claim on this tag.
-    if (!QDir().mkdir(staging)) return "cannot create " + staging + ": another install of " + tag + " is running, or an earlier one left it behind";
-    // Staging is ours from here on; removing it on failure lets a retry claim it again. Symlinks are removed, not followed.
-    auto abandon = [&](const QString &reason) { openFolders(staging); return QDir(staging).removeRecursively() ? reason : reason + "; cannot remove " + staging + ", remove it by hand"; };
-    if (QFileInfo::exists(target)) return abandon(target + " already exists");
     QProcess extract;
-    extract.setProcessEnvironment(tarEnvironment);
-    extract.start("tar", {"--zstd", "-xf", copy, "-C", staging, "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir"});
-    // Defence in depth against a tar or zstd bug: the listing check above already bounds what GNU tar writes.
+    extract.setProcessEnvironment(tarEnvironment());
+    extract.start("tar", arguments + QStringList{"-C", staging, "--no-same-owner", "--no-same-permissions", "--no-overwrite-dir"});
+    // Defence in depth against a tar or decompressor bug: the listing check already bounds what GNU tar writes.
     // Each scan stats the whole tree (tens of ms for the full image), hence the 2 s interval.
     QElapsedTimer clock, scan; clock.start(); scan.start();
     qint64 outputBytes = 0;
@@ -429,19 +411,61 @@ static QString install(const QString &archive, const QString &sha256, const QStr
         else if (extract.state() != QProcess::NotRunning && scan.elapsed() >= 2000) {
             const auto written = regularFileBytes(staging, cancelled);
             if (!written) stop = "Cancelled";
-            else if (*written > extractionLimit) stop = "extraction wrote more than " + QString::number(extractionLimit) + " bytes";
+            else if (*written > limit) stop = "extraction wrote more than " + QString::number(limit) + " bytes";
             scan.restart();
         }
-        if (!stop.isEmpty()) { extract.kill(); extract.waitForFinished(5000); return abandon(stop); }
+        if (!stop.isEmpty()) { extract.kill(); extract.waitForFinished(5000); return stop; }
     } while (extract.state() != QProcess::NotRunning);
     const auto written = regularFileBytes(staging, cancelled);
-    if (!written) return abandon("Cancelled");
-    if (*written > extractionLimit) return abandon("extraction wrote more than " + QString::number(extractionLimit) + " bytes");
-    if (extract.exitStatus() != QProcess::NormalExit || extract.exitCode() != 0)
-        return abandon("extraction exited unsuccessfully");
+    if (!written) return "Cancelled";
+    if (*written > limit) return "extraction wrote more than " + QString::number(limit) + " bytes";
+    if (extract.exitStatus() != QProcess::NormalExit || extract.exitCode() != 0) return "extraction exited unsuccessfully";
+    return {};
+}
+static QString install(const QString &archive, const QString &sha256, const QString &runtimesRoot, const QString &tag, const QString &gh, const QString &repo, qint64 unpackedSize, Cancelled cancelled) {
+    if (cancelled && cancelled()) return "Cancelled";
+    if (!validTag(tag)) return "not a release tag: " + tag;
+    if (unpackedSize <= 0) return "release has no unpacked size";
+    if (unpackedSize > std::numeric_limits<qint64>::max() - extractionSlack) return "release unpacked size is out of range";
+    if (sha256.isEmpty()) return "release asset has no SHA-256 digest";
+    if (!QDir().mkpath(runtimesRoot)) return "cannot create " + runtimesRoot;
+    RuntimesLock lock;
+    const QString locked = lockRuntimes(runtimesRoot, tag, lock);
+    if (!locked.isEmpty()) return locked;
+    // A 0700 folder only this user can write: the copy in it cannot be swapped between hashing and extraction.
+    const QTemporaryDir privateDir(runtimesRoot + "/.archive-XXXXXX");
+    if (!privateDir.isValid()) return "cannot create a private folder in " + runtimesRoot + ": " + privateDir.errorString();
+    const QString copy = privateDir.filePath("runtime.tar.zst");
+    QString error;
+    const QString actual = copyAndHash(archive, copy, &error, cancelled);
+    if (!error.isEmpty()) return error;
+    if (actual.compare(sha256, Qt::CaseInsensitive) != 0) return "SHA-256 mismatch for " + archive + ": expected " + sha256 + ", got " + actual;
+    error = verifyAttestation(gh, copy, repo, tag, cancelled);
+    if (!error.isEmpty()) return error;
+    const QString target = runtimesRoot + "/" + tag;
+    if (QFileInfo::exists(target)) return target + " already exists";
+    QProcess list;
+    list.setProcessEnvironment(tarEnvironment());
+    list.start("tar", {"--zstd", "--quoting-style=escape", "--numeric-owner", "-tvf", copy});
+    QByteArray listing;
+    error = finish(list, 600000, cancelled, &listing);
+    if (!error.isEmpty()) return "cannot list archive: " + error;
+    qint64 listedBytes = 0;
+    error = vetMembers(QString::fromUtf8(listing).split('\n'), &listedBytes, cancelled);
+    if (!error.isEmpty()) return error;
+    if (listedBytes > unpackedSize) return "archive unpacks to " + QString::number(listedBytes) + " bytes, more than the " + QString::number(unpackedSize) + " in manifest.json";
+    const QString staging = target + ".partial";
+    // mkdir fails when the folder exists, so creating staging is the exclusive claim on this tag.
+    if (!QDir().mkdir(staging)) return "cannot create " + staging + ": another install of " + tag + " is running, or an earlier one left it behind";
+    // Staging is ours from here on; removing it on failure lets a retry claim it again. Symlinks are removed, not followed.
+    auto abandon = [&](const QString &reason) { return removeStaging(staging) ? reason : reason + "; cannot remove " + staging + ", remove it by hand"; };
+    if (QFileInfo::exists(target)) return abandon(target + " already exists");
+    error = extractInto({"--zstd", "-xf", copy}, staging, unpackedSize + extractionSlack, cancelled);
+    if (!error.isEmpty()) return abandon(error);
     error = extractedTreeError(staging, cancelled);
     if (!error.isEmpty()) return abandon(error);
     if (cancelled && cancelled()) return abandon("Cancelled");
+    if (!syncFilesystem(staging)) return abandon("cannot write " + staging + " to disk");
     if (!QDir().rename(staging, target)) return abandon("cannot move " + staging + " to " + target);
     return {};
 }

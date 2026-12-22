@@ -2,9 +2,11 @@
 #pragma once
 #include <QHash>
 #include <QJsonObject>
+#include <QProcess>
 #include <QString>
 #include <QStringList>
 #include <functional>
+#include <limits>
 namespace LauncherReleases {
 using Cancelled = std::function<bool()>;
 constexpr const char *repository = "VibeDarling/darling";
@@ -94,4 +96,30 @@ constexpr qint64 maxMemberPathBytes = 1024;
 QString vetMembers(const QStringList &verboseListing, qint64 *regularBytes = nullptr, Cancelled cancelled = {});
 // vetMembers over the listings of every archive that is extracted into one tree.
 QString vetArchives(const Layout &layout, const QList<QStringList> &listings, qint64 *regularBytes = nullptr, Cancelled cancelled = {});
+
+// The steps of an install, shared with the nightly installer.
+// The whole environment of tar and its decompressor. The fixed locale means whether a non-ASCII name is escaped
+// (and refused) does not depend on the user's LANG.
+QProcessEnvironment tarEnvironment();
+// Waits for a started process; bounded in time and output, and cancellable.
+QString finish(QProcess &process, int timeout, const Cancelled &cancelled, QByteArray *output = nullptr);
+// Copies source to copy (created exclusively) and returns the SHA-256 of the bytes copied, so every later step
+// reads exactly the bytes that were hashed. The final component of source must not be a symlink.
+QString copyAndHash(const QString &source, const QString &copy, QString *error, const Cancelled &cancelled, qint64 maxBytes = std::numeric_limits<qint64>::max());
+// Removes leftovers of killed installs when no other install runs, then holds <runtimesRoot>/.archive.lock shared
+// for the lifetime of lock. what names this install in the error.
+struct RuntimesLock {
+    int fd = -1;
+    RuntimesLock() = default;
+    ~RuntimesLock();
+    Q_DISABLE_COPY(RuntimesLock)
+};
+QString lockRuntimes(const QString &runtimesRoot, const QString &what, RuntimesLock &lock);
+// Runs `tar <arguments> -C staging` without ownership or permissions, stopping once the regular files below
+// staging exceed limit bytes.
+QString extractInto(const QStringList &arguments, const QString &staging, qint64 limit, const Cancelled &cancelled);
+// Removes a staging folder, including read-only folders in it, without following symlinks.
+bool removeStaging(const QString &staging);
+// Writes out the filesystem holding dir, so that a rename cannot reach disk before the files it publishes.
+bool syncFilesystem(const QString &dir);
 }

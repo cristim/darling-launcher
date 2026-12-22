@@ -372,6 +372,34 @@ private slots:
         for (int i = 0; i < 401; ++i) deep << file + QString::number(i) + QString("/a").repeated(500);
         QVERIFY(vetMembers(deep).contains("creates more than 200000 files and folders"));
         QCOMPARE(vetMembers(deep.mid(0, 390)), QString());
+        QVERIFY(extractInto({}, "/" + QString(PATH_MAX - maxMemberPathBytes, 'a'), 0, {}).contains("too long to extract into"));
+    }
+    void stagingDeeperThanPathMaxIsRemoved() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const QString root = temporary.path(), staging = root + "/x.partial";
+        QVERIFY(QDir().mkdir(staging) && QDir().mkdir(root + "/outside"));
+        QVERIFY(QFile::link(root + "/outside", staging + "/escape"));
+        const QByteArray name(200, 'd');
+        int fd = ::open(QFile::encodeName(staging).constData(), O_RDONLY | O_DIRECTORY);
+        for (int depth = 0; depth < 30; ++depth) {  // over 6000 bytes of path
+            QCOMPARE(mkdirat(fd, name.constData(), 0755), 0);
+            const int next = openat(fd, name.constData(), O_RDONLY | O_DIRECTORY);
+            QVERIFY(next >= 0);
+            if (depth == 29) { QCOMPARE(::close(openat(next, "file", O_CREAT | O_WRONLY, 0400)), 0); QCOMPARE(fchmod(next, 0500), 0); }
+            ::close(fd); fd = next;
+        }
+        ::close(fd);
+        QFile keep(root + "/outside/keep"); QVERIFY(keep.open(QIODevice::WriteOnly)); keep.close();
+        QVERIFY(LauncherReleases::removeStaging(staging));
+        QVERIFY(!QFileInfo::exists(staging));
+        QVERIFY(keep.exists());
+    }
+    void tarInheritsNothing() {
+        qputenv("TAR_OPTIONS", "--exclude=darling"); qputenv("XZ_OPT", "--bogus");
+        const auto environment = LauncherReleases::tarEnvironment();
+        qunsetenv("TAR_OPTIONS"); qunsetenv("XZ_OPT");
+        QStringList keys = environment.keys(); keys.sort();
+        QCOMPARE(keys, QStringList({"LC_ALL", "PATH", "XZ_DEFAULTS"}));
+        QCOMPARE(environment.value("XZ_DEFAULTS"), QString("--memlimit-decompress=256MiB"));
     }
     void nightlyMembersAreVetted() {
         using namespace LauncherReleases;
@@ -536,19 +564,20 @@ private slots:
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); const QString root = temporary.path();
         const QString gh = writeScript(root + "/gh", ghAttests), archive = makeArchive(root, "good", runtimeMembers()), realTar = QStandardPaths::findExecutable("tar");
         QVERIFY(!gh.isEmpty()); QVERIFY(!archive.isEmpty()); QVERIFY(!realTar.isEmpty()); QVERIFY(QDir().mkpath(root + "/bin"));
-        // Listings wait for each other so both installs reach the staging claim together; extractions are counted and slowed.
-        QVERIFY(!writeScript(root + "/bin/tar", "case \"$*\" in\n"
-            "*-tvf*) \"" + realTar + "\" \"$@\" || exit $?; : > \"$BARRIER/$$\"; i=0\n"
-            "  while [ $i -lt 500 ]; do set -- \"$BARRIER\"/*; [ $# -ge 2 ] && exit 0; i=$((i+1)); sleep 0.01; done; exit 0;;\n"
-            "*-xf*) echo x >> \"$BARRIER/../extracts\"; sleep 0.3;;\nesac\nexec \"" + realTar + "\" \"$@\"").isEmpty());
         const QByteArray path = qgetenv("PATH");
-        struct Restore { QByteArray path; ~Restore() { qputenv("PATH", path); qunsetenv("BARRIER"); } } restore{path};
+        const auto restore = qScopeGuard([&] { qputenv("PATH", path); });
         qputenv("PATH", (root + "/bin:").toUtf8() + path);
         const QString digest = sha256File(archive), tag = "v2026.10.09-0000005";
         int doubleExtractions = 0, wrongWinners = 0, unclearLosers = 0;
         for (int round = 0; round < 20; ++round) {
             const QString work = root + "/round" + QString::number(round), runtimes = work + "/runtimes";
-            QVERIFY(QDir().mkpath(work + "/barrier")); qputenv("BARRIER", (work + "/barrier").toUtf8());
+            QVERIFY(QDir().mkpath(work + "/barrier"));
+            // Listings wait for each other so both installs reach the staging claim together; extractions are counted and
+            // slowed. The round's folder is written into the script because tar inherits no environment.
+            QVERIFY(!writeScript(root + "/bin/tar", "barrier='" + work + "/barrier'\ncase \"$*\" in\n"
+                "*-tvf*) \"" + realTar + "\" \"$@\" || exit $?; : > \"$barrier/$$\"; i=0\n"
+                "  while [ $i -lt 500 ]; do set -- \"$barrier\"/*; [ $# -ge 2 ] && exit 0; i=$((i+1)); sleep 0.01; done; exit 0;;\n"
+                "*-xf*) echo x >> \"$barrier/../extracts\"; sleep 0.3;;\nesac\nexec \"" + realTar + "\" \"$@\"").isEmpty());
             QString first, second;
             QThread *a = QThread::create([&] { first = installAttested(archive, digest, runtimes, tag, gh, "VibeDarling/darling", roomyUnpackedSize); });
             QThread *b = QThread::create([&] { second = installAttested(archive, digest, runtimes, tag, gh, "VibeDarling/darling", roomyUnpackedSize); });
