@@ -19,6 +19,10 @@ X_TMP = "/tmp"  # where X servers keep their locks and sockets
 FIRST_NUMBER, NUMBERS = 200, 50
 START_TIMEOUT = 10.0
 CALL_TIMEOUT = 15.0
+LOOK_TIMEOUT = 5.0  # for all queries of one look at the X server, and the screenshots that follow it
+MAX_WINDOWS = 256
+# What xwininfo and xprop say of a window that is not there (any more).
+GONE = re.compile(rb"No such window|Bad ?Window|Bad ?Drawable")
 MAX_LOOK = 1 << 20  # of a log, per look for an app's text
 
 
@@ -32,9 +36,9 @@ def require_tools(tools):
         raise DisplayError(f"missing tool: {', '.join(missing)}")
 
 
-def _call(argv, env):
+def _call(argv, env, timeout=None):
     try:
-        return subprocess.run(argv, env=env, capture_output=True, timeout=CALL_TIMEOUT)
+        return subprocess.run(argv, env=env, capture_output=True, timeout=timeout or CALL_TIMEOUT)
     except subprocess.TimeoutExpired:
         return None
 
@@ -52,6 +56,8 @@ def _end(proc, *steps):
 
 class _Display:
     """What a watched display has in common. size is "WxH"; the server's files go to log_dir."""
+
+    shots_need_windows = False  # no screenshot after a look that failed
 
     def __init__(self, log_dir, size):
         width, _, height = size.partition("x")
@@ -188,10 +194,14 @@ class XvfbDisplay(_Display):
     """Context manager for a private Xvfb on the first free display from :200. Clients need the cookie in the
     file authority, which only this user can read: other users of the computer can reach the socket."""
 
+    # A client that grabs the server holds a screenshot up as long as a query.
+    shots_need_windows = True
+
     def __init__(self, log_dir, size):
         super().__init__(log_dir, size)
         self.display = self.authority = self._number = self._auth_dir = None
         self._earlier = set()  # the running watch's
+        self._deadline = 0  # of the last look
 
     def __enter__(self):
         log_path = self.log_dir / "xvfb.log"
@@ -230,12 +240,17 @@ class XvfbDisplay(_Display):
         return False
 
     def _x(self, tool, *args):
+        """None when the tool did not end within what is left of the look's time."""
+        left = self._deadline - time.monotonic()
+        if left <= 0:
+            return None
         env = dict(os.environ, LC_ALL="C.UTF-8", XAUTHORITY=self.authority)
-        return _call([tool, "-display", self.display, *args], env)
+        return _call([tool, "-display", self.display, *args], env, left)
 
     def windows(self):
-        """{X id: {"title", "app_id"}} of the root's viewable children, menus too, or None when a query failed. No
-        window manager runs, so these are the apps' own windows."""
+        """{X id: {"title", "app_id"}} of the root's viewable children, menus too. No window manager runs, so these
+        are the apps' own windows. None when a query failed, or for more ids or more time than a look may take."""
+        self._deadline = time.monotonic() + LOOK_TIMEOUT
         listed = self._x("xwininfo", "-root", "-children")
         if listed is None or listed.returncode:
             return None
@@ -243,14 +258,16 @@ class XvfbDisplay(_Display):
         root = re.search(r"Window id: (0x[0-9a-f]+)", text)
         found, existing = {}, set()
         # Only ids are taken from the list: a title may hold a newline and so forge a row.
-        for ident in dict.fromkeys(re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", text)):
-            if root and ident == root[1]:
-                continue
+        # A forged id 0 would make xwininfo wait for a click.
+        ids = [i for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", text) if int(i, 16) and not (root and i == root[1])]
+        if len(ids) > MAX_WINDOWS:
+            return None
+        for ident in ids:
             about = self._x("xwininfo", "-id", ident)
-            if about is None:
+            if about is None or about.returncode:
+                if about and GONE.search(about.stderr):
+                    continue
                 return None
-            if about.returncode:
-                continue
             existing.add(ident)
             # The title comes first in this output, so the last match is the server's own field.
             fields = dict(re.findall(r"(?m)^\s*(Width|Height|Map State): (\w+)", about.stdout.decode("utf-8", "replace")))
@@ -258,10 +275,11 @@ class XvfbDisplay(_Display):
                 continue
             as_bytes = [arg for name in ("_NET_WM_NAME", "WM_NAME") for arg in ("-f", name, "8x", " = $0+\n")]
             named = self._x("xprop", "-id", ident, "-notype", *as_bytes, "_NET_WM_NAME", "WM_NAME", "WM_CLASS")
-            if named is None:
+            if named is None or named.returncode:
+                if named and GONE.search(named.stderr):
+                    existing.discard(ident)
+                    continue
                 return None
-            if named.returncode:
-                continue
             said = named.stdout.decode("utf-8", "replace")
             kind = re.search(r'(?m)^WM_CLASS = "(?:\\.|[^"\\])*", "((?:\\.|[^"\\])*)"', said)
             found[ident] = {"title": clean(_title(said)), "app_id": clean(_unescape(kind[1])) if kind else ""}
@@ -275,8 +293,9 @@ class XvfbDisplay(_Display):
         return str(path) if done is not None and done.returncode == 0 else None
 
     def watch_app(self, *args, **more):
-        self.windows()
+        failed = self.windows() is None
         watch = super().watch_app(*args, **more)
+        watch.skip_tick = failed  # one failed look has been waited out already
         self._earlier = watch._earlier
         return watch
 
@@ -339,22 +358,27 @@ class AppWatch:
         self.windows_late = None  # all open when the late screenshot was due
         self.screenshots = {"first": None, "late": None, "marker": None}
         self._logs, self.marker_seen = logs, False
-        self._tried_late = False
+        self._tried_late = self.skip_tick = False
 
     def tick(self):
+        if self.skip_tick:
+            self.skip_tick = False
+            return
         current = self._display.windows()
+        if current is None and self._display.shots_need_windows:
+            return
         for key, window in (current or {}).items():
             if key in self._earlier:
                 continue
             self._display._seen.add(key)
-            if window not in self.windows and len(self.windows) < 64:
+            if window not in self.windows and len(self.windows) < MAX_WINDOWS:
                 self.windows.append(window)
             if self.first_window is None:
                 self.first_window = {"epoch": int(time.time()), **window}
                 self.screenshots["first"] = self._display.screenshot(self._prefix + ".first.png")
         if not self._tried_late and time.monotonic() >= self._late_at:
             self._tried_late = True
-            self.windows_late = None if current is None else list(current.values())[:64]
+            self.windows_late = None if current is None else list(current.values())[:MAX_WINDOWS]
             self.screenshots["late"] = self._display.screenshot(self._prefix + ".late.png")
         if not self.marker_seen and any(log.look() for log in self._logs):
             self.marker_seen = True

@@ -258,7 +258,10 @@ and that is removed with the server. A job that is killed outright leaves its Xv
 then skipped.
 
 No window manager runs on that server, so `windows` and `first_window` list the viewable children of the root window
-that are larger than 1x1, menus included, with the `WM_NAME` as `title` and the class of `WM_CLASS` as `app_id`. X
+that are larger than 1x1, menus included, with `_NET_WM_NAME`, or without it `WM_NAME`, as `title` and the class of
+`WM_CLASS` as `app_id`. One look at the server, its screenshots included, has 5 s and takes at most 256 windows: over
+that, or when one query fails (an app that grabs the server does that), the look reports nothing and takes no
+screenshot; the next one tries again. X
 gives a later app the window ids of an earlier one; the window list is polled between apps for that reason, but an
 app that opens a window with a reused id between two polls (0.5 s or less) is missed.
 

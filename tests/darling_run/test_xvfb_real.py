@@ -7,6 +7,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -114,6 +115,25 @@ class InsideTest(unittest.TestCase):
         self.assertFalse(authority.exists())
         print("real tools: a client without the cookie was refused, one with it connected", file=sys.stderr)
 
+    def test_a_client_that_grabs_the_server_costs_one_look(self):
+        with mock.patch.object(display, "LOOK_TIMEOUT", 2.0), display.XvfbDisplay(self.dir, "320x240") as server:
+            client = Client(200, server.authority)
+            client.window(b"w", b"i\0C\0")
+            client.socket.sendall(struct.pack("<BxH", 36, 1))  # GrabServer
+            client.round_trip()
+            began = time.monotonic()
+            watch = server.watch_app(self.dir / "a", late_after=0)
+            watch.tick()
+            took = time.monotonic() - began
+            self.assertEqual((watch.first_window, watch.windows_late, watch.screenshots["late"]), (None, None, None))
+            self.assertLess(took, 3.5)
+            client.socket.sendall(struct.pack("<BxH", 37, 1))  # UngrabServer
+            client.round_trip()
+            watch.tick()
+            self.assertEqual([w["title"] for w in watch.windows_late], ["w"])
+            self.assertEqual(Path(watch.screenshots["late"]).read_bytes()[:4], b"\x89PNG")
+            client.socket.close()
+
     def test_titles_come_out_exactly(self):
         text = "Untitled \u2014 Edited \u00e9"
         with display.XvfbDisplay(self.dir, "320x240") as server:
@@ -157,7 +177,7 @@ class RealToolsTest(unittest.TestCase):
                               timeout=120, env=dict(os.environ, **{INSIDE: "1", "PYTHONDONTWRITEBYTECODE": "1"}))
         sys.stderr.write(done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Ran 4 tests", done.stderr)
+        self.assertIn("Ran 5 tests", done.stderr)
         self.assertNotIn("skipped", done.stderr)
 
 

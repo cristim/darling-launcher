@@ -2,8 +2,10 @@
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -34,7 +36,8 @@ time.sleep(60)
 
 
 # FAKE_WINDOWS: a JSON file of {id: [map state, width, height, WM_NAME or null, _NET_WM_NAME]}, the last optional;
-# "fail" or "hang" the listing.
+# "fail" or "hang" the listing. A map state "slow" takes 0.6 s; the state or WM_NAME "unreachable" fails the query of
+# that one window.
 XWININFO = """#!/usr/bin/env python3
 import json, os, sys, time
 top = os.environ["FAKE_X_TMP"]
@@ -46,11 +49,15 @@ if sys.argv[-1] == "-children":
     print("  Parent window id: 0x0 (none)\\n     9 children:")
     for ident in windows:
         print('     %s "t\\n     0x1 forged\\n     0xdead forged": ()  5x5+0+0  +0+0' % ident)
+    print('     0x0 "forged": ()  5x5+0+0  +0+0')
 else:
     ident = sys.argv[-1]
     if ident == "0x1": windows[ident] = ["IsViewable", 800, 600]
-    if ident not in windows: sys.exit(1)
+    if ident == "0x0": time.sleep(60)  # the real one waits for a click
+    if ident not in windows: sys.exit("xwininfo: error: No such window with id %s." % ident)
     state, width, height = windows[ident][:3]
+    if state == "unreachable": sys.exit('xwininfo: error: unable to open display ":200"')
+    if state == "slow": time.sleep(0.6); state = "IsViewable"
     print('xwininfo: Window id: %s "x\\n  Width: 1\\n  Map State: IsUnMapped"\\n' % ident)
     print("  Width: %d\\n  Height: %d\\n  Map State: %s" % (width, height, state))
 """
@@ -58,6 +65,8 @@ XPROP = """#!/usr/bin/env python3
 import json, os, sys
 windows = json.load(open(os.environ["FAKE_X_TMP"] + "/windows"))
 entry = windows.get(sys.argv[sys.argv.index("-id") + 1], [None] * 4)  # the root has no name
+if entry[3] == "unreachable": sys.exit("xprop:  unable to open display ':200'")
+if entry[3] == "gone": sys.exit("X Error of failed request:  BadWindow (invalid Window parameter)")
 for name, value in (("_NET_WM_NAME", entry[4] if len(entry) > 4 else None), ("WM_NAME", entry[3])):
     hexed = ", ".join("0x%x" % byte for byte in (value or "").encode())
     print("%s = %s" % (name, hexed) if value is not None else name + ":  not found.")
@@ -199,6 +208,59 @@ class WindowTest(Stands):
         self.assertEqual((self.x / "imports").read_text(), f"-display :200 -window root {shot}\n")
         self.assertEqual((self.x / "authorities").read_text(), f"{server.authority}\n")
 
+    def test_only_an_answer_that_the_window_is_not_there_means_gone(self):
+        self.show({"0x10": ["IsViewable", 5, 5, "gone"], "0x11": ["IsViewable", 5, 5, "here"]})
+        with self.server() as server:
+            server._seen.update(("0x10", "0x11"))
+            self.assertEqual(list(server.windows()), ["0x11"])
+            self.assertEqual(server._seen, {"0x11"})
+
+    def test_the_queries_of_one_look_share_its_time(self):
+        self.show({f"0x1{n}": ["slow", 5, 5, "s"] for n in range(8)})
+        with self.server() as server, mock.patch.object(display, "LOOK_TIMEOUT", 1.0):
+            server._seen.add("0x99")
+            began = time.monotonic()
+            self.assertIsNone(server.windows())
+            self.assertLess(time.monotonic() - began, 2.5)
+            self.assertEqual(server._seen, {"0x99"})
+
+    def test_a_look_takes_256_ids_and_no_more(self):
+        def answer(tool, *args):
+            if args[0] == "-root":
+                out = "".join(f"     0x{n:x} (has no name)\n" for n in range(16, 16 + count))
+            else:
+                out = "Width: 5\n Height: 5\n Map State: IsViewable\n" if tool == "xwininfo" else ""
+            return subprocess.CompletedProcess([], 0, out.encode(), b"")
+
+        server = self.server()
+        with mock.patch.object(server, "_x", answer):
+            count = 256
+            self.assertEqual(len(server.windows()), 256)
+            count = 257
+            self.assertIsNone(server.windows())
+
+    def test_a_failed_look_takes_no_screenshot_and_the_next_one_does(self):
+        self.show("fail")
+        with self.server() as server:
+            watch = server.watch_app(self.dir / "a", 0, "text", [str(self.dir / "log")])
+            (self.dir / "log").write_text("text")
+            watch.tick()  # skipped: the look of watch_app failed
+            watch.tick()
+            self.assertEqual((set(watch.screenshots.values()), watch.windows_late, watch.marker_seen),
+                             ({None}, None, False))
+            self.assertFalse((self.x / "imports").exists())
+            self.show({"0x10": ["IsViewable", 5, 5, "one"]})
+            watch.tick()
+            self.assertNotIn(None, watch.screenshots.values())
+            self.assertEqual(watch.windows_late[0]["title"], "one")
+
+    def test_a_server_that_does_not_answer_holds_an_app_start_up_for_one_look(self):
+        self.show("hang")
+        with self.server() as server, mock.patch.object(display, "LOOK_TIMEOUT", 1.0):
+            began = time.monotonic()
+            server.watch_app(self.dir / "a", 0).tick()
+            self.assertLess(time.monotonic() - began, 1.8)
+
     def test_net_wm_name_comes_first_and_wm_name_only_without_it(self):
         self.show({"0x10": ["IsViewable", 5, 5, "old", "new é"], "0x11": ["IsViewable", 5, 5, "old", ""],
                    "0x12": ["IsViewable", 5, 5, "é"]})
@@ -212,10 +274,11 @@ class WindowTest(Stands):
             first = server.watch_app(self.dir / "a", late_after=60)
             self.show({"0x10": one})
             first.tick()
-            for failure in ("fail", "hang"):
+            for failure in ("fail", "hang", {"0x10": ["unreachable", 5, 5]},
+                            {"0x10": ["IsViewable", 5, 5, "unreachable"]}):
                 self.show(failure)
-                with mock.patch.object(display, "CALL_TIMEOUT", 1.0):
-                    self.assertIsNone(server.windows())
+                with mock.patch.object(display, "LOOK_TIMEOUT", 1.0):
+                    self.assertIsNone(server.windows(), failure)
             # 0x10 stayed known: it is not the next app's.
             self.show({"0x10": one})
             second = server.watch_app(self.dir / "b", late_after=60)

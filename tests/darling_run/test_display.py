@@ -134,6 +134,13 @@ class DisplayTest(unittest.TestCase):
             self.assertEqual((failed.windows_late, failed.screenshots["late"]), (None, str(self.dir / "c.late.png")))
             self.assertIsNone(display.watch_app(self.dir / "d", 60).windows_late)
 
+    def test_the_window_lists_hold_256(self):
+        many = {n: {"title": str(n), "app_id": "x"} for n in range(300)}
+        with HeadlessDisplay(self.dir, "8x8") as display, mock.patch.object(display, "windows", lambda: many):
+            watch = display.watch_app(self.dir / "a", 0)
+            watch.tick()
+        self.assertEqual((len(watch.windows), len(watch.windows_late)), (256, 256))
+
     def test_clear_reasons(self):
         with mock.patch.dict(os.environ, {"PATH": str(self.dir)}):
             with self.assertRaisesRegex(DisplayError, "missing tool: sway, swaymsg, grim"):
