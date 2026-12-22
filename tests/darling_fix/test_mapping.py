@@ -33,6 +33,16 @@ class Mapping(unittest.TestCase):
         fakes.put(self.build + "/build.ninja", text + link("lib/A_arm64", "/usr/lib/A", "$\n    " + objects) + extra)
         return mapping.Index(self.build)
 
+    def test_a_swift_overlay_is_not_rebuilt_from_its_placeholder(self):
+        name = "/usr/lib/swift/libswiftA.dylib"
+        index = self.index(extra=link("sub/libswiftA_placeholder.dylib", name, "o0.o"))
+        with self.assertRaisesRegex(FixError, "only an empty placeholder"):
+            index.find(name)
+        # the framework that re-exports it still resolves the placeholder to the nightly's overlay
+        self.assertEqual(index.outputs["sub/libswiftA_placeholder.dylib"], name)
+        overlay = link("lib/libswiftA.dylib", name, "o0.o") + link("sub/libswiftA_placeholder.dylib", name, "o0.o")
+        self.assertEqual(self.index(extra=overlay).find(name).output, "lib/libswiftA.dylib")
+
     def test_target_sources_and_owning_repositories(self):
         index = self.index(self.source + "/src/external/cocotron/T/a b.m", self.source + "/src/external/o.c",
                            self.source + "/src/x.c", self.build + "/gen.c",

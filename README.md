@@ -180,10 +180,10 @@ It lists what it did not fetch: submodules of other owners, `WebKit`, `openjdk`,
 `ruby`. Their libraries cannot be rebuilt, and code that includes their headers will not compile. Darling is configured
 without its python, ruby and perl components and for the host's 64-bit architecture only.
 
-No Swift toolchain of the host is used (`SWIFT_TOOLCHAIN=OFF`), so that hosts configure alike. Network keeps its Swift
-overlay re-export; Foundation, CoreGraphics, AppKit and CoreText are built without theirs, so a rebuild of one is
-refused if the nightly's has it. `-D SWIFT_TOOLCHAIN=<directory>` builds with a toolchain instead, on the run that makes
-the tree. Git LFS
+No Swift toolchain of the host is used (`SWIFT_TOOLCHAIN=OFF`), so that hosts configure alike. Foundation, AppKit,
+CoreGraphics, CoreText and Network still re-export their Swift overlays, as in the nightly; `swift-reexports.cmake` in
+the tree folder does that for the first four. Not rebuildable yet: any library that contains Swift code, such as Speech,
+WidgetKit, SwiftUI or Combine. Git LFS
 files are not downloaded; their pointers are listed, and a library that needs their content cannot be rebuilt.
 
 Options: `--reserve-gb` (GiB that stay free, default 4: the launcher itself keeps 3 GiB spare, and a rebuild adds its objects to the tree), `--jobs` (ninja jobs, default 2), `--data` (launcher data folder)

@@ -120,6 +120,13 @@ build lib/X: C_SHARED_LIBRARY_LINKER__x x.o
         with open(self.out + "/result.json") as stream:
             self.assertEqual(json.load(stream), result)
 
+    def test_a_library_with_swift_code_is_refused_before_any_work(self):
+        data = fakes.macho(IMAGE, loads=["/usr/lib/swift/libswiftCore.dylib"])
+        fakes.nightly_file(self.nightly, IMAGE, data)
+        with self.assertRaisesRegex(FixError, "contains Swift code, which cannot be rebuilt yet"):
+            self.run_build()
+        self.assertFalse(os.path.exists(self.out))
+
     def test_a_lost_export_and_reexport_fail_by_name_and_nothing_is_staged(self):
         fakes.nightly_file(self.nightly, IMAGE, fakes.macho(IMAGE, reexports=["/usr/lib/libR.dylib"],
                                                             exports=["_a", "_b"]))

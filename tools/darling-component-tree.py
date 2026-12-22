@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import re
-import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +29,10 @@ _HEADERS = {"WebKit": ("WebKit", "JavaScriptCore"), "openjdk": ("JavaNativeFound
 _COMPONENTS = "cli,dev_gui_common,dev_gui_frameworks_common,dev_gui_stubs_common,gui_frameworks,gui_stubs"
 # one slice: the default on x86-64 is universal, which an override must not be
 _ARCHS = {"x86_64": "x86_64", "aarch64": "arm64"}
+# without a toolchain these four leave out the re-export of their Swift overlay, which the nightly has; each name is a
+# project() call of its own directory. Network has a setting for it.
+_REEXPORTERS = ("foundation", "AppKit", "CoreGraphics", "CoreText")
+_PLACEHOLDERS = ("Foundation", "AppKit", "CoreGraphics", "CoreText", "Network")
 # estimated sizes in GiB of what each step adds
 HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.2, 0.4, 2.7, 0.5, 0.2
 _ID = re.compile(r"nightly-(\d{8})-([0-9a-f]{10})")
@@ -131,6 +134,14 @@ class Tree:
         if free < self.reserve + size:
             raise FixError(f"stopped before {step}: {free:.1f} GiB free, it needs about {size:.1f} GiB and "
                            f"{self.reserve:g} GiB are to stay free (--reserve-gb). Run again to resume.")
+
+    def reexport_definitions(self):
+        """The -D settings that make the _REEXPORTERS link their Swift placeholders without a toolchain."""
+        # included by project(), so the value holds in those directories only; CMake reruns read it again
+        include = os.path.join(self.root, "swift-reexports.cmake")
+        with open(include, "w", encoding="utf-8") as stream:
+            stream.write("set(SWIFT_TOOLCHAIN_FOUND TRUE)\n")
+        return [f"CMAKE_PROJECT_{project}_INCLUDE={include}" for project in _REEXPORTERS]
 
     def run(self, argv, env, capture=False):
         try:
@@ -262,6 +273,9 @@ class Tree:
                  "CMAKE_CXX_COMPILER=clang++", "CMAKE_ASM_COMPILER=clang", f"COMPONENTS={_COMPONENTS}",
                  f"DARLING_ARCHS={arch}", "DARLING_SKIP_UNITS=openjdk", "ENABLE_METAL=ON", "SWIFT_TOOLCHAIN=OFF",
                  "DARLING_REEXPORT_SWIFT_OVERLAYS=ON"]
+        given = [d.split("=", 1)[1] for d in definitions if d.startswith(("SWIFT_TOOLCHAIN=", "SWIFT_TOOLCHAIN:"))]
+        if not given or given[-1] in ("OFF", "NO", "FALSE", "0", "N"):
+            fixed += self.reexport_definitions()
         # --fresh, so that a -D left out on a rerun does not live on in the cache; what was built stays
         self.run(["cmake", "--fresh", "-G", "Ninja", "-S", self.source, "-B", self.build,
                   *(f"-D{d}" for d in [*fixed, *definitions])], _environment())
@@ -272,6 +286,17 @@ class Tree:
                        if found.startswith(self.build + os.sep)}
         if not linkers:
             raise FixError("the configured build names no linker of its own (-fuse-ld=)")
+        index = mapping.Index(self.build)
+        missing = []
+        for name in _PLACEHOLDERS:
+            framework = re.compile(rf"/System/Library/Frameworks/{name}\.framework/Versions/\w+/{name}")
+            # only the framework's own link step counts
+            flags = [index.flags[target.output] for install, targets in index.targets.items()
+                     if framework.fullmatch(install) for target in targets]
+            if not any(re.search(rf"-reexport_library,\S*libswift{name}_placeholder\.dylib", f) for f in flags):
+                missing.append(f"libswift{name}")
+        if missing:
+            raise FixError(f"the configured build does not re-export {', '.join(missing)}, as the nightly does")
         tools = [*sorted(linkers), "src/buildtools/adhoc-sign"]
         self.report("configuring")
         self.need(TOOLS, "building the linker and signer")
@@ -330,7 +355,7 @@ def main(argv=None):
     parser.add_argument("--reserve-gb", type=float, default=4, help="GiB to leave free (default 4)")
     parser.add_argument("--jobs", type=int, default=2, help="parallel ninja jobs (default 2)")
     parser.add_argument("-D", dest="definitions", action="append", default=[], metavar="NAME=VALUE",
-                        help="further CMake setting, such as SWIFT_TOOLCHAIN=<directory>")
+                        help="further CMake setting")
     args = parser.parse_args(argv)
     if args.jobs < 1:
         parser.error("--jobs has to be at least 1")
@@ -355,11 +380,7 @@ def main(argv=None):
         print(f"darling-component-tree: {error}", file=sys.stderr)
         return 1
     print(f"component tree ready: {tree.root} (source/ and build/)")
-    if not any(d.startswith(("SWIFT_TOOLCHAIN=", "SWIFT_TOOLCHAIN:")) for d in args.definitions):
-        print("Foundation, CoreGraphics, AppKit and CoreText are built without their Swift re-export, so a rebuild of "
-              "one is refused if the nightly's has it. To build with a toolchain, run\n"
-              f"  cmake -S {shlex.quote(tree.source)} -B {shlex.quote(tree.build)} -DSWIFT_TOOLCHAIN=<directory>\n"
-              "This script takes -D SWIFT_TOOLCHAIN=<directory> only while it makes a tree.")
+    print("Not rebuildable yet: any library that contains Swift code, such as Speech, WidgetKit, SwiftUI or Combine.")
     return 0
 
 

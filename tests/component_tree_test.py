@@ -53,6 +53,21 @@ if name == "cmake":
             sys.exit(f"the SDK header directory {entry} does not resolve")
     os.makedirs(build, exist_ok=True)
     with open(os.path.join(build, "build.ninja"), "w") as out:
+        # a directory re-exports its overlay only if it sees a toolchain; Network also with its own setting
+        found = defines.get("SWIFT_TOOLCHAIN", "") not in ("", "OFF")
+        for library, project, version in (("Foundation", "foundation", "C"), ("AppKit", "AppKit", "C"),
+                                          ("CoreGraphics", "CoreGraphics", "A"), ("CoreText", "CoreText", "A"),
+                                          ("Network", "Network", "A")):
+            include = defines.get(f"CMAKE_PROJECT_{project}_INCLUDE")
+            if (found or include and "set(SWIFT_TOOLCHAIN_FOUND TRUE)" in open(include).read()
+                    or library == "Network" and defines.get("DARLING_REEXPORT_SWIFT_OVERLAYS") == "ON"):
+                name = f"/System/Library/Frameworks/{library}.framework/Versions/{version}/{library}"
+                # FAKE_ELSEWHERE: the re-export of that library lands on another target's link step
+                if os.environ.get("FAKE_ELSEWHERE") == library:
+                    name = "/usr/lib/libother.dylib"
+                out.write(f"build {library}: C_SHARED_LIBRARY_LINKER__x {library}.o\n"
+                          f"  LINK_FLAGS = -Wl,-dylib_install_name,{name} "
+                          f"-Wl,-reexport_library,{build}/libswift{library}_placeholder.dylib\n")
         out.write("  LINK_FLAGS = -shared -fuse-ld=lld\n" if os.environ.get("FAKE_NO_LD") else
                   f"  LINK_FLAGS = -shared -fuse-ld={build}/src/ld/x86_64-apple-darwin20-ld -Wl,x\n")
 elif not os.environ.get("FAKE_NO_TOOLS"):
@@ -68,6 +83,9 @@ elif not os.environ.get("FAKE_NO_TOOLS"):
         os.chmod(path, 0o755)
 '''
 POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
+
+
+CMAKE = shutil.which("cmake")  # the real one; the tests put a fake before it
 
 
 class ComponentTree(unittest.TestCase):
@@ -194,7 +212,9 @@ class ComponentTree(unittest.TestCase):
         self.assertEqual((source / "src/external/x/x.c").read_bytes(), b"int x;\n")
         self.assertEqual((source / "src/external/x/deps/y/y.c").read_text(), "int y;\n")
         self.assertIn("no library of '../openjdk.git' can be rebuilt", output)
-        self.assertIn("Foundation, CoreGraphics, AppKit and CoreText are built without", output)
+        self.assertIn("Not rebuildable yet: any library that contains Swift code", output)
+        include = self.tree / "swift-reexports.cmake"
+        self.assertEqual(include.read_text(), "set(SWIFT_TOOLCHAIN_FOUND TRUE)\n")
         for step in ("the history", "the superproject", "the submodules", "configuring", "building the linker and signer",
                      "removing the git data"):
             self.assertIn(f"tree size after {step}: ", output)
@@ -235,6 +255,8 @@ class ComponentTree(unittest.TestCase):
         configure, ninja = self.calls()
         self.assertEqual([a for a in configure[1] if "SWIFT_TOOLCHAIN" in a],
                          ["-DSWIFT_TOOLCHAIN=OFF", "-DSWIFT_TOOLCHAIN=/s"])
+        self.assertEqual([a for a in configure[1] if a.startswith("-DCMAKE_PROJECT_")], [])
+        self.assertFalse((self.tree / "swift-reexports.cmake").exists())
         self.assertIn("-j5", ninja[1])
 
     def test_resumes_after_an_interruption_without_fetching_again(self):
@@ -399,6 +421,30 @@ class ComponentTree(unittest.TestCase):
         for answer in (self.commit[:12], "0" * 40):
             with mock.patch.object(tool.Tree, "has", lambda *args: answer):
                 self.refused("no single commit")
+
+    def test_a_build_that_lacks_a_swift_reexport_is_not_finished(self):
+        self.refused("does not re-export libswiftNetwork, as", "-D", "DARLING_REEXPORT_SWIFT_OVERLAYS=OFF")
+        with mock.patch.object(tool, "_REEXPORTERS", ("foundation", "AppKit")):
+            self.refused("does not re-export libswiftCoreGraphics, libswiftCoreText, as")
+        self.assertEqual([call for call in self.calls() if call[0] == "ninja"], [])
+        os.environ["FAKE_ELSEWHERE"] = "CoreText"
+        self.refused("does not re-export libswiftCoreText, as")
+        del os.environ["FAKE_ELSEWHERE"]
+        self.assertEqual(self.run_tool("-D", "SWIFT_TOOLCHAIN=OFF")[0], 0)
+
+    @unittest.skipUnless(CMAKE, "cmake is not installed, so the scoping of CMAKE_PROJECT_<name>_INCLUDE is not tried")
+    def test_cmake_shows_the_toolchain_as_found_only_in_the_named_projects(self):
+        project = self.root / "scoped"
+        self.put(project / "CMakeLists.txt", "cmake_minimum_required(VERSION 3.24)\nproject(top NONE)\n"
+                 "set(SWIFT_TOOLCHAIN_FOUND FALSE)\nadd_subdirectory(foundation)\nadd_subdirectory(other)\n")
+        for name in ("foundation", "other"):
+            self.put(project / name / "CMakeLists.txt", f"project({name} NONE)\n"
+                     f"file(WRITE ${{CMAKE_BINARY_DIR}}/{name}.seen \"${{SWIFT_TOOLCHAIN_FOUND}}\")\n")
+        definitions = tool.Tree.reexport_definitions(mock.Mock(root=str(self.root)))
+        done = subprocess.run([CMAKE, "-S", project, "-B", project / "build", *(f"-D{d}" for d in definitions)], text=True,
+                              capture_output=True, env={"PATH": "/usr/bin:/bin"})
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual([(project / "build" / f"{name}.seen").read_text() for name in ("foundation", "other")], ["TRUE", "FALSE"])
 
     def test_a_build_without_its_own_linker_is_not_finished(self):
         os.environ["FAKE_NO_LD"] = "1"

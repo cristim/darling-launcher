@@ -4,7 +4,10 @@ import json
 import os
 import shutil
 
-from . import FixError, depfile, link, mapping, nightly, plan, policy, run, sandbox as contract, stage, verify
+from . import FixError, depfile, link, macho, mapping, nightly, plan, policy, run, sandbox as contract, stage, verify
+
+# what a library loads when some of it is written in Swift
+_SWIFT_RUNTIME = "/usr/lib/swift/libswiftCore.dylib"
 
 
 def _output_directory(out, inputs):
@@ -46,6 +49,8 @@ def build(nightly_dir, source, build_dir, image, out, sandbox=(), unedited_sourc
     # the sandbox binds real paths, so every path we put in a command has to be one
     nightly_dir = os.path.realpath(nightly_dir)
     canonical = policy.check(nightly_dir, image)
+    if any(_SWIFT_RUNTIME in slice_.loads for slice_ in macho.read(nightly.root(nightly_dir) + canonical)):
+        raise FixError(f"{canonical}: it contains Swift code, which cannot be rebuilt yet")
     source, build_dir = os.path.realpath(source), os.path.realpath(build_dir)
     if plan.within(build_dir, "/", [source]):
         raise FixError("refused: the build tree is inside the source tree, which can be edited")

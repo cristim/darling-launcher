@@ -9,6 +9,8 @@ from . import FixError
 
 SUPERPROJECT = "darlinghq/darling"
 _TOKEN = re.compile(r"(?:\$.|[^ $:|\n])+|\|\||\||:")
+# an empty library that only stands in for a Swift overlay, so that a framework can re-export it
+_PLACEHOLDER = re.compile(r"libswift\w+_placeholder\.dylib")
 _INSTALL = re.compile(r"-Wl,-(?:dylib_)?install_name,([^\s,]+)")
 
 
@@ -23,6 +25,8 @@ class Index:
         self.targets = {}  # install name -> [Target]
         self.outputs = {}  # link output -> install name
         self.sources = {}  # object -> source
+        self.placeholders = set()  # install names that have a placeholder
+        self.flags = {}  # link output -> its LINK_FLAGS line
         path = os.path.join(build, "build.ninja")
         try:
             with open(path, encoding="utf-8", errors="surrogateescape") as stream:
@@ -49,8 +53,11 @@ class Index:
                 found = _INSTALL.search(line)
                 if found:
                     self.outputs[link.output] = found.group(1)
+                    self.flags[link.output] = line
                     # circular-dependency placeholders carry the install name of the real library
-                    if "_firstpass" not in link.output:
+                    if _PLACEHOLDER.fullmatch(os.path.basename(link.output)):
+                        self.placeholders.add(found.group(1))
+                    elif "_firstpass" not in link.output:
                         self.targets.setdefault(found.group(1), []).append(link)
         for text in lipos:
             self._lipo(text)
@@ -80,6 +87,9 @@ class Index:
 
     def find(self, install_name):
         found = self.targets.get(install_name, [])
+        if not found and install_name in self.placeholders:
+            raise FixError(f"{install_name}: this Swift overlay cannot be rebuilt yet, the build tree has only an empty "
+                           "placeholder for it")
         if len(found) != 1:
             listed = ", ".join(t.output for t in found) or "none"
             raise FixError(f"{install_name}: need exactly one link target, found {len(found)}: {listed}")
