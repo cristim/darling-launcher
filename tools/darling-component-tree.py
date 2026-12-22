@@ -6,6 +6,8 @@ nightly. Run it with python3 -I; run it again to resume an interrupted run.
 component-tree.json is written last, so a tree without it is unfinished. Nothing that already existed is deleted."""
 import argparse
 import fcntl
+import hashlib
+import http.client
 import json
 import os
 import platform
@@ -13,12 +15,15 @@ import re
 import shutil
 import subprocess
 import sys
+import urllib.parse
+import urllib.request
 
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from darling_fix import FixError, mapping  # noqa: E402
 
 # the only places anything is fetched from; tests point them at local repositories
 HOST = "https://github.com/"
+MEDIA = "https://media.githubusercontent.com/media/"  # the content of Git LFS files, by commit and path
 PROTOCOL = "https"
 OWNER = "darlinghq"
 # large submodules that are not fetched; their libraries cannot be rebuilt
@@ -37,6 +42,7 @@ _PLACEHOLDERS = ("Foundation", "AppKit", "CoreGraphics", "CoreText", "Network")
 HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.2, 0.4, 2.7, 0.5, 0.2
 _ID = re.compile(r"nightly-(\d{8})-([0-9a-f]{10})")
 _LFS = b"version https://git-lfs.github.com/spec/"
+_POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d{1,12})\n")
 _SETTINGS = ("core.hooksPath=/dev/null", "core.attributesFile=/dev/null", "credential.helper=",
              "http.followRedirects=false", "http.lowSpeedLimit=1000", "http.lowSpeedTime=120",
              "fetch.recurseSubmodules=false", "gc.auto=0", "maintenance.auto=false")
@@ -108,6 +114,7 @@ class Tree:
         self.source, self.build = os.path.join(self.root, "source"), os.path.join(self.root, "build")
         self.done = os.path.join(self.root, "component-tree.json")
         self.git_dirs = set()
+        self.checkouts = {}
 
     def report(self, step):
         """The size on disk, so that real figures can replace the estimates."""
@@ -209,6 +216,7 @@ class Tree:
         head = self.git(git_dir, "rev-parse", "HEAD", work=path).decode().strip()
         if head != commit:
             raise FixError(f"{repository}: checked out {head}, not {commit}")
+        self.checkouts[path] = repository, commit
 
     def submodules(self, path, skipped):
         """Fetches what <path> pins, recursively. Returns {path below <path>: (repository, commit)} of what it pins
@@ -262,7 +270,46 @@ class Tree:
                 if os.path.isfile(path) and not os.path.islink(path) and os.path.getsize(path) < 1024:
                     with open(path, "rb") as stream:
                         if stream.read(len(_LFS)) == _LFS:
-                            yield os.path.relpath(path, self.source)
+                            yield path
+
+    def fetch_lfs(self):
+        """Puts the content in place of every Git LFS pointer; Darling does not configure without it. The repositories'
+        own .lfsconfig names other servers, so neither it nor git-lfs is used; the pointer's hash decides."""
+        store = os.path.join(self.root, "lfs")
+        self.git_dirs.add(store)  # a rerun checks the pointers out again and takes the content from here
+        os.makedirs(store, exist_ok=True)
+        for path in sorted(self.lfs_pointers()):
+            shown = os.path.relpath(path, self.source)
+            with open(path, "rb") as stream:
+                found = _POINTER.fullmatch(stream.read())
+            if not found:
+                raise FixError(f"{shown!r} is a Git LFS pointer of an unknown form")
+            digest, size = found[1].decode(), int(found[2])
+            top = os.path.dirname(path)
+            while top not in self.checkouts:
+                top = os.path.dirname(top)
+            repository, commit = self.checkouts[top]
+            kept = os.path.join(store, digest)
+            if not os.path.exists(kept):
+                self.need(2 * size / (1 << 30), f"fetching {shown}")
+                print(f"fetching the content of {shown!r} ({size} bytes)", flush=True)
+                url = f"{MEDIA}{repository}/{commit}/{urllib.parse.quote(os.fsencode(os.path.relpath(path, top)))}"
+                self.download(url, kept, digest, size, shown)
+            shutil.copyfile(kept, path)
+
+    def download(self, url, target, digest, size, shown):
+        got, left = hashlib.sha256(), size + 1  # one more, to notice a file that is too long
+        try:
+            with urllib.request.urlopen(url, timeout=120) as answer, open(target + ".new", "wb") as out:
+                while left and (part := answer.read(min(left, 1 << 20))):
+                    left -= len(part)
+                    got.update(part)
+                    out.write(part)
+        except (OSError, http.client.HTTPException) as error:
+            raise FixError(f"cannot fetch the content of {shown!r}: {error}")
+        if left != 1 or got.hexdigest() != digest:
+            raise FixError(f"refused the content of {shown!r}: it is not the file that its Git LFS pointer names")
+        os.replace(target + ".new", target)
 
     def configure_and_build(self, commit, arch, jobs, definitions):
         self.need(CONFIGURE, "configuring")
@@ -318,6 +365,7 @@ def make(tree, nightly_commit, arch, jobs, definitions):
     skipped = []
     modules = tree.submodules(tree.source, skipped)
     tree.report("the submodules")
+    tree.fetch_lfs()
     for module, headers in _HEADERS.items():
         directory = os.path.join(tree.source, "src", "external", module)
         if os.path.isdir(directory):
@@ -333,8 +381,6 @@ def make(tree, nightly_commit, arch, jobs, definitions):
             repos[repository] = {"path": f"source/{path}", "sha": sha}
     for line in skipped:
         print(f"not fetched: {line}")
-    for path in sorted(tree.lfs_pointers()):
-        print(f"git-lfs pointer, not downloaded: {path!r}")
     # listed before the tree counts as complete, so that a later run can finish the removal
     with open(os.path.join(tree.root, ".git-data.json"), "w", encoding="utf-8") as stream:
         json.dump([os.path.relpath(git_dir, tree.root) for git_dir in tree.git_dirs], stream)

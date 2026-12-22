@@ -183,8 +183,11 @@ without its python, ruby and perl components and for the host's 64-bit architect
 No Swift toolchain of the host is used (`SWIFT_TOOLCHAIN=OFF`), so that hosts configure alike. Foundation, AppKit,
 CoreGraphics, CoreText and Network still re-export their Swift overlays, as in the nightly; `swift-reexports.cmake` in
 the tree folder does that for the first four. Not rebuildable yet: any library that contains Swift code, such as Speech,
-WidgetKit, SwiftUI or Combine. Git LFS
-files are not downloaded; their pointers are listed, and a library that needs their content cannot be rebuilt.
+WidgetKit, SwiftUI or Combine.
+
+Darling does not configure without its Git LFS files (about 50 MB), so their content is downloaded from
+`https://media.githubusercontent.com/media/darlinghq/` and checked against the hash that the commit records. `git-lfs` is
+not needed, and the servers named in the repositories' `.lfsconfig` are not used.
 
 Options: `--reserve-gb` (GiB that stay free, default 4: the launcher itself keeps 3 GiB spare, and a rebuild adds its objects to the tree), `--jobs` (ninja jobs, default 2), `--data` (launcher data folder)
 and `-D NAME=VALUE` (further CMake setting). Only the linker and the signing tool are built, so a library that needs

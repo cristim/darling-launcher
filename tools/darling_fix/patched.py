@@ -50,6 +50,12 @@ def _checkout(source, repository):
     return os.path.join(source, found[0])
 
 
+def _lfs_pointer(data):
+    """What git records for a Git LFS file with this content; the component tree holds the content."""
+    return (f"version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(data).hexdigest()}\n"
+            f"size {len(data)}\n").encode()
+
+
 def _unchanged(checkout, listing):
     """Refuse a component tree whose files are not those of the commit; an earlier test run could have edited it.
     Further files, such as generated ones, are not looked for."""
@@ -69,7 +75,7 @@ def _unchanged(checkout, listing):
                 data = None
         except OSError as error:
             raise FixError(f"refused: the component tree lacks {name}: {error.strerror}")
-        if data is None or _blob_id(data) != blob:
+        if data is None or blob not in (_blob_id(data), _blob_id(_lfs_pointer(data))):
             raise FixError(f"refused: {name} in the component tree differs from the commit it was made from")
 
 

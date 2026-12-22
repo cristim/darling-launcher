@@ -3,6 +3,7 @@
 """tools/darling-component-tree.py against local bare repositories, with a fake cmake and ninja."""
 import contextlib
 import fcntl
+import hashlib
 import importlib.util
 import io
 import json
@@ -82,7 +83,12 @@ elif not os.environ.get("FAKE_NO_TOOLS"):
             pass
         os.chmod(path, 0o755)
 '''
-POINTER = "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 9\n"
+CONTENT = "big file\n"
+
+
+def pointer(content):
+    return (f"version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(content.encode()).hexdigest()}\n"
+            f"size {len(content)}\n")
 
 
 CMAKE = shutil.which("cmake")  # the real one; the tests put a fake before it
@@ -110,6 +116,7 @@ class ComponentTree(unittest.TestCase):
                     "CFLAGS": "-m32", "CXXFLAGS": "-m32", "CPPFLAGS": "-m32", "LDFLAGS": "-m32"}
         for patch in (mock.patch.dict(os.environ, self.env, clear=True),
                       mock.patch.object(tool, "HOST", f"file://{self.host}/"),
+                      mock.patch.object(tool, "MEDIA", f"file://{self.host}/media/"),
                       mock.patch.object(tool, "PROTOCOL", "file"),
                       mock.patch.object(tool.platform, "machine", lambda: "x86_64"),
                       # the machine's own free space must not decide a test
@@ -118,7 +125,8 @@ class ComponentTree(unittest.TestCase):
             self.addCleanup(patch.stop)
 
         self.y = self.repository("darling-y", {"y.c": "int y;\n"})
-        self.x = self.repository("darling-x", {"x.c": "int x;\n", ".gitattributes": "* text eol=crlf\n"},
+        self.x = self.repository("darling-x", {"x.c": "int x;\n", ".gitattributes": "* text eol=crlf\n",
+                                               "a dir/b#.bin": pointer(CONTENT + "x")},
                                  {"deps/y": ("../darling-y.git", self.y),
                                   "deps/other": ("https://github.com/other/o.git", self.y),
                                   "deps/evil": (f"ext::touch {self.ran}", self.y),
@@ -138,7 +146,10 @@ class ComponentTree(unittest.TestCase):
                    for name, module, directory in (("WebKit", "WebKit", "WebKit"), ("Ruby", "ruby", "ruby"),
                                                    ("JavaScriptCore", "WebKit", "JavaScriptCore"),
                                                    ("JavaNativeFoundation", "openjdk", "JavaNativeFoundation"))}
-        self.commit = self.repository("darling", {"src/a.c": "int a;\n", "data.bin": POINTER}, links, headers)
+        self.commit = self.repository("darling", {"src/a.c": "int a;\n", "data.bin": pointer(CONTENT)}, links, headers)
+        self.media = self.host / "media/darlinghq/darling" / self.commit / "data.bin"
+        self.put(self.media, CONTENT)
+        self.put(self.host / "media/darlinghq/darling-x" / self.x / "a dir/b#.bin", CONTENT + "x")
         self.later = self.repository("darling", {"src/a.c": "int later;\n"})
         self.nightly = self.install(self.commit[:10])
         self.tree = self.data / "component-trees" / self.nightly
@@ -222,11 +233,17 @@ class ComponentTree(unittest.TestCase):
         for left_out in ("perl", "python", "swift-system", "x/deps/other", "x/deps/evil", "x/deps/local"):
             self.assertEqual(list((source / "src/external" / left_out).iterdir()), [])
             self.assertIn(f"not fetched: src/external/{left_out}", output)
-        self.assertIn("git-lfs pointer, not downloaded: 'data.bin'", output)
+        self.assertEqual((source / "data.bin").read_text(), CONTENT)
+        self.assertEqual((source / "src/external/x/a dir/b#.bin").read_text(), CONTENT + "x")
+        self.assertFalse((self.tree / "lfs").exists())
         self.assertFalse(self.ran.exists())
         # what darling-verify-build checks before it builds
         checkout = patched._checkout(str(source), "darlinghq/darling-x")
-        patched._unchanged(checkout, self.git(self.root / "work/darling-x", "ls-tree", "-r", "-z", self.x))
+        listing = self.git(self.root / "work/darling-x", "ls-tree", "-r", "-z", self.x)
+        patched._unchanged(checkout, listing)
+        (source / "src/external/x/a dir/b#.bin").write_text(CONTENT + "y")
+        with self.assertRaisesRegex(tool.FixError, "differs from the commit"):
+            patched._unchanged(checkout, listing)
         build = str(self.tree / "build")
         configure, ninja = self.calls()
         self.assertIn("-DSWIFT_TOOLCHAIN=OFF", configure[1])
@@ -280,6 +297,22 @@ class ComponentTree(unittest.TestCase):
         status, output = self.run_tool()
         self.assertIn("already complete", output)
         self.assertEqual((status, len(self.calls())), (0, calls))
+
+    def test_refuses_lfs_content_that_the_pointer_does_not_name(self):
+        for content in (CONTENT[:-1], CONTENT + "x", CONTENT.upper()):
+            with self.subTest(content):
+                self.media.write_text(content)
+                self.refused("refused the content of 'data.bin'")
+        self.media.unlink()
+        self.refused("cannot fetch the content of 'data.bin'")
+        self.assertEqual(self.calls(), [])
+        self.put(self.media, CONTENT)
+        self.assertEqual(self.run_tool()[0], 0)
+
+    def test_refuses_an_lfs_pointer_of_an_unknown_form(self):
+        commit = self.repository("darling", {"odd.bin": pointer(CONTENT).replace("oid", "ext-0-a sha256:0\noid")})
+        self.put(self.host / "media/darlinghq/darling" / commit / "data.bin", CONTENT)
+        self.refused("'odd.bin' is a Git LFS pointer of an unknown form", nightly=self.install(commit[:10]))
 
     def test_finishes_removing_the_git_data_on_a_later_run(self):
         with mock.patch.object(tool.shutil, "rmtree", side_effect=OSError("killed")):
