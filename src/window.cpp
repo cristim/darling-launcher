@@ -199,13 +199,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     add("Create prefix", [this] { openRuntimeBuilder(); });
     add("Initialize selected prefix", [this] {
         QString path = prefix->text();
-        QString mounted = QFileInfo(volume->text()).canonicalFilePath();
-        if (!mounted.isEmpty() && QDir::cleanPath(path).startsWith(mounted + '/')) {
-            QMessageBox::warning(this, "Prefix", "The prefix cannot be inside the selected source volume."); return;
-        }
-        if (!QDir::isAbsolutePath(path) || path == "/" || QFileInfo(path).isSymLink() || !QDir().mkpath(path)) {
-            QMessageBox::warning(this, "Prefix", "Choose an absolute, writable prefix path."); return;
-        }
+        if (const QString why = PrefixInit::prefixError(path, volume->text()); !why.isEmpty()) { QMessageBox::warning(this, "Prefix", why); return; }
         // Only a nightly gets a time limit and a shutdown: another runtime may run as root, which cannot be killed from here.
         if (NightlyRuntime::id(darling->text()).isEmpty()) runCommand("Initialize prefix", {"shell", "/usr/bin/true"});
         else startPrefixInit(darling->text(), runtimeRoot->text(), path, [this] { load(); });
@@ -883,7 +877,7 @@ void Window::selectRuntime(const QString &launcher, const QString &installRoot) 
     if (!QDir().mkpath(target)) { updateRuntimeChoices(); QMessageBox::warning(this, "Prefix", "Cannot create " + target); return; }
     const auto publish = [this, launcher, installRoot, target] {
         prefix->setText(target); darling->setText(launcher); runtimeRoot->setText(installRoot);
-        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", target); settings.setValue("darling", launcher); settings.setValue("runtimeRoot", installRoot); settings.setValue("darlingAdopted", true);
+        NightlyRuntime::saveSelection(launcher, installRoot, target);
         LauncherLog::write("app", "selected Darling " + launcher + " with prefix " + target);
         if (setupBanner) setupBanner->hide();
         load(); importQueued();

@@ -19,6 +19,8 @@ public:
         int killGraceMs = 5000;
         std::function<void(QProcess *)> kill; // test seam: how the launcher is killed
     };
+    // Why <prefix> cannot be initialized, or empty; creates the folder. <source> is the selected macOS volume.
+    static QString prefixError(const QString &prefix, const QString &source);
     explicit PrefixInit(const Request &request, QObject *parent = nullptr);
     ~PrefixInit() override;
     void start();

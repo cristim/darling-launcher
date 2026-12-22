@@ -58,7 +58,7 @@ private slots:
                 QCOMPARE(entry.kind, LauncherCli::EntryKind::Gui); QCOMPARE(probes, 0); QVERIFY(entry.backend.isEmpty());
             }
         }
-        for (const char *sub : {"nightly list", "libs --help", "langid-import --help", "dyld-cache --help", "deps --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
+        for (const char *sub : {"nightly list", "nightly use <id>", "libs --help", "langid-import --help", "dyld-cache --help", "deps --help"}) QVERIFY(LauncherCli::helpText().contains(sub));
     }
     void nullReasonsDisplayProbe() {
         QTemporaryDir runtime; QVERIFY(runtime.isValid());

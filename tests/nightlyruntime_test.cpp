@@ -2,11 +2,16 @@
 #include "core.h"
 #include "discovery.h"
 #include "launchenv.h"
+#include "nightliescli.h"
 #include "nightly_fixture.h"
 #include "nightlystore.h"
 #include "prefixgate.h"
+#include "prefixstate.h"
 #include "safefs.h"
+#include <QScopeGuard>
+#include <QSettings>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 #include <sys/stat.h>
 
@@ -18,7 +23,162 @@ class NightlyRuntimeTest : public QObject {
         env.insert("DARLING_ROOTLESS", "1"); env.insert("DARLING_NONROOT", "1"); env.insert("DARLING_INSTALL_PREFIX", "/stale"); env.insert("PATH", "/usr/bin:/bin");
         return env;
     }
+    // Returns the exit code of `nightly use <args>`, with both streams in *output.
+    static int use(const QStringList &args, QString *output) {
+        output->clear();
+        QTextStream stream(output);
+        // The host's own processes stay out of the running check.
+        const PrefixState::ProcFs real = PrefixState::systemProcFs();
+        const auto restore = qScopeGuard([&] { PrefixState::systemProcFs() = real; });
+        PrefixState::systemProcFs().procRoot = QDir::homePath() + "/proc";
+        QDir().mkpath(PrefixState::systemProcFs().procRoot);
+        return nightliesMainAt({}, QStringList{"use"} + args, stream, stream);
+    }
+    static QStringList selection() {
+        QSettings settings("cristim", "darling-launcher");
+        settings.sync();
+        return {settings.value("prefix").toString(), settings.value("darling").toString(), settings.value("runtimeRoot").toString()};
+    }
+    static QByteArray contents(const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
 private slots:
+    void useSelectsANightlyAndInitializesItsPrefix_data() {
+        QTest::addColumn<bool>("named");
+        QTest::newRow("shared") << false;
+        QTest::newRow("new-folder") << true;
+    }
+    void useSelectsANightlyAndInitializesItsPrefix() {
+        QFETCH(bool, named);
+        QSettings("cristim", "darling-launcher").clear();
+        const QString launcher = makeNightly(fakeDarling("exit 0"));
+        const QString prefix = named ? QDir::homePath() + "/new" : NightlyRuntime::sharedPrefix();
+        QStringList args{kNightlyId, "--json"};
+        if (named) args << "--prefix" << prefix + "/";
+        QString output;
+        QVERIFY2(use(args, &output) == 0, qPrintable(output));
+        QVERIFY2(output.contains("\"ok\":true") && output.contains("DPREFIX='" + prefix + "' DARLING_ROOTLESS=1 '" + launcher + "' shutdown"), qPrintable(output));
+        QCOMPARE(selection(), QStringList({prefix, launcher, QFileInfo(QFileInfo(launcher).absolutePath()).absolutePath()}));
+        QVERIFY(QSettings("cristim", "darling-launcher").value("darlingAdopted").toBool());
+        QCOMPARE(contents(prefix + ".calls"), QByteArray("status rootless=1 nonroot=unset\nshell rootless=1 nonroot=unset\n"));
+    }
+    void useRefusesAndKeepsTheSelection_data() {
+        QTest::addColumn<QString>("how"); QTest::addColumn<QString>("expected");
+        QTest::newRow("running") << "running" << "running or starting";
+        QTest::newRow("current-running") << "current" << "running or starting";
+        QTest::newRow("starting") << "starting" << "running or starting";
+        QTest::newRow("unfinished-update") << "journal" << "did not finish";
+        QTest::newRow("another-runtime") << "recorded" << "Prefix needs update";
+        QTest::newRow("locked") << "locked" << "the launcher is changing this prefix";
+        QTest::newRow("relative") << "relative" << "absolute";
+        QTest::newRow("in-the-source") << "volume" << "source volume";
+        QTest::newRow("in-a-runtime") << "runtime" << "inside the runtimes folder";
+        QTest::newRow("link-into-the-runtimes") << "runtime-link" << "inside the runtimes folder";
+        QTest::newRow("not-installed") << "missing" << "is not installed";
+        QTest::newRow("status-refuses") << "status" << "instead of rootless";
+    }
+    void useRefusesAndKeepsTheSelection() {
+        QFETCH(QString, how); QFETCH(QString, expected);
+        const QByteArray status = how == "status" ? QByteArray(kStatusOk).replace("rootless", "setuid") : QByteArray(kStatusOk);
+        makeNightly(fakeDarling("exit 0", status));
+        const QString home = QDir::homePath(), prefix = home + "/p", other = home + "/other", id = how == "missing" ? "nightly-20261222-abcdefabcd" : kNightlyId;
+        QVERIFY(QDir().mkpath(prefix));
+        QSettings("cristim", "darling-launcher").clear();
+        QSettings("cristim", "darling-launcher").setValue("prefix", other);
+        QString why, target = how == "relative" ? QString("p") : prefix, stop;
+        const QString launcher = NightlyRuntime::launcherPath(home + "/.darling-launcher/runtimes/" + id);
+        if (how == "running") stop = "DPREFIX='" + prefix + "' DARLING_ROOTLESS=1 '" + launcher + "' shutdown";
+        if (how == "current") {
+            QVERIFY(NightlyRuntime::recordRuntime("/usr/local/bin/darling", other, &why));
+            stop = "DPREFIX='" + other + "' '/usr/local/bin/darling' shutdown";
+        }
+        if (how == "runtime") target = home + "/.darling-launcher/runtimes/nightly-20261222-abcdefabcd/p";
+        if (how == "runtime-link") {
+            QVERIFY(QFile::link(home + "/.darling-launcher/runtimes", home + "/link"));
+            target = home + "/link/new/p";
+        }
+        SafeFs::Fd lock;
+        if (how == "running") QVERIFY(writeFile(prefix + "/.init.pid", "x"));
+        if (how == "current") QVERIFY(writeFile(other + "/.init.pid", "x"));
+        if (how == "starting")
+            QVERIFY(writeFile(home + "/proc/7/comm", "darling\n") && writeFile(home + "/proc/7/environ", "DPREFIX=" + prefix.toUtf8()));
+        if (how == "journal") QVERIFY(QDir().mkpath(prefix + "/private/etc") && writeFile(prefix + "/.darling-launcher/updates/1/journal.json", "{\"state\":\"applying\"}")
+                                      && NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(home + "/.darling-launcher/runtimes/" + id), prefix, &why));
+        if (how == "recorded") QVERIFY(QDir().mkpath(prefix + "/private/etc") && NightlyRuntime::recordRuntime("/usr/local/bin/darling", prefix, &why));
+        if (how == "locked") {
+            lock.fd = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &why);
+            QVERIFY(lock.fd >= 0);
+        }
+        if (how == "volume") QSettings("cristim", "darling-launcher").setValue("volume", home);
+        const QStringList before = selection();
+        QString output;
+        QCOMPARE(use({id, "--prefix", target}, &output), 3);
+        QVERIFY2(output.contains(expected) && output.contains(stop), qPrintable(output));
+        if (how.startsWith("runtime")) QVERIFY(!QFileInfo::exists(target));
+        QCOMPARE(selection(), before);
+        QVERIFY(!contents(prefix + ".calls").contains("shell"));
+    }
+    void useReportsAFailedInitializationAndKeepsTheSelection() {
+        makeNightly(fakeDarling("exit 7"));
+        const QStringList before = selection();
+        QString output;
+        QCOMPARE(use({kNightlyId, "--json"}, &output), 3);
+        QVERIFY2(output.contains("\"code\":\"init-failed\"") && output.contains("exit 7"), qPrintable(output));
+        QCOMPARE(selection(), before);
+    }
+    void useLetsOnlyOneRunAtATime() {
+        makeNightly(fakeDarling("sleep 1"));
+        makeNightly(fakeDarling("exit 0"), "nightly-20261222-abcdefabcd");
+        const QString prefix = QDir::homePath() + "/p";
+        int second = -1;
+        QString output, refusal;
+        QTimer::singleShot(200, this, [&] { second = use({"nightly-20261222-abcdefabcd", "--prefix", prefix}, &refusal); });
+        QVERIFY2(use({kNightlyId, "--prefix", prefix}, &output) == 0, qPrintable(output));
+        QCOMPARE(second, 3);
+        QVERIFY2(refusal.contains("Another `nightly use` is running"), qPrintable(refusal));
+    }
+    void useShutsThePrefixDownOnASignal_data() {
+        QTest::addColumn<QByteArray>("signal");
+        QTest::newRow("ctrl-c") << QByteArray("INT");
+        QTest::newRow("term") << QByteArray("TERM");
+    }
+    void useShutsThePrefixDownOnASignal() {
+        QFETCH(QByteArray, signal);
+        // $PPID is this process, which runs `use`.
+        makeNightly(fakeDarling("if [ \"$1\" = shell ]; then kill -" + signal + " $PPID; exec sleep 30; fi"));
+        const QStringList before = selection();
+        const QString prefix = QDir::homePath() + "/p";
+        QString output;
+        QCOMPARE(use({kNightlyId, "--prefix", prefix}, &output), 3);
+        QVERIFY2(output.contains("cancelled"), qPrintable(output));
+        QVERIFY(contents(prefix + ".calls").contains("shutdown "));
+        QCOMPARE(selection(), before);
+    }
+    void useReportsAChoiceItCannotSave() {
+        makeNightly(fakeDarling("exit 0"));
+        QSettings settings("cristim", "darling-launcher");
+        settings.clear();
+        settings.sync();
+        const QString file = settings.fileName();
+        QFile::remove(file);
+        QVERIFY(QDir().mkpath(file)); // a folder where the settings file goes
+        const auto restore = qScopeGuard([&] {
+            QDir().rmdir(file);
+            QSettings("cristim", "darling-launcher").clear();
+        });
+        QString output;
+        QCOMPARE(use({kNightlyId, "--json"}, &output), 4);
+        QVERIFY2(output.contains("\"code\":\"not-saved\""), qPrintable(output));
+    }
+    void useNeedsOneNightlyId() {
+        QString output;
+        for (const QStringList &args : {QStringList{}, {"nightly-1"}, {"../x"}, {kNightlyId, "--prefix"}, {kNightlyId, "--yes"}, {""}}) {
+            QCOMPARE(use(args, &output), 2);
+            QVERIFY2(output.contains("usage: darling-launcher nightly use"), qPrintable(output));
+        }
+        QVERIFY(!QFileInfo::exists(NightlyRuntime::sharedPrefix()));
+    }
     void init() {
         const QString dir = home.path() + "/" + QTest::currentTestFunction() + (QTest::currentDataTag() ? QTest::currentDataTag() : "");
         QVERIFY(QDir().mkpath(dir)); qputenv("HOME", dir.toUtf8()); qputenv("XDG_CONFIG_HOME", (dir + "/config").toUtf8());

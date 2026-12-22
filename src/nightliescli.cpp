@@ -1,12 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightliescli.h"
+#include "core.h"
+#include "discovery.h"
 #include "nightlyinstall.h"
+#include "nightlyruntime.h"
 #include "nightlystore.h"
+#include "prefixinit.h"
+#include "prefixstate.h"
+#include "safefs.h"
 #include <QCoreApplication>
+#include <QDir>
+#include <QEventLoop>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSettings>
 #include <QSysInfo>
+#include <QTimer>
+#include <csignal>
 #include <functional>
 
 namespace NightlyCli {
@@ -74,6 +85,80 @@ int listVerb(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTe
     return finish(json, 0, {}, {}, {{"builds", array}, {"signed", false}, {"unrecognised", unrecognised}}, out, err);
 }
 
+const char *const kUseUsage = "usage: darling-launcher nightly use <id> [--prefix DIR] [--json]";
+
+// The command that stops what runs in <prefix>: with the launcher recorded for it, else <fallback>.
+QString stopCommand(const QString &prefix, const QString &fallback) {
+    QString launcher = NightlyRuntime::recordedLauncher(prefix);
+    if (launcher.isEmpty()) launcher = fallback;
+    const QString mode = NightlyRuntime::id(launcher).isEmpty() ? "" : "DARLING_ROOTLESS=1 ";
+    return "DPREFIX=" + LauncherCore::shellQuote(prefix) + ' ' + mode + LauncherCore::shellQuote(launcher) + " shutdown";
+}
+
+volatile std::sig_atomic_t stopRequested = 0;
+
+// What picking a nightly in the GUI does: initialize the prefix, and only then save the choice. Without --prefix the
+// prefix all nightlies share.
+int useVerb(QStringList args, QTextStream &out, QTextStream &err) {
+    const bool json = args.removeOne("--json");
+    QString prefix = NightlyRuntime::sharedPrefix();
+    if (const int at = args.indexOf("--prefix"); at >= 0 && at + 1 < args.size()) {
+        args.removeAt(at);
+        prefix = QDir::cleanPath(args.takeAt(at));
+    }
+    const QString dataRoot = LauncherDiscovery::dataRoot();
+    const QString id = args.value(0), dir = dataRoot + "/runtimes/" + id, launcher = NightlyRuntime::launcherPath(dir);
+    if (args.size() != 1 || id.isEmpty() || NightlyRuntime::id(launcher) != id) return finish(json, 2, "invalid-input", kUseUsage, {}, out, err);
+    const auto refuse = [&](const QString &why) { return finish(json, 3, "refused", why, {}, out, err); };
+    if (const QString broken = NightlyRuntime::error(launcher); !broken.isEmpty()) return refuse(broken);
+    // One at a time: two could otherwise initialize one new prefix with different nightlies.
+    QString why;
+    bool busy = false;
+    const SafeFs::Fd lock(SafeFs::lockFile(dataRoot, "runtimes/.use.lock", 0700, &why, &busy));
+    if (lock.fd < 0) return refuse(busy ? "Another `nightly use` is running. Try again when it has finished." : why);
+    const QSettings settings("cristim", "darling-launcher");
+    // The GUI does not switch away from a prefix it has processes in, and nothing is initialized under a running one.
+    QString current = settings.value("prefix").toString();
+    if (current.isEmpty()) current = LauncherDiscovery::managedPrefix(dataRoot);
+    for (const QString &used : {current, prefix}) {
+        if (!PrefixState::runningOrStarting(used, PrefixState::systemProcFs(), &why)) continue;
+        const QString saved = used == current ? settings.value("darling").toString() : QString();
+        return refuse("The prefix " + used + " is running or starting: " + why + ". Stop it first: " + stopCommand(used, saved.isEmpty() ? launcher : saved));
+    }
+    if (const QString unusable = PrefixInit::prefixError(prefix, settings.value("volume").toString()); !unusable.isEmpty()) return refuse(unusable);
+    const QString installRoot = NightlyRuntime::installRoot(dir);
+    PrefixInit task({launcher, installRoot, prefix});
+    QEventLoop loop;
+    bool ok = false, started = false;
+    QString message;
+    QObject::connect(&task, &PrefixInit::progress, &loop, [&](const QString &text) {
+        started = true;
+        if (!json) err << text << Qt::endl;
+    });
+    QObject::connect(&task, &PrefixInit::finished, &loop, [&](bool success, const QString &text) {
+        ok = success;
+        message = text;
+        loop.quit();
+    });
+    // Ctrl-C cancels, so that the prefix is shut down before this ends.
+    stopRequested = 0;
+    const auto interrupt = [](int) { stopRequested = 1; };
+    const auto previousInt = std::signal(SIGINT, interrupt), previousTerm = std::signal(SIGTERM, interrupt);
+    QTimer poll;
+    QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (stopRequested) task.cancel(); });
+    poll.start(100);
+    task.start();
+    if (task.isRunning()) loop.exec();
+    std::signal(SIGINT, previousInt);
+    std::signal(SIGTERM, previousTerm);
+    if (!ok) return finish(json, 3, started ? "init-failed" : "refused", message, {}, out, err);
+    if (!NightlyRuntime::saveSelection(launcher, installRoot, prefix))
+        return finish(json, 4, "not-saved", "The prefix " + prefix + " is ready, but the launcher settings cannot be written.", {}, out, err);
+    const QString stop = stopCommand(prefix, launcher);
+    if (!json) out << "Selected " << id << " (unsigned) with the prefix " << prefix << "\nStop it with: " << stop << '\n';
+    return finish(json, 0, {}, {}, {{"id", id}, {"prefix", prefix}, {"launcher", launcher}, {"stop", stop}}, out, err);
+}
+
 struct Verb {
     const char *name;
     std::function<int(const QStringList &, QTextStream &, QTextStream &)> run;
@@ -85,6 +170,7 @@ int nightliesMainAt(const QUrl &baseUrl, const QStringList &args, QTextStream &o
     const Verb verbs[] = {
         {"list", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return listVerb(baseUrl, a, o, e); }, kListUsage},
         {"install", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return nightlyInstallMain(a, o, e, baseUrl); }, NIGHTLY_INSTALL_USAGE},
+        {"use", useVerb, kUseUsage},
         {"installed", nightlyInstalledVerb, "usage: darling-launcher nightly installed [--json]"},
         {"remove", nightlyRemoveVerb, "usage: darling-launcher nightly remove <id> --yes [--json]"},
     };

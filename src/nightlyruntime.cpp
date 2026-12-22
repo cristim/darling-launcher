@@ -14,6 +14,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSettings>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -80,18 +81,32 @@ QString PrefixUpdate::message(const QString &prefix) const {
            + ". Nothing was started. " + (from == "unknown" ? QString("Initialize") : "Select " + from + " again, or initialize") + " another, empty folder.";
 }
 
+QString recordedLauncher(const QString &prefix) {
+    QFile record(recordPath(prefix));
+    return record.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(record.readAll()).object().value("launcher").toString() : QString();
+}
+
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
     // A missing, empty or never initialized prefix has nothing to update, whatever is recorded.
     if (!PrefixState::initialized(prefix)) return {};
     const auto version = [](const QString &runtime) { return id(runtime).isEmpty() ? runtime : id(runtime); };
-    QFile record(recordPath(prefix));
-    const bool recorded = record.exists();
-    const QString last = record.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(record.readAll()).object().value("launcher").toString() : QString();
+    const bool recorded = QFileInfo::exists(recordPath(prefix));
+    const QString last = recordedLauncher(prefix);
     if (!last.isEmpty())
         return last == launcher || (id(last).isEmpty() && id(launcher).isEmpty()) ? PrefixUpdate{} : PrefixUpdate{version(last), version(launcher)};
     // A damaged record is unknown too.
     if (recorded || !id(launcher).isEmpty()) return {"unknown", version(launcher)};
     return {};
+}
+
+bool saveSelection(const QString &launcher, const QString &installRoot, const QString &prefix) {
+    QSettings settings("cristim", "darling-launcher");
+    settings.setValue("prefix", prefix);
+    settings.setValue("darling", launcher);
+    settings.setValue("runtimeRoot", installRoot);
+    settings.setValue("darlingAdopted", true);
+    settings.sync();
+    return settings.status() == QSettings::NoError;
 }
 
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error) {

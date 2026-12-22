@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "prefixinit.h"
+#include "core.h"
+#include "discovery.h"
 #include "launchenv.h"
 #include "nightlyruntime.h"
 #include "prefixgate.h"
@@ -25,6 +27,24 @@ qint64 serverOf(const QString &prefix, const QString &procRoot) {
     return 0;
 }
 QString tail(const QByteArray &output) { return QString::fromLocal8Bit(output).trimmed().right(2000); }
+}
+
+QString PrefixInit::prefixError(const QString &prefix, const QString &source) {
+    const QString mounted = QFileInfo(source).canonicalFilePath();
+    if (!mounted.isEmpty() && QDir::cleanPath(prefix).startsWith(mounted + '/')) return "The prefix cannot be inside the selected source volume.";
+    const QString unusable = "Choose an absolute, writable prefix path.";
+    if (!QDir::isAbsolutePath(prefix) || prefix == "/" || QFileInfo(prefix).isSymLink()) return unusable;
+    // Removing a nightly deletes its folder, so no prefix may live in there. What does not exist yet has no links to follow.
+    QString existing = prefix, rest;
+    while (!QFileInfo::exists(existing) && existing != "/") {
+        rest.prepend('/' + QFileInfo(existing).fileName());
+        existing = QFileInfo(existing).path();
+    }
+    const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes", real = QDir::cleanPath(QFileInfo(existing).canonicalFilePath() + rest);
+    const QString realRuntimes = QFileInfo(runtimes).canonicalFilePath();
+    if (!realRuntimes.isEmpty() && LauncherCore::within(real, realRuntimes))
+        return "The prefix cannot be inside the runtimes folder: removing a nightly would delete it.";
+    return QDir().mkpath(prefix) ? QString() : unusable;
 }
 
 PrefixInit::PrefixInit(const Request &request, QObject *parent) : QObject(parent), request(request) {

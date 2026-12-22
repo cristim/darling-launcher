@@ -58,6 +58,8 @@ QList<PrefixCheck> checkPrefix(const QString &launcher, const QString &runtimeRo
 QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix);
 // Shared path/IO helpers (also used by the library import code).
 bool fail(QString *error, const QString &message);
+// <value> as one word of a shell command.
+QString shellQuote(QString value);
 bool confinedRelative(const QString &path);
 bool within(const QString &child, const QString &root);
 bool writeJsonAtomic(const QString &path, const QJsonObject &object, QString *error);

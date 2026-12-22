@@ -57,13 +57,14 @@ bool writeJsonAtomic(const QString &path, const QJsonObject &object, QString *er
     if (!file.commit()) return fail(error, file.errorString());
     return true;
 }
+QString shellQuote(QString value) { value.replace("'", "'\\''"); return "'" + value + "'"; }
 }
 
 namespace {
 using LauncherCore::fail;
 using LauncherCore::confinedRelative;
 using LauncherCore::within;
-QString shellQuote(QString value) { value.replace("'", "'\\''"); return "'" + value + "'"; }
+using LauncherCore::shellQuote;
 
 // Appended to a refusal: an earlier import may have left a copy that hides the runtime's own.
 QString shadowNote(const QString &tree, const QString &prefix, const QString &rel) {
