@@ -102,6 +102,10 @@ is refused. All apps are checked again right before each session starts, since t
 waited at the gate: on a difference nothing more is started and the apps not yet run are `INVALID`
 with the reason. An app whose file differs after its session is `INVALID` too.
 
+The install is identified by the path and SHA-256 of its `bin/darling`, and for an installed nightly by the
+`version` (its id) and `commit` of its receipt. The run never asks the binary: anything but `status` sets up or
+changes `DPREFIX`, or `~/.darling` without one, and older builds do not know `status`.
+
 Results:
 
 - Run state: `waiting` (with the reason), `running`, `done`, `invalid` (finished,

@@ -165,7 +165,7 @@ class TeardownTest(unittest.TestCase):
         neighbour = self.start("mldr", env=dict(os.environ, DPREFIX=str(self.other)))
         env, log = self.fake(server=server)
         got = self.teardown(env, job)
-        self.assertEqual(log.read_text(), "shutdown\n")
+        self.assertEqual(log.read_text(), f"{self.slot}\tshutdown\n")
         self.assertEqual((got["shutdown_rc"], got["shutdown_skipped"], got["survivors"], got["unclear"]), (0, None, [], []))
         self.assertIn(child, got["leftovers"])
         self.assertIsNone(neighbour.poll())

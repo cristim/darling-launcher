@@ -221,7 +221,7 @@ class SupervisorTest(test_job.Fixture):
         newcomer.stdout.readline()
         state = self.ended(run)
         self.assertIsNone(newcomer.poll(), state["teardown"])
-        self.assertNotIn("shutdown", self.calls.read_text())
+        self.assertNotIn("shutdown", self.called())
         self.assertIn("another run's darlingserver", state["teardown"][0]["shutdown_skipped"])
 
     def test_no_gate_means_nothing_starts(self):

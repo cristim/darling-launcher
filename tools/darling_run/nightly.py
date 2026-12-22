@@ -37,6 +37,20 @@ def locate(dirs, launcher):
     return None, None
 
 
+def identity(dirs, launcher):
+    """{"version": id, "commit": commit} of a nightly whose receipt matches its folder, else {}. Read from the files:
+    running the launcher to ask would set up, or change, a prefix."""
+    nightly, data = locate(dirs, launcher)
+    if not nightly:
+        return {}
+    try:
+        receipt = json.loads(Path(data, "runtimes", nightly, "nightly-receipt.json").read_bytes()[:1 << 20])
+        date, commit = receipt["date"], receipt["commit"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+    return {"version": nightly, "commit": commit} if nightly == f"nightly-{date}-{commit}" else {}
+
+
 def check(dirs, launcher):
     """Refuses a deleted, half-installed or too old nightly; does nothing for another runtime."""
     nightly = locate(dirs, launcher)[0]

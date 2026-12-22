@@ -116,9 +116,10 @@ class Job:
 
     def _arms(self):
         nightly.check(self.data_dirs, self.darling)  # before anything runs it
-        version = subprocess.run([self.darling, "--version"], env=self.env, capture_output=True, timeout=30).stdout
+        # Never ask the launcher itself: anything but `status` works on DPREFIX, or ~/.darling without one, and an
+        # older build would run even `status` in a guest.
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
-                                 "version": evidence.clean(version.decode("utf-8", "replace").partition("\n")[0])}
+                                 **nightly.identity(self.data_dirs, self.darling)}
         for index, arm in enumerate(self.req["arms"]):
             if self._stop():
                 return

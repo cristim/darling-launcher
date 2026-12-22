@@ -3,7 +3,7 @@
 fake darlingserver behind, as the real one does, which `shutdown` kills.
 
 /Volumes/SystemRoot is stripped from the arguments and the spec (into SPEC.host).
-FAKE_DARLING_LOG, if set, gets one line per call.
+FAKE_DARLING_LOG, if set, gets one line per call: DPREFIX ("-" when unset), a tab and the arguments.
 """
 import os
 import signal
@@ -41,12 +41,9 @@ def main(argv):
     log = os.environ.get("FAKE_DARLING_LOG")
     if log:
         with open(log, "a") as f:
-            f.write(" ".join(argv) + "\n")
+            f.write(os.environ.get("DPREFIX", "-") + "\t" + " ".join(argv) + "\n")
     if argv == ["shutdown"]:
         stop_server()
-        return 0
-    if argv == ["--version"]:
-        print("fake darling")
         return 0
     if len(argv) == 4 and argv[:2] == ["shell", "/bin/bash"]:
         script, spec = (a.removeprefix(ROOT) for a in argv[2:])

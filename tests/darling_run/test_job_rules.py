@@ -108,7 +108,7 @@ class JobRulesTest(test_job.Fixture):
                 run, _ = self.create([("a", "true", {})], display={"mode": "headless", "screenshots": True})
                 gate = SimpleNamespace(gone=lambda: bool(lost), why="the gate is gone")
                 state = job.Job(self.config, run, os.environ, gate).run()
-                self.assertNotIn("shell", self.calls.read_text())
+                self.assertNotIn("\tshell", self.called())
                 self.assertEqual((state["state"], state["teardown"]), ("failed", []))
                 self.assertIn(why, state["arms"][0]["apps"][0]["invalid_reason"])
                 if newcomers:
@@ -147,7 +147,7 @@ class JobRulesTest(test_job.Fixture):
                     running = job.Job(self.config, run, os.environ)
                     stop = run.request_cancel if how == "cancel" else lambda: running.on_signal(signal.SIGTERM, None)
                     state = running.run()
-                    self.assertNotIn("shell", self.calls.read_text())
+                    self.assertNotIn("\tshell", self.called())
                     self.assertEqual((state["state"], state["teardown"]), ("cancelled", []))
 
     def test_an_adopted_server_is_reaped_after_the_session(self):

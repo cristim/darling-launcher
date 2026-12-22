@@ -45,6 +45,10 @@ class Fixture(unittest.TestCase):
         ctypes.CDLL(None).prctl(teardown.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
         teardown.reap_orphans()
 
+    def called(self):
+        """The fake darling's calls; none yet is an empty list."""
+        return self.calls.read_text() if self.calls.exists() else ""
+
     def script(self, name, body):
         path = Path(self.top, name)
         path.write_text(f"#!/bin/bash\n{body}\n")
@@ -100,6 +104,16 @@ class NightlyRunTest(Fixture):
         self.assertFalse(self.calls.exists())
 
 
+    def test_the_install_is_identified_by_its_receipt(self):
+        install = self.nightly("nightly-20261221-0123456789")
+        receipt = Path(install).parents[1] / "nightly-receipt.json"
+        receipt.write_text(json.dumps({"date": "20261221", "commit": "0123456789"}))
+        said = self.run_on(install)["install"]
+        self.assertEqual((said["version"], said["commit"]), ("nightly-20261221-0123456789", "0123456789"))
+        receipt.write_text(json.dumps({"date": "20261221", "commit": "ffffffffff"}))  # not this folder's
+        self.assertNotIn("version", self.run_on(install)["install"])
+
+
 class JobTest(Fixture):
     def job(self, apps, **more):
         run, fd = rundir.create(self.config.data_dir, request.validate(self.raw(apps, **more), self.config))
@@ -130,6 +144,15 @@ class JobTest(Fixture):
         self.assertEqual((new["say"]["status"], base["slow"]["invalid_reason"]), ("unverified", "expect pattern too slow"))
         self.assertEqual(state["arms"][1]["overrides"][0]["path"], lib + "/a.dylib")
         self.assertEqual(len(state["teardown"]), 2)  # one shared session per arm
+
+    def test_the_install_is_never_run_without_the_slot(self):
+        """Any other call of a real launcher sets up or changes DPREFIX, or ~/.darling without one."""
+        state = self.job([("a", "true", {})], arms=[{"name": "x"}, {"name": "y", "session": "per_app"}]).run()
+        self.assertEqual(state["state"], "done", state)
+        calls = [line.split("\t") for line in self.calls.read_text().splitlines()]
+        self.assertEqual({prefix for prefix, _ in calls}, {self.top + "/slots/one/dprefix"}, calls)
+        self.assertEqual({argv.split()[0] for _, argv in calls}, {"shell", "shutdown"}, calls)
+        self.assertNotIn("version", state["install"])
 
     def test_per_app_sessions_and_invalid_arm(self):
         os.symlink("gone", self.top + "/over/fw/dangling")
@@ -172,7 +195,7 @@ class JobTest(Fixture):
             state = running.run()
         self.assertEqual((state["state"], state["teardown"]), ("failed", []))
         self.assertIn("prefix busy: darlingserver pid 42", self.apps_of(state)["a"]["invalid_reason"])
-        self.assertNotIn("shutdown", self.calls.read_text())
+        self.assertNotIn("shutdown", self.called())
 
     def test_floor_before_start_and_before_a_later_arm(self):
         for readings, expected in ((["disk low"], "failed"), ([None, "disk low"], "partial")):
@@ -247,21 +270,21 @@ class JobTest(Fixture):
 
         state = self.job([pinned("a", "true"), pinned("b", "exit 0")]).run()
         self.assertEqual([app["status"] for app in state["arms"][0]["apps"]], ["exited", "exited"])
-        self.calls.unlink()
+        self.calls.unlink(missing_ok=True)
         running = self.job([pinned("a", "true"), pinned("b", "exit 0")], arms=[{"name": "x", "session": "per_app"}])
         self.script("apps/b", "exit 1")  # changed between submission and start
         state = running.run()
         self.assertEqual((state["state"], state["teardown"]), ("failed", []))
         for app in state["arms"][0]["apps"]:
             self.assertIn("b: ", app["invalid_reason"])
-        self.assertNotIn("shell", self.calls.read_text())
+        self.assertNotIn("\tshell", self.called())
 
     def test_a_cancel_that_arrives_while_the_exes_are_hashed_starts_nothing(self):
         running = self.job([("a", "true", {"sha256": hashlib.sha256(b"#!/bin/bash\ntrue\n").hexdigest()})])
         with patch.object(job.evidence, "changed_file", lambda *_: running.run_dir.request_cancel()):
             state = running.run()
         self.assertEqual((state["state"], state["teardown"]), ("cancelled", []))
-        self.assertNotIn("shell", self.calls.read_text())
+        self.assertNotIn("\tshell", self.called())
 
     def test_an_exe_that_changes_under_a_session_gives_no_result(self):
         later = "true"
@@ -301,7 +324,7 @@ class PrefixGateRunTest(Fixture):
         state = self.run_one()
         self.assertEqual(state["state"], "failed")
         self.assertIn("prefix_update_unfinished", state["arms"][0]["apps"][0]["invalid_reason"])
-        self.assertNotIn("shell", self.calls.read_text())
+        self.assertNotIn("\tshell", self.called())
 
     def test_the_lock_is_held_while_the_guest_starts_and_dropped_after(self):
         slot = self.slot()
