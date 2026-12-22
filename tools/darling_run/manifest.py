@@ -5,6 +5,7 @@ import ctypes
 import errno
 import hashlib
 import json
+import math
 import os
 import stat
 from typing import NamedTuple
@@ -38,6 +39,20 @@ class Entry(NamedTuple):
     target: bytes = b""
     overlay: dict = {}
     extra: dict = {}  # class and needed_by, which only the shipped form needs
+
+
+def _not_json(constant):
+    raise ValueError(constant)
+
+
+def _finite(text):
+    value = float(text)
+    return value if math.isfinite(value) else _not_json(text)
+
+
+def parse_json(data):
+    """JSON as the C++ parser takes it: UTF-8, with or without a byte order mark, and no number that is not finite."""
+    return json.loads(data.decode("utf-8-sig"), parse_constant=_not_json, parse_float=_finite)
 
 
 def _escaped(raw):
@@ -95,6 +110,8 @@ def _decode(content):
     for key in NUMBERS:
         if not _integer(content.get(key)):
             raise refuse("bad " + key)
+    if not 0 <= content["mode"] < 1 << 32:
+        raise refuse("bad mode")
     path = _unescaped(content.get("path"))
     if path is None or b"\0" in path or any(part in (b"", b".", b"..") for part in path.split(b"/")):
         raise refuse("bad path")
@@ -130,7 +147,7 @@ def load(path):
             if not line.endswith(b"\n"):
                 raise Damaged("Manifest is truncated or damaged")
             try:
-                content = json.loads(line)
+                content = parse_json(line)
             except (ValueError, RecursionError):
                 content = None
             if not isinstance(content, dict):
@@ -138,7 +155,7 @@ def load(path):
             if header:
                 if content.get("format") != FORMAT:
                     raise Damaged("Not a manifest")
-                if content.get("version") != VERSION:
+                if type(content.get("version")) is bool or content.get("version") != VERSION:
                     raise Damaged("Unknown manifest version")
                 if set(content) - {"format", "version"}:
                     raise Damaged("Manifest header has an unknown field")
@@ -146,7 +163,7 @@ def load(path):
             elif "entries" in content:
                 if set(content) - {"entries", "sha256"}:
                     raise Damaged("Manifest trailer has an unknown field")
-                if content["entries"] != len(entries) or content.get("sha256") != body.hexdigest() or handle.read(1):
+                if type(content["entries"]) is bool or content["entries"] != len(entries) or content.get("sha256") != body.hexdigest() or handle.read(1):
                     raise Damaged("Manifest is damaged")
                 return entries
             else:
