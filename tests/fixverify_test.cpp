@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QLockFile>
 #include <QTemporaryDir>
+#include <QTimer>
 #include <QtTest>
 #include <csignal>
 #include <memory>
@@ -35,6 +36,11 @@ bool alive(const QByteArray &pids) {
     for (const QByteArray &pid : pids.split('\n'))
         if (pid.toInt() > 0 && ::kill(pid.toInt(), 0) == 0) return true;
     return false;
+}
+long peakMegabytes() {
+    rusage usage;
+    ::getrusage(RUSAGE_SELF, &usage);
+    return usage.ru_maxrss / 1024;
 }
 bool lockable(const QString &prefix) {
     QString error;
@@ -180,14 +186,30 @@ private slots:
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(!result.verified && result.reason.contains("differ"), qPrintable(result.reason));
     }
-    // Output without a pause must not keep the time limit or the size limit from being applied.
-    // Not `yes`: it prints gigabytes, which all stay in memory once the runner has a bug here.
+    // Output without a pause must not keep the time limit or the size limit from being applied, nor be kept. The
+    // address space limit ends a runner that keeps it; the children inherit at least 1 GB, far more than they map.
     void endlessOutputIsStoppedAtTheLimit() {
-        hook("3", "echo \"dyld: loaded: $lib\"; exec timeout 12 sh -c 'while :; do echo x; done'");
-        options.maxWorkMs = 1000; options.outputLimit = 4096;
+        rlimit unlimited{};
+        QCOMPARE(::getrlimit(RLIMIT_AS, &unlimited), 0);
+        const rlim_t mapped = slurp("/proc/self/statm").split(' ').first().toULongLong() * ::sysconf(_SC_PAGESIZE);
+        QVERIFY(mapped > 0);
+        rlimit capped = unlimited;
+        capped.rlim_cur = qMin(unlimited.rlim_cur, mapped + (rlim_t(1) << 30));
+        QCOMPARE(::setrlimit(RLIMIT_AS, &capped), 0);
+        const auto uncapped = qScopeGuard([&] { ::setrlimit(RLIMIT_AS, &unlimited); });
+        // Whether QProcess::waitForFinished would return depends on gaps in the output; that it runs no events does not.
+        QTimer beat;
+        int beats = 0;
+        QObject::connect(&beat, &QTimer::timeout, &beat, [&] { ++beats; });
+        beat.start(20);
+        hook("3", "echo \"dyld: loaded: $lib\"; echo $$ > \"$T/app.pid\"; echo $$ >> \"$T/pids\"; exec timeout 20 yes");
+        options.maxWorkMs = 3000; options.outputLimit = 4096;
+        const long before = peakMegabytes();
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(!result.verified && result.reason.contains("too much"), qPrintable(result.reason));
-        QVERIFY2(result.runs.value(2).seconds < 11, qPrintable(QString::number(result.runs.value(2).seconds)));
+        QVERIFY2(result.runs.value(2).seconds < 15, qPrintable(QString::number(result.runs.value(2).seconds)));
+        QVERIFY2(peakMegabytes() - before < 100, qPrintable(QString::number(peakMegabytes() - before) + " MB"));
+        QVERIFY(beats > 0);
         clean();
     }
     // The app prints 200 MB while a slow `darling shutdown` is waited for.
@@ -195,11 +217,10 @@ private slots:
         makeNightly(fakeDarling("[ \"$1\" = shutdown ] && [ \"$(cat \"$DPREFIX.t/n\")\" = 3 ] && touch \"$DPREFIX.t/stopping\" && sleep 2\n" + kGuest));
         hook("3", "until [ -e \"$T/stopping\" ]; do sleep 0.05; done; head -c 200000000 /dev/zero; exec sleep 12");
         options.maxWorkMs = 1000;
-        const auto peak = [] { rusage usage; ::getrusage(RUSAGE_SELF, &usage); return usage.ru_maxrss / 1024; };
-        const long before = peak();
+        const long before = peakMegabytes();
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(!result.verified && result.reason.contains("too much"), qPrintable(result.reason));
-        QVERIFY2(peak() - before < 100, qPrintable(QString::number(peak() - before) + " MB"));
+        QVERIFY2(peakMegabytes() - before < 100, qPrintable(QString::number(peakMegabytes() - before) + " MB"));
         clean();
     }
     void aClientThatOutlivesTheShutdownIsKilled() {
