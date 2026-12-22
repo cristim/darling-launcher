@@ -6,7 +6,9 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <csignal>
 #include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -343,6 +345,36 @@ private slots:
         QCOMPARE(get(victim), QByteArray("keep\n"));
         QVERIFY(QFile::link(outside.path(), ws.path() + "/dir"));
         QVERIFY(!readWorkspaceFile(ws.path(), "dir/bashrc", 100, &data, &exists, &error));
+    }
+
+    void workspaceFilesDistinguishAbsentFromUnreachable() {
+        QTemporaryDir ws, outside;
+        QString error;
+        QByteArray data;
+        bool exists = false;
+        QVERIFY(QFile::link(outside.path(), ws.path() + "/dir"));
+        QVERIFY(!readWorkspaceFile(ws.path(), "dir/missing", 8, &data, &exists, &error));
+        QVERIFY(!readWorkspaceFile(ws.path() + "/no-such-workspace", "AGENT.log", 8, &data, &exists, &error));
+    }
+
+    void refusedAppendLeavesNothing() {
+        QTemporaryDir ws;
+        QString error;
+        QVERIFY(!appendWorkspaceFile(ws.path(), "new/AGENT.log", "too long", 4, &error));
+        QVERIFY(!QFileInfo::exists(ws.path() + "/new"));
+        QVERIFY(appendWorkspaceFile(ws.path(), "AGENT.log", "one\n", 100, &error));
+        // A file size limit makes the write stop part way.
+        rlimit before {}, small {};
+        QVERIFY(::getrlimit(RLIMIT_FSIZE, &before) == 0);
+        small = before;
+        small.rlim_cur = 6;
+        const auto handler = ::signal(SIGXFSZ, SIG_IGN);
+        ::setrlimit(RLIMIT_FSIZE, &small);
+        const bool appended = appendWorkspaceFile(ws.path(), "AGENT.log", "two\n", 100, &error);
+        ::setrlimit(RLIMIT_FSIZE, &before);
+        ::signal(SIGXFSZ, handler);
+        QVERIFY(!appended);
+        QCOMPARE(get(ws.path() + "/AGENT.log"), QByteArray("one\n"));
     }
 
     void workspaceFilesAppendAndCap() {

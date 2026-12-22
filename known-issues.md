@@ -73,3 +73,6 @@
 - Agent work could set `.darling-launcher/build-provenance.json` in the imported prefix, which names the Darling
   launcher that is run.
 
+## Agent harvest (src/agentharvest.cpp)
+
+- Agent patches are not scanned for secrets: the user's review of the diff is the only guard.

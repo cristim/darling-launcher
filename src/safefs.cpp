@@ -140,7 +140,8 @@ bool writeFile(const QString &root, const QString &relPath, const QByteArray &da
     return writeStream(root, relPath, fileMode, dirMode, replace, [&](const Sink &sink) { return sink(data); }, error, hooks);
 }
 
-bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error) {
+bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error,
+              bool singleLink) {
     QStringList dirs; QString leaf; bool missing = false;
     *exists = false; data->clear();
     if (!split(relPath, &dirs, &leaf, error)) return false;
@@ -150,6 +151,7 @@ bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByt
     if (file.fd < 0) return errno == ENOENT ? true : fail(error, sysError("Cannot open " + relPath));
     struct stat st;
     if (::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode)) return fail(error, relPath + " is not a regular file");
+    if (singleLink && st.st_nlink != 1) return fail(error, relPath + " has more than one hard link");
     if (st.st_size > maxBytes) return fail(error, relPath + " is too large");
     QByteArray buf(int(st.st_size), Qt::Uninitialized);
     for (qint64 off = 0; off < buf.size();) {

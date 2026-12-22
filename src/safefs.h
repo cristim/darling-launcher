@@ -44,8 +44,10 @@ using Sink = std::function<bool(const QByteArray &data)>;
 using Producer = std::function<bool(const Sink &)>;
 bool writeStream(const QString &root, const QString &relPath, mode_t fileMode, mode_t dirMode, bool replace,
                  const Producer &produce, QString *error, const Hooks &hooks = {});
-// A missing file or directory chain is not an error: *exists is false. A non-regular or oversized file is.
-bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error);
+// A missing file or directory chain is not an error: *exists is false. A non-regular or oversized file is, and with
+// singleLink also one that has another hard link.
+bool readFile(const QString &root, const QString &relPath, qint64 maxBytes, QByteArray *data, bool *exists, QString *error,
+              bool singleLink = false);
 // Renames a file within one directory (replacing the target unless noReplace); the directory is reached without following symlinks.
 bool renameInDir(const QString &root, const QString &dirRelPath, const QString &from, const QString &to, QString *error,
                  bool noReplace = false);

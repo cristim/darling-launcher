@@ -404,27 +404,19 @@ Result patch(const QString &cleanClone, const QString &baseSha, const QString &w
 }
 
 bool readWorkspaceFile(const QString &workspace, const QString &name, qint64 maxBytes, QByteArray *data, bool *exists, QString *error) {
-    data->clear(); *exists = false;
-    struct stat st {};
-    if (::lstat(QFile::encodeName(workspace + '/' + name).constData(), &st) != 0 && errno == ENOENT) return true;
-    qint64 size = 0;
-    Fd file(SafeFs::openRead(workspace, name, &size, error));
-    if (file.fd < 0) return false;
-    if (::fstat(file.fd, &st) != 0 || st.st_nlink != 1) return fail(error, name + " has more than one hard link");
-    if (size > maxBytes) return fail(error, name + " is too large");
-    QByteArray bytes(size, Qt::Uninitialized);
-    if (!SafeFs::preadFull(file.fd, bytes.data(), size, 0)) return fail(error, "Cannot read " + name);
-    *data = bytes; *exists = true;
-    return true;
+    return SafeFs::readFile(workspace, name, maxBytes, data, exists, error, true);
 }
 
 bool appendWorkspaceFile(const QString &workspace, const QString &name, const QByteArray &data, qint64 maxBytes, QString *error) {
+    const QString over = name + " would exceed its size limit";
+    if (data.size() > maxBytes) return fail(error, over); // before anything is created
     qint64 size = 0;
     Fd file(SafeFs::openWrite(workspace, name, 0600, 0700, true, &size, error));
     if (file.fd < 0) return false;
-    if (size + data.size() > maxBytes) return fail(error, name + " would exceed its size limit");
-    if (::fcntl(file.fd, F_SETFL, O_APPEND) != 0 || ::write(file.fd, data.constData(), size_t(data.size())) != data.size())
-        return fail(error, "Cannot append to " + name);
-    return true;
+    if (size + data.size() > maxBytes) return fail(error, over);
+    if (::fcntl(file.fd, F_SETFL, O_APPEND) != 0) return fail(error, "Cannot append to " + name);
+    if (::write(file.fd, data.constData(), size_t(data.size())) == data.size()) return true;
+    const bool restored = ::ftruncate(file.fd, size) == 0;
+    return fail(error, "Cannot append to " + name + (restored ? "" : ", and part of the text stayed in it"));
 }
 }
