@@ -2,6 +2,7 @@
 #include "prefixinit.h"
 #include "launchenv.h"
 #include "nightlyruntime.h"
+#include "prefixstate.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -11,15 +12,13 @@
 namespace {
 // A darlingserver of this user started for this prefix (argv: darlingserver <prefix> ...), or 0.
 qint64 serverOf(const QString &prefix, const QString &procRoot) {
-    const QString real = QFileInfo(prefix).canonicalFilePath(); // either side may be spelled through a link
     for (const QString &pid : QDir(procRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         if (pid.toLongLong() <= 0 || QFileInfo(procRoot + "/" + pid).ownerId() != ::getuid()) continue;
         QFile cmdline(procRoot + "/" + pid + "/cmdline");
         if (!cmdline.open(QIODevice::ReadOnly)) continue;
         const QList<QByteArray> args = cmdline.readAll().split('\0');
         if (args.size() > 1 && QFileInfo(QFile::decodeName(args[0])).fileName() == "darlingserver"
-            && (QDir::cleanPath(QFile::decodeName(args[1])) == QDir::cleanPath(prefix)
-                || (!real.isEmpty() && QFileInfo(QFile::decodeName(args[1])).canonicalFilePath() == real)))
+            && PrefixState::samePrefix(prefix, QFile::decodeName(args[1])))
             return pid.toLongLong();
     }
     return 0;

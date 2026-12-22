@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightlyruntime.h"
+#include "prefixstate.h"
 #include "discovery.h"
 #include "safefs.h"
 #include <QCryptographicHash>
@@ -80,7 +81,7 @@ QString PrefixUpdate::message(const QString &prefix) const {
 
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
     // A missing, empty or never initialized prefix has nothing to update, whatever is recorded.
-    if (!QFileInfo(prefix + "/private/etc").isDir()) return {};
+    if (!PrefixState::initialized(prefix)) return {};
     const auto version = [](const QString &runtime) { return id(runtime).isEmpty() ? runtime : id(runtime); };
     QFile record(recordPath(prefix));
     const bool recorded = record.exists();

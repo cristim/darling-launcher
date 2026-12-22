@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "prefixstate.h"
+#include "safefs.h"
 #include <QDir>
 #include <QFile>
+#include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <fcntl.h>
@@ -96,6 +98,78 @@ private slots:
         const bool r = f.running();
         QFile::setPermissions(f.proc.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QVERIFY(r);
+    }
+    void aStartingDarlingCountsAsRunning_data() {
+        QTest::addColumn<QByteArray>("comm"); QTest::addColumn<int>("otherUser"); QTest::addColumn<QByteArray>("environment");
+        QTest::addColumn<bool>("expected");
+        const QByteArray mine = "DPREFIX=@prefix", home = "HOME=/nowhere";
+        QTest::newRow("this prefix") << QByteArray("darling") << 0 << mine << true;
+        QTest::newRow("this prefix, spelled through a link") << QByteArray("darling") << 0 << QByteArray("DPREFIX=@link/") << true;
+        QTest::newRow("another prefix") << QByteArray("darling") << 0 << QByteArray("DPREFIX=@prefix-other") << false;
+        QTest::newRow("relative prefix cannot be judged") << QByteArray("darling") << 0 << QByteArray("DPREFIX=p") << true;
+        QTest::newRow("default prefix, which this is not") << QByteArray("darling") << 0 << home << false;
+        QTest::newRow("unreadable environment") << QByteArray("darling") << 0 << QByteArray() << true;
+        QTest::newRow("another user's darling") << QByteArray("darling") << 1 << QByteArray() << false;
+        QTest::newRow("another program") << QByteArray("darling-launche") << 0 << mine << false;
+    }
+    void aStartingDarlingCountsAsRunning() {
+        QFETCH(QByteArray, comm); QFETCH(int, otherUser); QFETCH(QByteArray, environment); QFETCH(bool, expected);
+        if (environment.isNull() && ::geteuid() == 0) QSKIP("root reads every file");
+        Fixture f; QTemporaryDir elsewhere;
+        QVERIFY(QFile::link(f.prefix.path(), elsewhere.path() + "/link"));
+        const QString dir = f.proc.path() + "/77";
+        const uid_t uid = ::getuid() + uid_t(otherUser);
+        write(dir + "/comm", comm + "\n");
+        write(dir + "/status", "Name:\t" + comm + "\nUid:\t" + QByteArray::number(uid) + "\t0\t0\t0\n");
+        environment.replace("@prefix", QFile::encodeName(f.prefix.path())).replace("@link", QFile::encodeName(elsewhere.path() + "/link"));
+        write(dir + "/environ", "PATH=/usr/bin" + QByteArray(1, '\0') + environment + QByteArray(1, '\0'));
+        if (environment.isNull()) QVERIFY(QFile::setPermissions(dir + "/environ", {}));
+        QString why;
+        QCOMPARE(PrefixState::runningOrStarting(f.prefix.path(), f.fs(), &why), expected);
+        QCOMPARE(why.isEmpty(), !expected);
+        QVERIFY(!f.running()); // no server yet
+    }
+    void theDefaultPrefixIsMatchedWithoutDPREFIX() {
+        Fixture f; const QByteArray home = qgetenv("HOME");
+        const auto restore = qScopeGuard([&] { qputenv("HOME", home); });
+        qputenv("HOME", QFile::encodeName(f.prefix.path()));
+        const QString dir = f.proc.path() + "/77";
+        write(dir + "/comm", "darling\n"); write(dir + "/environ", "PATH=/usr/bin");
+        QVERIFY(PrefixState::runningOrStarting(f.prefix.path() + "/.darling", f.fs()));
+        QVERIFY(!PrefixState::runningOrStarting(f.prefix.path(), f.fs()));
+    }
+    void onlyADarlingserverNamedByThePidFileIsSeen() {
+        Fixture f;
+        QCOMPARE(PrefixState::serverPid(f.prefix.path(), f.fs()), qint64(0));
+        f.pidFile("10");
+        QCOMPARE(PrefixState::serverPid(f.prefix.path(), f.fs()), qint64(0)); // stale
+        f.process(10, "/usr/bin/sleep");
+        QCOMPARE(PrefixState::serverPid(f.prefix.path(), f.fs()), qint64(0));
+        f.pidFile("11");
+        f.process(11, "/usr/libexec/darling/bin/darlingserver");
+        QCOMPARE(PrefixState::serverPid(f.prefix.path(), f.fs()), qint64(11));
+    }
+    void aDarlingThatComesOrGoesDuringTheServerCheckIsSeen_data() {
+        QTest::addColumn<bool>("comes");
+        QTest::newRow("comes") << true;
+        QTest::newRow("goes") << false;
+    }
+    void aDarlingThatComesOrGoesDuringTheServerCheckIsSeen() {
+        QFETCH(bool, comes);
+        Fixture f;
+        const QString dir = f.proc.path() + "/77";
+        auto appear = [&] { write(dir + "/comm", "darling\n"); write(dir + "/environ", "DPREFIX=" + QFile::encodeName(f.prefix.path())); };
+        if (!comes) appear();
+        ProcFs fs = f.fs();
+        fs.socketMayBeLive = [&](const QString &) { if (comes) appear(); else QDir(dir).removeRecursively(); return false; };
+        QVERIFY(PrefixState::runningOrStarting(f.prefix.path(), fs));
+    }
+    void aWriterIsToldThatAnAppIsBeingStarted() {
+        Fixture f; QString error;
+        const SafeFs::Fd start(SafeFs::lockFileShared(f.prefix.path(), ".darling-launcher/lock", 0755, &error));
+        QVERIFY(start.fd >= 0);
+        QCOMPARE(PrefixState::lockStopped(f.prefix.path(), "libraries", &error, f.fs()), -1);
+        QVERIFY2(error.contains("being started in this prefix"), qPrintable(error));
     }
     void realSocketProbe() {
         QTemporaryDir dir; const QString path = dir.path() + "/s.sock";
