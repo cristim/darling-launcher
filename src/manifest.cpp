@@ -4,6 +4,7 @@
 #include "safefs.h"
 #include <QCryptographicHash>
 #include <QFile>
+#include <QHash>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <algorithm>
@@ -327,5 +328,50 @@ bool load(const QString &root, const QString &relPath, const Sink &sink, QString
     }
     if (sha256) *sha256 = whole.result().toHex();
     return true;
+}
+
+QByteArray shipped(const Entry &e) {
+    Entry kept = e;
+    kept.uid = 0;
+    kept.size = kept.mtimeNs = kept.ctimeNs = 0;
+    kept.inode = 0;
+    return encode(kept);
+}
+
+QString changes(const QString &tree, const QString &root, const QString &relPath, const QByteArray &sha256, int *rehashed) {
+    QHash<QByteArray, Entry> saved;
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    QString error;
+    if (!load(root, relPath, [&](const Entry &e) { saved.insert(e.path, e); digest.addData(shipped(e)); return true; }, &error))
+        return "the manifest " + relPath + " cannot be read: " + error;
+    if (digest.result().toHex() != sha256) return "the manifest " + relPath + " does not describe what was installed";
+    const auto named = [](const QByteArray &path) { return QString::fromLatin1(path.left(300).toPercentEncoding("/ +")); };
+    QString difference;
+    int hashed = 0;
+    ScanOptions options;
+    options.wantHash = [&](const Entry &e) {
+        const auto was = saved.constFind(e.path);
+        const bool touched = was != saved.cend()
+            && (was->size != e.size || was->mtimeNs != e.mtimeNs || was->ctimeNs != e.ctimeNs || was->inode != e.inode);
+        hashed += touched;
+        return touched;
+    };
+    const auto compare = [&](const Entry &e) {
+        const auto was = saved.constFind(e.path);
+        if (was == saved.cend()) difference = named(e.path) + " was added";
+        else if (e.mode != was->mode || e.target != was->target || e.overlay != was->overlay
+                 || (!e.sha256.isEmpty() && e.sha256 != was->sha256))
+            difference = named(e.path) + " was changed";
+        else saved.erase(was);
+        return difference.isEmpty();
+    };
+    QVector<Problem> problems;
+    const bool complete = scan(tree, options, compare, &problems, &error);
+    if (rehashed) *rehashed = hashed;
+    if (!difference.isEmpty()) return difference;
+    if (!complete) return "the files cannot be checked: " + error;
+    if (saved.isEmpty()) return {};
+    const QList<QByteArray> gone = saved.keys();
+    return named(*std::min_element(gone.begin(), gone.end(), before)) + " was removed";
 }
 }

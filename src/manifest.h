@@ -60,4 +60,13 @@ bool save(const QString &root, const QString &relPath, const std::function<bool(
           QString *error, QByteArray *sha256 = nullptr);
 // Streams a saved manifest. Entries are provisional until this returns true: damage can show only at the end.
 bool load(const QString &root, const QString &relPath, const Sink &sink, QString *error, QByteArray *sha256 = nullptr);
+// What of an entry was shipped (path, type, mode, content, link target, attributes) and not when or where it was
+// unpacked: the sha256 of these, in manifest order, is the same after a new install of the same archives.
+QByteArray shipped(const Entry &e);
+// Empty when <tree> still is what the manifest <root>/<relPath> says, and that manifest's shipped() digest is <sha256>;
+// else the first difference found, or why that cannot be told. A file is hashed again (counted in *rehashed) only
+// when its size, times or inode differ, and then differs only if its content, type or mode does. Differing attributes
+// count too; the root's own mode is not recorded.
+QString changes(const QString &tree, const QString &root, const QString &relPath, const QByteArray &sha256,
+                int *rehashed = nullptr);
 }

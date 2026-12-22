@@ -388,6 +388,82 @@ private slots:
         options.wantHash = [](const Entry &) { return false; };
         QCOMPARE(Scan(root, options).entries["copied"].marker("metacopy"), Manifest::Marker::Set);
     }
+    void changesAreFound_data() {
+        QTest::addColumn<QString>("how");
+        QTest::addColumn<QString>("expected");
+        QTest::addColumn<int>("rehashed");
+        QTest::newRow("untouched") << "" << "" << 0;
+        QTest::newRow("attributes") << "xattr" << "d was changed" << 0;
+        // same size and an older time, which "newer than" would miss
+        QTest::newRow("older replacement") << "older" << "d/f was changed" << 1;
+        QTest::newRow("touched only") << "touch" << "" << 1;
+        QTest::newRow("replaced by an equal file") << "same" << "" << 1;
+        QTest::newRow("mode") << "mode" << "d/f was changed" << 1;
+        QTest::newRow("folder mode") << "foldermode" << "d was changed" << 0;
+        QTest::newRow("link target") << "link" << "l was changed" << 0;
+        QTest::newRow("type") << "type" << "d/f was changed" << 0;
+        QTest::newRow("added, odd name") << "add" << "d/%0A%FF was added" << 0;
+        QTest::newRow("removed") << "remove" << "d/f was removed" << 0;
+        QTest::newRow("unreadable") << "unreadable" << "the files cannot be checked: " << 0;
+        QTest::newRow("other manifest") << "digest" << "the manifest m does not describe what was installed" << 0;
+        QTest::newRow("damaged manifest") << "damaged" << "the manifest m cannot be read: " << 0;
+        QTest::newRow("no manifest") << "missing" << "the manifest m cannot be read: " << 0;
+        QTest::newRow("no tree") << "tree" << "the files cannot be checked: " << 0;
+    }
+    void changesAreFound() {
+        QFETCH(QString, how);
+        QFETCH(QString, expected);
+        QFETCH(int, rehashed);
+        const QString file = root + "/d/f";
+        QVERIFY(QDir().mkpath(root + "/d") && put(file, "hello"));
+        QVERIFY(::symlink("d/f", native(root + "/l").constData()) == 0);
+        const auto date = [&](time_t when) {
+            const timespec times[2] = {{when, 0}, {when, 0}};
+            return ::utimensat(AT_FDCWD, native(file).constData(), times, 0) == 0;
+        };
+        QVERIFY(date(1700000000));
+        QString error;
+        QVERIFY2(Manifest::save(out, "m", scanned(root, {}, &error), &error), qPrintable(error));
+        QByteArray all;
+        QVERIFY2(Manifest::load(out, "m", [&](const Entry &e) { all += Manifest::shipped(e); return true; }, &error), qPrintable(error));
+        QByteArray digest = sha(all);
+        QTest::qSleep(20); // past the granularity of file times
+        if (how == "xattr") QVERIFY(::setxattr(native(root + "/d").constData(), "user.overlay.opaque", "y", 1, 0) == 0);
+        if (how == "older") QVERIFY(put(file, "HELLO") && date(1600000000));
+        if (how == "touch") QVERIFY(date(1800000000));
+        if (how == "same") QVERIFY(put(root + "/new", "hello") && ::rename(native(root + "/new").constData(), native(file).constData()) == 0);
+        if (how == "mode") QVERIFY(::chmod(native(file).constData(), 0755) == 0);
+        if (how == "foldermode") QVERIFY(::chmod(native(root + "/d").constData(), 0700) == 0);
+        if (how == "link") QVERIFY(QFile::remove(root + "/l") && ::symlink("d", native(root + "/l").constData()) == 0);
+        if (how == "type") QVERIFY(QFile::remove(file) && ::symlink("x", native(file).constData()) == 0);
+        if (how == "add") QVERIFY(::mknod(QByteArray(native(root) + "/d/\n\xff").constData(), S_IFREG | 0600, 0) == 0);
+        if (how == "remove") QVERIFY(QFile::remove(file));
+        if (how == "unreadable") QVERIFY(::chmod(native(file).constData(), 0) == 0);
+        if (how == "damaged") QVERIFY(put(out + "/m", slurp(out + "/m").chopped(1)));
+        if (how == "missing") QVERIFY(QFile::remove(out + "/m"));
+        if (how == "digest") digest = QByteArray(64, '0');
+        if (how == "unreadable" && ::geteuid() == 0) QSKIP("root reads everything");
+        int hashed = 0;
+        const QString got = Manifest::changes(how == "tree" ? root + "/none" : root, out, "m", digest, &hashed);
+        if (expected.endsWith(": ")) QVERIFY2(got.startsWith(expected), qPrintable(got));
+        else QCOMPARE(got, expected);
+        QCOMPARE(hashed, rehashed);
+    }
+    void theShippedDigestIgnoresWhenAndWhereAFileWasUnpacked() {
+        Entry e = fileEntry("a");
+        e.sha256 = QByteArray(64, '1');
+        Entry later = e;
+        later.uid = 7;
+        later.size = 9; later.mtimeNs = 1; later.ctimeNs = 2; later.inode = 3;
+        QCOMPARE(Manifest::shipped(later), Manifest::shipped(e));
+        for (const int what : {0, 1, 2}) {
+            Entry other = e;
+            if (what == 0) other.sha256 = QByteArray(64, '2');
+            if (what == 1) other.mode = S_IFREG | 0755;
+            if (what == 2) other.path = "b";
+            QVERIFY(Manifest::shipped(other) != Manifest::shipped(e));
+        }
+    }
     void boundedMemoryOnALargeTree() {
         constexpr int dirs = 440, files = 99; // 44,000 entries, the files empty so the test writes no data
         for (int d = 0; d < dirs; ++d) {
