@@ -339,6 +339,25 @@ private slots:
         QVERIFY(s.item(kHydra).detail.contains(s.volume));
         QCOMPARE(s.copied(kHydra), QByteArray("<none>"));
     }
+    void listingCopiesAndStoresNothing() {
+        Setup s;
+        s.request.listOnly = true;
+        QVERIFY(s.run(kLog));
+        QVERIFY(!QFileInfo::exists(s.store) && s.report.agreed.isEmpty());
+        QCOMPARE(s.offered(), kAll);
+        s.request.listOnly = false;
+        const QString away = s.volume + ".away";
+        QVERIFY(QFile::rename(s.volume, away));
+        QVERIFY(s.run(kLog, {"data:langid"}));
+        QVERIFY(QFile::rename(away, s.volume));
+        const QByteArray stored = read(s.record());
+        s.request.listOnly = true;
+        QVERIFY(s.run(kLog)); // agreed and available now, and still only listed
+        QVERIFY(s.nothingCopied());
+        QCOMPARE(s.report.agreed, QStringList{"data:langid"});
+        QCOMPARE(s.offered(), kAll.mid(0, 2));
+        QCOMPARE(read(s.record()), stored);
+    }
     void onlyAgreeingStoresTheVolume() {
         Setup s;
         QVERIFY(s.agreeTo(kLog, {"data:langid"}));
@@ -362,6 +381,9 @@ private slots:
             return depsRun(args, o, e, [&] { return mounted; });
         };
         const QStringList base{"import", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--log", s.log};
+        QCOMPARE(run(base + QStringList{"--list", "--agree", "data:langid", "--executable", "0"}), 2);
+        QCOMPARE(run(base + QStringList{"--list"}), 3);
+        QVERIFY2(!out.contains("--list") && !QFileInfo::exists(s.dir.path() + "/data"), qPrintable(out));
         QCOMPARE(run(base), 3); // the one mounted volume is picked, and written out
         QVERIFY2(out.contains("macOS volume: " + s.volume + "\n") && out.contains("--volume '" + s.volume + "' --executable"), qPrintable(out));
         QCOMPARE(run({"check", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--log", s.log}), 3);

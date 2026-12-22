@@ -20,6 +20,7 @@ struct ApplyRequest {
     ImportOptions options; // library imports; test seams
     std::function<qint64(const QString &dir)> freeBytes; // test seam; empty: the file system's answer
     QString mountedVolume; // used when need.volume is empty and no volume is stored
+    bool listOnly = false; // copy and store nothing, not even what was agreed before
 };
 struct Offer {
     QString token;
@@ -32,6 +33,7 @@ struct ApplyReport {
     QString volume;         // the one looked at; empty: none
     bool forgotten = false; // the executable changed: what was agreed before was dropped
     QList<Offer> offers;    // waiting for agreement
+    QStringList agreed;     // agreed earlier or now
 };
 
 QString needsStore();

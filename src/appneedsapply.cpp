@@ -174,11 +174,11 @@ bool apply(const ApplyRequest &request, ApplyReport *out, QString *code, QString
     QString why;
     const QString key = QString::fromLatin1(QCryptographicHash::hash((r.prefix + QChar(0) + bundle).toUtf8(), QCryptographicHash::Sha256).toHex());
     const QString file = key + ".json";
-    if (!QDir().mkpath(request.store)) return failed("bad-store", "Cannot create " + request.store);
-    SafeFs::Fd lock(SafeFs::lockFile(request.store, key + ".lock", 0700, &why));
-    if (lock.fd < 0) return failed("bad-store", why.isEmpty() ? QString("Another import for this app is running.") : why);
+    if (!request.listOnly && !QDir().mkpath(request.store)) return failed("bad-store", "Cannot create " + request.store);
+    SafeFs::Fd lock(request.listOnly ? -1 : SafeFs::lockFile(request.store, key + ".lock", 0700, &why));
+    if (!request.listOnly && lock.fd < 0) return failed("bad-store", why.isEmpty() ? QString("Another import for this app is running.") : why);
     Record record;
-    if (!loadRecord(request.store, file, &record, &why)) return failed("bad-store", why);
+    if (QFileInfo(request.store).isDir() && !loadRecord(request.store, file, &record, &why)) return failed("bad-store", why);
     if (!record.executable.isEmpty() && record.executable != out->executable) {
         record = {QString(), record.volume, {}, record.frameworks, record.bytes}; // the caps are per app, not per build
         out->forgotten = true;
@@ -208,12 +208,13 @@ bool apply(const ApplyRequest &request, ApplyReport *out, QString *code, QString
         if (!record.agreed.contains(token)) record.agreed << token;
     }
     if (record.agreed.size() > kMaxAgreed) return failed("bad-store", "Too many items agreed for this app.");
+    out->agreed = record.agreed;
     // The agreement is kept before anything is copied, so a refusal or a failure leaves it pending.
-    if (!record.agreed.isEmpty() && !saveRecord(request.store, file, r, record, &why)) return failed("bad-store", why);
+    if (!request.listOnly && !record.agreed.isEmpty() && !saveRecord(request.store, file, r, record, &why)) return failed("bad-store", why);
 
     QList<Item> work;
     for (const Item &item : std::as_const(out->report.items))
-        if (record.agreed.contains(tokenOf(item)) && (item.status == "available" || (out->report.volumeAvailable && interrupted(request, r, item))))
+        if (!request.listOnly && record.agreed.contains(tokenOf(item)) && (item.status == "available" || (out->report.volumeAvailable && interrupted(request, r, item))))
             work << item;
     if (!work.isEmpty() && PrefixState::prefixRunning(r.prefix, PrefixState::systemProcFs(), &why))
         return failed("prefix-running", "Refusing to change a prefix that may be running: " + why
