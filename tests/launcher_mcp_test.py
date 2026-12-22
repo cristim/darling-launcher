@@ -2036,8 +2036,8 @@ def environment_accesses(source):
 
 class EnvironmentDocumentationTest(unittest.TestCase):
     def documented_names(self):
-        readme = (SCRIPT.parent.parent / "README.md").read_text()
-        section = readme.split("### Environment variables", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
+        page = (SCRIPT.parent.parent / "docs" / "mcp.md").read_text()
+        section = page.split("## Environment variables", 1)[1].split("\n## ", 1)[0]
         names = set()
         for row in section.splitlines():
             if row.startswith("| `"):
@@ -2048,8 +2048,8 @@ class EnvironmentDocumentationTest(unittest.TestCase):
         used, computed = environment_accesses(SCRIPT.read_text())
         self.assertEqual(computed, [], "an environment variable is read by a computed key; read it by a bare string constant and document it")
         documented = self.documented_names()
-        self.assertEqual(used - documented, set(), "the code uses environment variables the README does not document")
-        self.assertEqual(documented - used, set(), "the README documents environment variables the code does not use")
+        self.assertEqual(used - documented, set(), "the code uses environment variables docs/mcp.md does not document")
+        self.assertEqual(documented - used, set(), "docs/mcp.md documents environment variables the code does not use")
         self.assertGreaterEqual(len(used), 12)
 
     def test_the_scan_checks_the_whole_key_expression(self):
