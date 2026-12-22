@@ -43,6 +43,8 @@ while next; [ "$tok" != end ]; do
 		[ -z "$errlog" ] || exec 2> "$errlog"
 		unset DISPLAY
 		for v in ${vars[@]+"${vars[@]}"}; do export "$v"; done
+		# Only the engine sets DISPLAY, for an app that draws on X11: the host's wayland names are not for it.
+		[ -z "${DISPLAY-}" ] || unset WAYLAND_DISPLAY XDG_RUNTIME_DIR
 		exec "$exe" ${args[@]+"${args[@]}"}
 	) > "$log" 2>&1 < /dev/null 3<&- &
 	pid=$!

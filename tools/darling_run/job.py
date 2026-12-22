@@ -10,7 +10,7 @@ import time
 import traceback
 
 from . import config as configuration, evidence, gates, nightly, outcome, paths, prefixgate, request, rundir, spec, teardown
-from .display import HeadlessDisplay
+from .display import X11_TOOLS, HeadlessDisplay, XvfbDisplay, require_tools
 
 POLL_S = 0.5
 SETUP_S, SLACK_S = 300, 5  # a session may take the sum of bound_s + SLACK_S, plus SETUP_S
@@ -64,6 +64,7 @@ class Job:
         for app in self.req["apps"]:  # a run queued by an older version lacks the newer keys
             app.setdefault("separate_stderr", False)
             app.setdefault("sha256", None)
+            app.setdefault("display", "wayland")
         self.req.setdefault("mode", "rootless")
         self.darling = self.req["install"] + "/bin/darling"
         self.data_dirs = nightly.data_dirs(config.data_dir, self.env.get("HOME"))
@@ -118,6 +119,8 @@ class Job:
 
     def _arms(self):
         nightly.check(self.data_dirs, self.darling)  # before anything runs it
+        if any(app["display"] == "x11" for app in self.req["apps"]):
+            require_tools(X11_TOOLS)  # before any session, also one that needs none of them
         # Never ask the launcher itself: anything but `status` works on DPREFIX, or ~/.darling without one, and an
         # older build would run even `status` in a guest.
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
@@ -146,43 +149,9 @@ class Job:
                     return
                 self._save()
 
-    def _session(self, index, number, apps):
-        """False when the rest of the run must not start."""
-        # Looked at again right before a start: the install may have been rebuilt since the request was checked.
-        if not paths.shutdown_is_scoped(self.darling):
-            self._abandon(index, f"{self.darling} no longer has a scoped shutdown", "failed")
-            return False
-        os.makedirs(self.req["dprefix"], exist_ok=True)
-        # Ids and arm names only ever name directories of their own, so none can collide with an engine file.
-        directory = os.path.join(self.run_dir.path, "arms", self.req["arms"][index]["name"])
-        for name in ["sessions", "display"] + [f"apps/{app['id']}" for app in apps]:
-            os.makedirs(f"{directory}/{name}", exist_ok=True)
-        if self.req["display"]["mode"] == "none":
-            return self._guest(index, number, apps, directory, None)
-        with HeadlessDisplay(directory + "/display", self.req["display"]["size"]) as display:
-            if not self.req["display"]["screenshots"]:
-                display.screenshot = lambda path: None
-            return self._guest(index, number, apps, directory, display)
-
-    def _app_env(self, arm, app, directory, display):
-        env = {"DARLING_CRASH_REPORT": "1"}
-        env.update({name: outcome.guest_value(name, value) for name, value in arm["env"].items()})
-        for key, name in (("framework", "DYLD_FRAMEWORK_PATH"), ("library", "DYLD_LIBRARY_PATH"), ("insert", "DYLD_INSERT_LIBRARIES")):
-            if arm["prepend"][key]:
-                env[name] = paths.host_and_guest(":".join(arm["prepend"][key]))["guest"]
-        if arm["expect_loaded"][app["id"]] or any(arm["prepend"].values()):
-            env["DYLD_PRINT_LIBRARIES"] = "1"
-        if any("source" in entry for entry in arm["expect_loaded"][app["id"]]):
-            env["DARLING_DYLD_POLICY_LOG"] = "1"
-        if self.req["collect_missing"]:
-            env["DARLING_DYLD_COLLECT_MISSING"] = paths.guest_path(f"{directory}/apps/{app['id']}/missing")
-        if display:
-            env.update(DARLING_APPKIT_BACKEND="wayland", XDG_RUNTIME_DIR=display.runtime_dir, WAYLAND_DISPLAY=display.wayland_display)
-        return env
-
-    def _guest(self, index, number, apps, directory, display):
+    def _runnable(self, index, apps):
+        """The apps that may start now; the others get their reason."""
         arm = self.req["arms"][index]
-        spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
         results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
         roots = request.file_roots(self.config, self.req["dprefix"])
         runnable = []
@@ -198,12 +167,61 @@ class Job:
                 results[app["id"]]["invalid_reason"] = reason
             else:
                 runnable.append(app)
-        apps = runnable
+        return runnable
+
+    def _session(self, index, number, apps):
+        """False when the rest of the run must not start."""
+        # Looked at again right before a start: the install may have been rebuilt since the request was checked.
+        if not paths.shutdown_is_scoped(self.darling):
+            self._abandon(index, f"{self.darling} no longer has a scoped shutdown", "failed")
+            return False
+        os.makedirs(self.req["dprefix"], exist_ok=True)
+        # Ids and arm names only ever name directories of their own, so none can collide with an engine file.
+        directory = os.path.join(self.run_dir.path, "arms", self.req["arms"][index]["name"])
+        for name in ["sessions", "display"] + [f"apps/{app['id']}" for app in apps]:
+            os.makedirs(f"{directory}/{name}", exist_ok=True)
+        # Before any display starts: which ones are needed depends on the apps that will really run.
+        apps = self._runnable(index, apps)
         if not apps:
             return True
+        if self.req["display"]["mode"] == "none":
+            return self._guest(index, number, apps, directory, {})
+        log_dir, size = directory + "/display", self.req["display"]["size"]
+        private_x = any(app["display"] == "x11" for app in apps)
+        with HeadlessDisplay(log_dir, size) as sway, \
+                XvfbDisplay(log_dir, size) if private_x else contextlib.nullcontext() as xvfb:
+            displays = {"wayland": sway, **({"x11": xvfb} if xvfb else {})}
+            if not self.req["display"]["screenshots"]:
+                for display in displays.values():
+                    display.screenshot = lambda path: None
+            return self._guest(index, number, apps, directory, displays)
+
+    def _app_env(self, arm, app, directory, display):
+        env = {"DARLING_CRASH_REPORT": "1"}
+        env.update({name: outcome.guest_value(name, value) for name, value in arm["env"].items()})
+        for key, name in (("framework", "DYLD_FRAMEWORK_PATH"), ("library", "DYLD_LIBRARY_PATH"), ("insert", "DYLD_INSERT_LIBRARIES")):
+            if arm["prepend"][key]:
+                env[name] = paths.host_and_guest(":".join(arm["prepend"][key]))["guest"]
+        if arm["expect_loaded"][app["id"]] or any(arm["prepend"].values()):
+            env["DYLD_PRINT_LIBRARIES"] = "1"
+        if any("source" in entry for entry in arm["expect_loaded"][app["id"]]):
+            env["DARLING_DYLD_POLICY_LOG"] = "1"
+        if self.req["collect_missing"]:
+            env["DARLING_DYLD_COLLECT_MISSING"] = paths.guest_path(f"{directory}/apps/{app['id']}/missing")
+        if display and app["display"] == "x11":
+            env.update(DARLING_APPKIT_BACKEND="x11", DISPLAY=display.display, XAUTHORITY=display.authority)
+        elif display:
+            env.update(DARLING_APPKIT_BACKEND="wayland", XDG_RUNTIME_DIR=display.runtime_dir, WAYLAND_DISPLAY=display.wayland_display)
+        return env
+
+    def _guest(self, index, number, apps, directory, displays):
+        arm = self.req["arms"][index]
+        spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
+        results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
+        roots = request.file_roots(self.config, self.req["dprefix"])
         spec.write_spec(spec_path, [spec.GuestApp(
             app["id"], paths.guest_path(app["exe"]), tuple(app["args"]),
-            self._app_env(outcome.effective(arm, app), app, directory, display), app["bound_s"],
+            self._app_env(outcome.effective(arm, app), app, directory, displays.get(app["display"])), app["bound_s"],
             paths.guest_path(f"{directory}/apps/{app['id']}/log"),
             paths.guest_path(f"{directory}/apps/{app['id']}/stderr") if app["separate_stderr"] else "") for app in apps])
         # Start, shell and shutdown all get this. host_env holds no mode variable, so the request alone chooses.
@@ -211,7 +229,8 @@ class Job:
                **request.MODE_ENV[self.req["mode"]]}
         if "DARLING_LAUNCHD_STDERR" in arm["env"]:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
-        watches, timed_out, broken = {}, False, False
+        watches, timed_out, broken = {}, False, None
+        sway, xvfb = displays.get("wayland"), displays.get("x11")
         # Every app, again: the run may have waited at the gate for hours, and an earlier session could write to the host.
         for app in self.req["apps"]:
             changed = app["sha256"] and evidence.changed_file(app["exe"], app["sha256"])
@@ -249,17 +268,26 @@ class Job:
                 if time.monotonic() > deadline:
                     timed_out = True
                     break
-                if display and not display.alive():
-                    broken = True
+                if sway and not sway.alive():
+                    broken = "headless compositor died"
                     break
-                if display:
+                if xvfb and not xvfb.alive():
+                    broken = "private X server died"
+                    break
+                if displays:
                     records = spec.read_records(out, [app["id"] for app in apps])
+                    x11_watched = False
                     for app in apps:
                         record = records[app["id"]]
                         if record.start and record.end is None:
                             if app["id"] not in watches:
-                                watches[app["id"]] = display.watch_app(f"{directory}/apps/{app['id']}/screen", max(app["bound_s"] - 5, 1))
+                                watches[app["id"]] = displays[app["display"]].watch_app(
+                                    f"{directory}/apps/{app['id']}/screen", max(app["bound_s"] - 5, 1))
                             watches[app["id"]].tick()
+                            x11_watched = x11_watched or app["display"] == "x11"
+                    # Between X11 apps too: an id has to be seen gone before a later app can be given it again.
+                    if xvfb and not x11_watched:
+                        xvfb.windows()
                 time.sleep(POLL_S)
         finally:
             if guest.poll() is None:
@@ -270,8 +298,7 @@ class Job:
             teardown.reap_orphans()
         records = spec.read_records(out, [app["id"] for app in apps])
         stop = self._stop()
-        why = stop[0] if stop else ("overall timeout" if timed_out else "headless compositor died" if broken
-                                    else f"the guest session ended (rc={guest.returncode})")
+        why = stop[0] if stop else ("overall timeout" if timed_out else broken or f"the guest session ended (rc={guest.returncode})")
         for app in apps:
             record, result = records[app["id"]], results[app["id"]]
             if record.end is None:

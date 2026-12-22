@@ -87,7 +87,7 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     log = f"{directory}/log"
     stderr = f"{directory}/stderr" if app["separate_stderr"] else None
     expect = arm["expect"].get(app["id"])
-    result = {"sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
+    result = {"display": app["display"], "sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
               "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
               "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
               "screenshots": watch.screenshots if watch else {"first": None, "late": None}}

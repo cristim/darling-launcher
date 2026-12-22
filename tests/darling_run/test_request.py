@@ -51,6 +51,22 @@ class RequestTest(unittest.TestCase):
         with self.subTest(changes=str(changes)[:100]), self.assertRaisesRegex(request.RequestError, pattern):
             self.check(**changes)
 
+    def test_the_display_of_an_app(self):
+        self.assertEqual(self.check()["apps"][0]["display"], "wayland")
+        self.assertEqual(self.check(app={"display": "x11"})["apps"][0]["display"], "x11")
+        self.refused("display must be one of wayland, x11", app={"display": "xorg"})
+        self.refused("x11 needs display.mode headless", app={"display": "x11"}, display={"mode": "none"})
+        both = "DARLING_APPKIT_BACKEND is '{}' but its display is '{}'"
+        x11, wayland = {"DARLING_APPKIT_BACKEND": "x11"}, {"DARLING_APPKIT_BACKEND": "wayland"}
+        for changes in ({"env": x11}, {"arm": {"env": x11}}, {"app": {"env": x11}}):
+            self.refused(both.format("x11", "wayland"), **changes)
+        self.refused(both.format("wayland", "x11"), env=wayland, app={"display": "x11"})
+        # The merged value counts: the more specific level wins, and null sets nothing.
+        for changes in ({"env": wayland}, {"env": x11, "arm": {"env": wayland}}, {"env": x11, "app": {"env": wayland}},
+                        {"env": x11, "app": {"env": {"DARLING_APPKIT_BACKEND": None}}},
+                        {"env": wayland, "app": {"display": "x11", "env": x11}}, {"env": x11, "display": {"mode": "none"}}):
+            self.check(**changes)
+
     def test_per_app_env_and_prepend_are_checked_like_an_arms(self):
         for name in ("DPREFIX", "DARLING_DYLD_COLLECT_MISSING", "GUEST_X", "DYLD_LIBRARY_PATH", "NOT_ALLOWED",
                      "DARLING_LAUNCHD_STDERR"):
