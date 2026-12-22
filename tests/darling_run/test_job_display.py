@@ -183,13 +183,13 @@ class JobX11Test(test_job.Fixture):
 
     def test_a_window_a_left_behind_process_opens_between_two_apps_is_not_the_next_apps(self):
         windows, one = f"{self.x}/windows", json.dumps({"0x10": ["IsViewable", 5, 5, "left behind"]})
-        # The guest script waits 2 s between two apps: the child opens its window then.
+        # The first app is over within 2 s and the guest script then waits 2 s: the child opens its window in that gap.
         state, apps = self.run_job([
-            ("first", f"(sleep 0.8; echo '{one}' > {windows}) > /dev/null 2>&1 &", {"display": "x11"}),
+            ("first", f"(sleep 2.6; echo '{one}' > {windows}) > /dev/null 2>&1 & sleep 1.5", {"display": "x11"}),
             ("later", "sleep 2", {"display": "x11"})])
         self.assertEqual((state["state"], apps["later"]["first_window"], apps["later"]["windows"]), ("done", None, []),
                          state)
-        self.assertEqual(apps["later"]["windows_late"], None)
+        self.assertEqual((apps["first"]["first_window"], Path(windows).read_text().strip()), (None, one))
 
     def test_the_text_of_one_app_takes_no_screenshot_for_another(self):
         say = {"screenshot_on": "now then"}

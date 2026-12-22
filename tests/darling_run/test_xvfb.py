@@ -37,7 +37,7 @@ time.sleep(60)
 
 # FAKE_WINDOWS: a JSON file of {id: [map state, width, height, WM_NAME or null, _NET_WM_NAME]}, the last optional;
 # "fail" or "hang" the listing. A map state "slow" takes 0.6 s; the state or WM_NAME "unreachable" fails the query of
-# that one window.
+# that one window; "stuck" does not answer for 10 s.
 XWININFO = """#!/usr/bin/env python3
 import json, os, sys, time
 top = os.environ["FAKE_X_TMP"]
@@ -58,6 +58,7 @@ else:
     state, width, height = windows[ident][:3]
     if state == "unreachable": sys.exit('xwininfo: error: unable to open display ":200"')
     if state == "slow": time.sleep(0.6); state = "IsViewable"
+    if state == "stuck": time.sleep(10)
     print('xwininfo: Window id: %s "x\\n  Width: 1\\n  Map State: IsUnMapped"\\n' % ident)
     print("  Width: %d\\n  Height: %d\\n  Map State: %s" % (width, height, state))
 """
@@ -182,6 +183,14 @@ class ServerTest(Stands):
             (self.x / ".X200-lock").write_text("%10d\n" % os.getpid())
         self.assertEqual(self.files(), [".X11-unix/X200", ".X200-lock"])
 
+    def test_the_files_of_a_server_that_could_not_be_reaped_stay(self):
+        with mock.patch.object(display, "_end"):  # as when even SIGKILL does not end it in time
+            with self.server() as server:
+                proc = server._proc
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.assertEqual(self.files(), [".X11-unix/X200", ".X200-lock"])
+
     def test_a_server_that_dies_while_it_starts_leaves_nothing(self):
         with mock.patch.dict(os.environ, {"FAKE_XVFB": "crash"}), self.server() as server:
             self.assertEqual((server.display, self.files()), (":201", [".X11-unix/X201", ".X201-lock"]))
@@ -238,12 +247,13 @@ class WindowTest(Stands):
             self.assertEqual(server._seen, {"0x11"})
 
     def test_the_queries_of_one_look_share_its_time(self):
-        self.show({f"0x1{n}": ["slow", 5, 5, "s"] for n in range(8)})
-        with self.server() as server, mock.patch.object(display, "LOOK_TIMEOUT", 1.0):
+        # Two that answer in 0.6 s each, then one that does not: it gets what is left, not the whole time again.
+        self.show({"0x10": ["slow", 5, 5, "s"], "0x11": ["slow", 5, 5, "s"], "0x12": ["stuck", 5, 5, "s"]})
+        with self.server() as server, mock.patch.object(display, "LOOK_TIMEOUT", 2.0):
             server._seen.add("0x99")
             began = time.monotonic()
             self.assertIsNone(server.windows())
-            self.assertLess(time.monotonic() - began, 2.5)
+            self.assertLess(time.monotonic() - began, 2.8)
             self.assertEqual(server._seen, {"0x99"})
 
     def test_a_look_takes_256_ids_and_no_more(self):
