@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The run_apps_* tools through a real launcher-mcp.py process, with a fake gate and a fake darling."""
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -87,6 +88,20 @@ class ServerTest(test_job.Fixture):
         self.until(again, run_id, lambda d: d["state"] == "cancelled")
         self.settle(run_id)
 
+    def test_missing_diff_is_read_only_and_bounded(self):
+        rows = {}
+        for side, count in (("before", 150), ("after", 151)):
+            run, lock = rundir.create(self.top + "/data", {"collect_missing": True})
+            path = Path(run.path, "missing")
+            path.write_text("".join(f"{self.top}/{'y' * 400}\t_{side}{n:03}{'x' * 400}\t/p\t1\tstrong\n" for n in range(count)))
+            run.write_state({"state": "done", "arms": [{"name": "default", "apps": [
+                {"id": "a", "status": "exited", "rc": 0, "sha256": "x", "timed_out": False, "first_window": None, "missing": {"path": str(path)}}]}]})
+            os.close(lock)
+            rows[side] = run.id
+        data = self.ok(self.server(allow="0"), "run_apps_missing_diff", {**rows, "app": "a"})
+        self.assertEqual((data["removed"]["count"], data["added"]["count"]), (150, 151))
+        self.assertTrue(10 < len(data["removed"]["rows"]) == len(data["added"]["rows"]) < 100)
+
     def test_refusals_start_nothing(self):
         request = self.raw([("a", "true", {})])
         locked, session = self.server(allow="0"), self.server()
@@ -96,6 +111,7 @@ class ServerTest(test_job.Fixture):
                 (session, "run_apps_start", {"request": request, "confirm": False}, "confirm must be true"),
                 (session, "run_apps_start", {"request": {**request, "nope": 1}, "confirm": True}, "unknown key"),
                 (session, "run_apps_status", {"run_id": "../x"}, "invalid run id"),
+                (session, "run_apps_missing_diff", {"before": "../x", "after": "../y", "app": "a"}, "invalid run id"),
                 (session, "launch_app", {"prefix": "default", "app": "Calc", "confirm": True}, "use run_apps_start"),
                 (session, "stop_prefix", {"prefix": "default", "confirm": True}, "use run_apps_start")):
             failed, text = self.call(server, name, arguments)

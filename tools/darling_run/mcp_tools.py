@@ -3,11 +3,12 @@
 import json
 import os
 
-from . import config as configuration, request, rundir, supervisor
+from . import config as configuration, missingdiff, request, rundir, supervisor
 
 ERRORS = (configuration.ConfigError, request.RequestError, rundir.RunError, OSError)
 MAX_PAGE_CHARS = 50_000  # as indented JSON; the server cuts results at 100 000
 MAX_ITEMS, MAX_TEXT = 8, 300
+MAX_ROWS = 100  # of missing imports, for each of removed and added
 
 
 def _trim(value):
@@ -94,6 +95,16 @@ def tools(tool_type, error_type, require_actions, confirm_property, read_only_no
         call(lambda config: rundir.open_run(config.data_dir, args["run_id"]).request_cancel())
         return {"run_id": args["run_id"]}, f"Cancel requested for run {args['run_id']}; poll run_apps_status."
 
+    def missing_diff(args):
+        data = call(lambda config: missingdiff.compare(config.data_dir, args["before"], args["after"], args["app"], MAX_ROWS))
+        for side in (data["removed"], data["added"]):
+            side["rows"] = [_trim(row) for row in side["rows"]]
+        while len(json.dumps(data, indent=2)) > MAX_PAGE_CHARS:
+            for side in (data["removed"], data["added"]):
+                side["rows"] = side["rows"][:len(side["rows"]) // 2]
+        return data, f"{data['app']}: {data['removed']['count']} missing import(s) removed, {data['added']['count']} added." \
+            + (f" Warning: {data['warning']}." if data["warning"] else "")
+
     run_id = {"type": "string", "minLength": 1, "maxLength": 64, "description": "The id run_apps_start returned."}
     return [
         tool_type("run_apps_start", "Run apps under Darling",
@@ -112,4 +123,10 @@ def tools(tool_type, error_type, require_actions, confirm_property, read_only_no
                   disabled_note + "Asks a run to stop. It tears its own slot down; nothing else is touched.",
                   {"run_id": run_id, "confirm": confirm_property}, ["run_id", "confirm"], cancel, False,
                   {"run_id": {"type": "string"}}, destructive=True),
+        tool_type("run_apps_missing_diff", "Compare missing imports",
+                  read_only_note + f"Missing imports of one app that a change removed or added, from two finished runs with collect_missing "
+                  f"(or two arms of one run). At most {MAX_ROWS} rows per side; count is the full number. Refused when the runs did not get equally far.",
+                  {side: {"type": "string", "minLength": 1, "maxLength": 200, "description": "Run id, or run id/arm name."} for side in ("before", "after")}
+                  | {"app": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The app's id in both runs."}},
+                  ["before", "after", "app"], missing_diff, True, {"app": {"type": "string"}, "removed": {"type": "object"}, "added": {"type": "object"}}),
     ]

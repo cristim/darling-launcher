@@ -59,6 +59,7 @@ A request (paths are host paths):
 ```sh
 DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 python3 -I tools/darling-run.py start request.json --confirm --wait
 python3 -I tools/darling-run.py status <id> --json    # also: cancel <id>, list
+python3 -I tools/darling-run.py missing-diff <before> <after> <app>
 ```
 
 Also accepted: `env` (top level and per arm: the split-cache directory and policy, the
@@ -92,6 +93,14 @@ Results:
   is this run's. If another one is there, only this run's processes are stopped and
   `shutdown_skipped` says why. A run is refused while a
   `darlingserver` uses the slot or a prefix inside it.
+
+`missing-diff` lists the missing imports of one app (importer, symbol, expected provider, strong or
+weak) that are in only one of two runs with `collect_missing`. `<before>` and `<after>` are run ids, or
+`<id>/<arm>` to compare arms. A run in which nothing was missing writes no
+list, and neither does an install that cannot collect; `warning` then names that run. A run that
+stops earlier also reports fewer imports, so the comparison is
+refused unless the program is the same and both runs had the same status, exit code, time-out, signal and
+either both or neither a window. That is a coarse check: two runs that pass it may still have gone different ways.
 
 The install's `darling shutdown` must be scoped to one container; older ones may stop every
 `darlingserver` of your user and are refused, both at submission and again before a start. It is

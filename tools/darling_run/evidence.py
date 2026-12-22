@@ -223,10 +223,9 @@ def classify(evidence, expect_loaded=()):
     return None, None
 
 
-def parse_collect(path, limit=MAX_COLLECT):
-    """Distinct strong and weak imports by (symbol, provider); None if dyld wrote no file."""
-    strong, weak = set(), set()
-    read, truncated = 0, False
+def collect_rows(path, limit=MAX_COLLECT):
+    """({(importer, symbol, provider): whether any use is strong}, cut off or not); None if dyld wrote no file."""
+    rows, read = {}, 0
     try:
         f = _open_guest(path)
     except FileNotFoundError:
@@ -235,10 +234,20 @@ def parse_collect(path, limit=MAX_COLLECT):
         for raw in iter(lambda: f.readline(MAX_LINE), b""):
             read += len(raw)
             if read > limit:
-                truncated = True
-                break
+                return rows, True
             fields = raw.decode("utf-8", "replace").rstrip("\n").split("\t")
             if raw.startswith(b"#") or len(fields) < 5:
                 continue
-            (weak if fields[4] == "weak" else strong).add((fields[1], fields[2]))
-    return Missing(str(path), len(strong), len(weak - strong), truncated)
+            row = tuple(fields[:3])
+            rows[row] = rows.get(row, False) or fields[4] != "weak"
+    return rows, False
+
+
+def parse_collect(path, limit=MAX_COLLECT):
+    """Distinct strong and weak imports by (symbol, provider); None if dyld wrote no file."""
+    found = collect_rows(path, limit)
+    if found is None:
+        return None
+    strong = {row[1:] for row, is_strong in found[0].items() if is_strong}
+    weak = {row[1:] for row in found[0]} - strong
+    return Missing(str(path), len(strong), len(weak), found[1])

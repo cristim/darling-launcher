@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Command line for the gated run engine: darling-run.py start|status|cancel|list. Runs under python3 -I."""
+"""Command line for the gated run engine: darling-run.py start|status|cancel|list|missing-diff. Runs under python3 -I."""
 import argparse
 import json
 import os
@@ -8,7 +8,7 @@ import sys
 import time
 
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
-from darling_run import config as configuration, mcp_tools, request, rundir, supervisor  # noqa: E402
+from darling_run import config as configuration, mcp_tools, missingdiff, request, rundir, supervisor  # noqa: E402
 
 POLL_S = 1.0
 ALLOW = "DARLING_LAUNCHER_MCP_ALLOW_ACTIONS"
@@ -49,6 +49,10 @@ def main(argv):
     status.add_argument("--json", action="store_true")
     commands.add_parser("cancel").add_argument("id")
     commands.add_parser("list")
+    diff = commands.add_parser("missing-diff", help="missing imports of one app that differ between two runs")
+    diff.add_argument("before", help="RUN or RUN/ARM")
+    diff.add_argument("after", help="RUN or RUN/ARM")
+    diff.add_argument("app")
     args = parser.parse_args(argv)
     try:
         config = configuration.load(os.environ)
@@ -57,6 +61,8 @@ def main(argv):
                 print(run.id, run.state()["state"])
         elif args.command == "cancel":
             rundir.open_run(config.data_dir, args.id).request_cancel()
+        elif args.command == "missing-diff":
+            print(json.dumps(missingdiff.compare(config.data_dir, args.before, args.after, args.app, None), indent=2))
         elif args.command == "status":
             state = rundir.open_run(config.data_dir, args.id).state()
             if args.json:

@@ -43,6 +43,7 @@ class CliTest(test_job.Fixture):
                                  (self.cli("start", "-", "--confirm", stdin="{"), "not JSON"),
                                  (self.cli("start", "-", "--confirm", stdin="{}"), "missing slot"),
                                  (self.cli("start", self.top + "/none", "--confirm"), "No such file"),
+                                 (self.cli("missing-diff", "x", "y", "a"), "invalid run id"),
                                  (self.cli("status", "x"), "invalid run id")):
             self.assertEqual(result.returncode, 2, result.stderr)
             self.assertIn(fragment, result.stderr)

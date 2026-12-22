@@ -48,6 +48,7 @@ when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` ch
 | `stop_prefix` | Not read-only. `darling shutdown` for a prefix, with the same `darling`. Needs the opt-in and `confirm: true`. |
 | `run_apps_start` | Not read-only. Starts a [gated run](gated-runs.md) and returns its id at once. Needs the opt-in and `confirm: true`. |
 | `run_apps_status` | Read-only. State of a run and its per-app results, paged. |
+| `run_apps_missing_diff` | Which missing imports of one app differ between two runs (`before`, `after`, each a run id or `run id/arm`). Refused when the runs did not get equally far. |
 | `run_apps_cancel` | Not read-only. Asks a run to stop and tear down its slot. Needs the opt-in and `confirm: true`. |
 
 Safety model:
