@@ -3,7 +3,8 @@
 #include "troubleshooting.h"
 
 namespace AgentRun {
-// Start program with exactly this environment, write input to its stdin and close it.
+// Start program from the main thread with exactly this environment, write input to its stdin and close it.
+// The run ends when the starting process does.
 struct Command {
     QString program;
     QStringList arguments;

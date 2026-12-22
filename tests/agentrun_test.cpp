@@ -89,6 +89,8 @@ private slots:
         base = QFileInfo(root->path()).canonicalFilePath();
         home = base + "/home"; data = home + "/.darling-launcher"; work = data + "/workspaces/one"; tools = data + "/agent-tools/one"; bin = base + "/bin";
         qputenv("HOME", home.toUtf8());
+        qputenv("XDG_RUNTIME_DIR", (base + "/runtime").toUtf8());
+        QVERIFY(QDir().mkpath(base + "/runtime"));
         qputenv("PATH", bin.toUtf8() + ":/usr/bin");
         QVERIFY(QDir().mkpath(work));
         QVERIFY(QDir().mkpath(tools + "/nested"));
@@ -190,7 +192,8 @@ private slots:
         QCOMPARE(report.value("replies").toArray(), QJsonArray({"HTTP/1.1 403 host refused", "HTTP/1.1 403 port refused"}));
         QVERIFY(!QFileInfo::exists(home + "/outside"));
         QCOMPARE(read(home + "/.claude/.credentials.json"), QByteArray("{\"token\": \"refreshed\"}"));
-        QVERIFY(QDir(data + "/agent-run").isEmpty());
+        QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").exists());
+        QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(AgentRunTest)

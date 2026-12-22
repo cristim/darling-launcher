@@ -2,6 +2,7 @@
 #include "agentrun.h"
 #include "discovery.h"
 #include "dyldcachestore.h"
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -9,6 +10,7 @@
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QUuid>
+#include <unistd.h>
 
 namespace {
 // What each agent gets: a private copy of its HOME-relative config directory holding only these files,
@@ -135,7 +137,10 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     const QString problem = sandboxError(bwrap, command.environment);
     if (!problem.isEmpty()) return fail(problem);
 
-    const QString run = data + "/agent-run/" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    // The credential copy lives on tmpfs when there is one, so that a reboot clears it.
+    const QFileInfo runtime(qEnvironmentVariable("XDG_RUNTIME_DIR"));
+    const QString runs = runtime.isAbsolute() && runtime.isDir() && runtime.ownerId() == ::getuid() ? runtime.filePath() + "/darling-launcher" : data;
+    const QString run = runs + "/agent-run/run-" + QUuid::createUuid().toString(QUuid::Id128).left(12);
     const QString config = home + '/' + adapter->directory, promptFile = agent == "agy" ? "launcher-prompt.md" : "";
     QStringList args{"--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr"};
     for (const QString &path : {QString("/bin"), QString("/sbin"), QString("/lib"), QString("/lib64")}) {
@@ -164,7 +169,7 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
 
     QJsonArray extra;
     for (const QString &name : adapter->extra) extra << config + '/' + name;
-    const QJsonObject spec{{"run", run}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
+    const QJsonObject spec{{"run", run}, {"parent", QCoreApplication::applicationPid()}, {"timeout", 7200}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
                            {"hosts", QJsonArray::fromStringList(adapter->hosts)}, {"environment", QJsonObject{{"PATH", "/usr/bin"}}}};
     command.program = python;
     command.arguments = QStringList{"-I", "-c", proxy, "host", QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)), "--", bwrap} + args;

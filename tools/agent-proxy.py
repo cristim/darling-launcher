@@ -2,10 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Runs a sandboxed agent. "host" serves an allow-listing CONNECT proxy on a unix socket around
 bubblewrap and owns the private credential copy; "inside" exposes that socket on the sandbox loopback."""
+import ctypes
+import fcntl
 import ipaddress
 import json
 import os
-import shutil
+import re
 import signal
 import socket
 import stat
@@ -13,6 +15,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import uuid
 
 
 def relay(left, right):
@@ -90,41 +94,140 @@ def read(path):
         return file.read()
 
 
-def copy_back(real, copy, original):
-    """Saves a credential the agent refreshed, unless the host's file moved on meanwhile."""
+def say(message):
     try:
-        status = os.lstat(copy)
-        if not stat.S_ISREG(status.st_mode) or status.st_size > 1 << 20:
-            raise ValueError("not a regular file of a sane size")
-        updated = read(copy)
-        if updated == original:
-            return
-        if not isinstance(json.loads(updated), dict):
-            raise ValueError("not a JSON object")
-        if read(real) != original:
-            raise ValueError("the host file changed during the run")
-        handle, temporary = tempfile.mkstemp(dir=os.path.dirname(real))
+        print(f"agent-proxy: {message}", file=sys.stderr, flush=True)
+    except OSError:  # the launcher may be gone, and cleanup must go on
+        pass
+
+
+def copy_back(real, copy, original):
+    """Saves a credential the agent refreshed and returns what the host file holds now."""
+    status = os.lstat(copy)
+    if not stat.S_ISREG(status.st_mode) or status.st_size > 1 << 20:
+        raise ValueError("not a regular file of a sane size")
+    updated = read(copy)
+    if updated == original:
+        return original
+    if not isinstance(json.loads(updated), dict):
+        raise ValueError("not a JSON object")
+    if read(real) != original:
+        raise ValueError("the host file changed during the run")
+    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(real))
+    try:
+        with os.fdopen(handle, "wb") as file:
+            os.fchmod(file.fileno(), stat.S_IMODE(os.stat(real).st_mode))
+            file.write(updated)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, real)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return updated
+
+
+def listing(directory):
+    os.lseek(directory, 0, os.SEEK_SET)  # listdir leaves the offset at the end
+    return os.listdir(directory)
+
+
+def flatten(top):
+    """Empties the directory fd without recursion or long paths: a folder's children move up, then it goes."""
+    while names := listing(top):
+        for name in names:
+            if not stat.S_ISDIR(os.stat(name, dir_fd=top, follow_symlinks=False).st_mode):
+                os.unlink(name, dir_fd=top)
+                continue
+            os.chmod(name, 0o700, dir_fd=top)  # the agent may have dropped its own permissions
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=top)
+            try:
+                for inner in listing(child):
+                    if stat.S_ISDIR(os.stat(inner, dir_fd=child, follow_symlinks=False).st_mode):
+                        os.chmod(inner, 0o700, dir_fd=child)
+                    os.rename(inner, uuid.uuid4().hex, src_dir_fd=child, dst_dir_fd=top)
+            finally:
+                os.close(child)
+            os.rmdir(name, dir_fd=top)
+
+
+def remove(run, secrets=()):
+    private = os.path.join(run, "private")
+    if os.path.isdir(private) and not os.path.islink(private):
+        os.chmod(private, 0o700)
+        for name in secrets:  # first, so that nothing later can leave them behind
+            try:
+                os.unlink(os.path.join(private, name))
+            except OSError:
+                pass
+    top = os.open(run, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        flatten(top)
+    finally:
+        os.close(top)
+    os.rmdir(run)
+
+
+def sweep(runs):
+    """Removes what killed runs left: our own folder names, owned by the user, with a free lock."""
+    for name in os.listdir(runs):
+        path = os.path.join(runs, name)
         try:
-            with os.fdopen(handle, "wb") as file:
-                os.fchmod(file.fileno(), stat.S_IMODE(os.stat(real).st_mode))
-                file.write(updated)
-                file.flush()
-                os.fsync(file.fileno())
-            os.replace(temporary, real)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-    except (OSError, ValueError) as error:
-        print(f"agent-proxy: refreshed credential not saved: {error}", file=sys.stderr)
+            status = os.lstat(path)
+            if not re.fullmatch("run-[0-9a-f]{12}", name) or not stat.S_ISDIR(status.st_mode) or status.st_uid != os.getuid():
+                continue
+            held = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                remove(path)
+            finally:
+                os.close(held)
+        except BlockingIOError:
+            pass
+        except OSError as error:
+            say(f"stale run not removed: {error}")
 
 
-def remove(run):
-    for parent, directories, _ in os.walk(run):
-        for name in directories:  # the agent may have dropped its own permissions
-            path = os.path.join(parent, name)
-            if not os.path.islink(path):
-                os.chmod(path, 0o700)
-    shutil.rmtree(run)
+def claim(run):
+    """Creates the run folder and locks it for as long as this process lives."""
+    runs = os.path.dirname(run)
+    os.makedirs(runs, 0o700, exist_ok=True)
+    guard = os.open(runs, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(guard, fcntl.LOCK_EX)  # no sweep sees a folder that is not locked yet
+        sweep(runs)
+        os.mkdir(run, 0o700)
+        held = os.open(run, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        return held
+    finally:
+        os.close(guard)
+
+
+def die_with(parent):
+    if ctypes.CDLL(None).prctl(1, signal.SIGTERM) != 0 or os.getppid() != parent:  # 1 is PR_SET_PDEATHSIG
+        raise SystemExit("agent-proxy: the launcher is gone")
+
+
+def supervise(child, limit, save):
+    """Waits for the agent, saving a refreshed credential as it appears."""
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        try:
+            return child.wait(timeout=0.5)
+        except subprocess.TimeoutExpired:
+            try:
+                save()
+            except (OSError, ValueError):
+                pass  # possibly half written; the last attempt reports it
+    say("the run timed out")
+    child.terminate()
+    try:
+        child.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        child.wait()
+    return 124
 
 
 def host(spec, command):
@@ -137,15 +240,16 @@ def host(spec, command):
 
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(number, stop)
+    die_with(spec["parent"])
     run = spec["run"]
-    os.makedirs(os.path.dirname(run), 0o700, exist_ok=True)
-    os.mkdir(run, 0o700)
+    held = claim(run)
+    secrets = [os.path.basename(path) for path in [spec["credential"], *spec["extra"]]]
     try:
         net, private = os.path.join(run, "net"), os.path.join(run, "private")
         os.mkdir(net, 0o700)
         os.mkdir(private, 0o700)
         real = os.path.realpath(spec["credential"])
-        copy = os.path.join(private, os.path.basename(spec["credential"]))
+        copy = os.path.join(private, secrets[0])
         original = read(real)
         for source, target in [(real, copy)] + [(path, os.path.join(private, os.path.basename(path))) for path in spec["extra"]]:
             if os.path.isfile(source):
@@ -164,10 +268,19 @@ def host(spec, command):
         allowed = set(spec["hosts"])
         serve(server, lambda client: tunnel(client, allowed))
         child = subprocess.Popen(command, env=spec["environment"], stdin=stdin)
-        code = child.wait()
-        copy_back(real, copy, original)
+
+        def save():
+            nonlocal original
+            original = copy_back(real, copy, original)
+
+        code = supervise(child, spec["timeout"], save)
+        try:
+            save()
+        except (OSError, ValueError) as error:
+            say(f"refreshed credential not saved: {error}")
     finally:
-        remove(run)
+        remove(run, secrets)
+        os.close(held)
     return code
 
 

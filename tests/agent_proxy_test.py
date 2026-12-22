@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The sandbox proxy's host side, with no network: run from the build directory, which holds the scratch files."""
 import importlib.util
+import json
 import os
 import pathlib
+import signal
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -69,7 +74,10 @@ class CopyBack(unittest.TestCase):
                     file.write(self.old)
             os.chmod(real, 0o600)
             change(real, pathlib.Path(copy))
-            proxy.copy_back(real, copy, self.old)
+            try:
+                proxy.copy_back(real, copy, self.old)
+            except (OSError, ValueError):
+                pass
             self.assertEqual(os.stat(real).st_mode & 0o777, 0o600)
             self.assertEqual(sorted(os.listdir(directory)), ["copy", "real"])
             return proxy.read(real)
@@ -91,6 +99,112 @@ class CopyBack(unittest.TestCase):
             pathlib.Path(real).write_bytes(b'{"token": 3}')
 
         self.assertEqual(self.run_case(both), b'{"token": 3}')
+
+
+def until(condition):
+    deadline = time.monotonic() + 20
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("condition not reached")
+        time.sleep(0.05)
+
+
+def alive(pid):
+    try:
+        with open(f"/proc/{pid}/stat") as file:
+            return file.read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
+class Lifetime(unittest.TestCase):
+    """The host side around an ordinary program standing in for the sandbox."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=os.getcwd())
+        self.addCleanup(directory.cleanup)
+        self.base = pathlib.Path(directory.name)
+        self.real = self.base / "credential.json"
+        self.real.write_bytes(b'{"token": 1}')
+        self.run_dir = self.base / "runs" / "run-000000000001"
+        self.copy = self.run_dir / "private" / "credential.json"
+        self.pid_file = self.base / "pid"
+
+    def command(self, script, **changes):
+        spec = {"run": str(self.run_dir), "parent": os.getpid(), "timeout": 60, "credential": str(self.real), "extra": [],
+                "promptFile": "", "hosts": [], "environment": {"PATH": "/usr/bin"}, **changes}
+        agent = f"import os, time\nopen({str(self.pid_file)!r}, 'w').write(str(os.getpid()))\n{script}"
+        return [sys.executable, "-I", str(source), "host", json.dumps(spec), "--", sys.executable, "-c", agent]
+
+    def agent_pid(self):
+        until(lambda: self.pid_file.exists() and self.pid_file.read_text())
+        pid = int(self.pid_file.read_text())
+        self.addCleanup(lambda: alive(pid) and os.kill(pid, signal.SIGKILL))
+        return pid
+
+    def refresh(self):
+        return f"open({str(self.copy)!r}, 'w').write('{{\"token\": 2}}')\ntime.sleep(60)"
+
+    def test_cancel_stops_the_agent_saves_and_cleans(self):
+        process = subprocess.Popen(self.command(self.refresh()))
+        pid = self.agent_pid()
+        process.terminate()
+        process.wait(20)
+        self.assertFalse(alive(pid))
+        self.assertEqual(self.real.read_bytes(), b'{"token": 2}')
+        self.assertFalse(self.run_dir.exists())
+
+    def test_dies_with_the_launcher(self):
+        launcher = subprocess.Popen([sys.executable, "-c",
+                                     "import json, os, subprocess, sys\ncommand = json.loads(sys.argv[1])\n"
+                                     "spec = json.loads(command[4])\nspec['parent'] = os.getpid()\ncommand[4] = json.dumps(spec)\n"
+                                     "subprocess.run(command)", json.dumps(self.command("time.sleep(60)"))])
+        pid = self.agent_pid()
+        launcher.kill()
+        launcher.wait()
+        until(lambda: not alive(pid) and not self.run_dir.exists())
+
+    def test_refuses_to_start_when_the_launcher_is_already_gone(self):
+        self.assertNotEqual(subprocess.run(self.command("", parent=1), capture_output=True).returncode, 0)
+        self.assertFalse(self.pid_file.exists() or self.run_dir.exists())
+
+    def test_saves_while_running_and_the_next_run_sweeps_a_killed_one(self):
+        process = subprocess.Popen(self.command(self.refresh()))
+        pid = self.agent_pid()
+        until(lambda: self.real.read_bytes() == b'{"token": 2}')
+        process.kill()
+        process.wait()
+        os.kill(pid, signal.SIGKILL)  # bubblewrap's --die-with-parent does this for a real agent
+        self.assertTrue(self.copy.exists())
+        stale = self.run_dir
+        others = [stale.parent / name for name in ("unrelated", "run-short")]
+        for path in others:
+            path.mkdir()
+        self.run_dir = stale.parent / "run-000000000002"
+        subprocess.run(self.command(""), check=True)
+        self.assertEqual(sorted(stale.parent.iterdir()), sorted(others))
+
+    def test_a_sweep_leaves_a_live_run_alone(self):
+        first = subprocess.Popen(self.command("time.sleep(60)"))
+        self.addCleanup(first.wait)
+        self.addCleanup(first.terminate)
+        self.agent_pid()
+        live = self.run_dir
+        self.run_dir, self.pid_file = live.parent / "run-000000000002", self.base / "pid2"
+        subprocess.run(self.command(""), check=True)
+        self.assertTrue((live / "private" / "credential.json").exists())
+
+    def test_cleans_up_after_a_crash_and_a_very_deep_folder(self):
+        deep = (f"os.chdir({str(self.run_dir / 'private')!r})\n"
+                "for i in range(3000):\n    os.mkdir('d'); os.chdir('d')\n"
+                "open('file', 'w').close()\nos.chmod('.', 0)\nos.kill(os.getpid(), 9)")
+        self.assertEqual(subprocess.run(self.command(deep)).returncode, 137)
+        self.assertFalse(self.run_dir.exists())
+
+    def test_stops_an_agent_that_runs_too_long(self):
+        process = subprocess.run(self.command("time.sleep(60)", timeout=1), capture_output=True, timeout=40)
+        self.assertEqual(process.returncode, 124)
+        self.assertFalse(alive(self.agent_pid()) or self.run_dir.exists())
 
 
 if __name__ == "__main__":
