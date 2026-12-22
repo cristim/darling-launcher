@@ -12,12 +12,6 @@ class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QTextEdit;
-struct PrProposal {
-    QJsonObject fields;
-    QByteArray patch;
-    QString commit, error;
-    bool valid() const { return error.isEmpty() && !patch.isEmpty(); }
-};
 namespace LauncherTroubleshooting {
 QStringList agents();
 // The agents a sandboxed background fix can be asked of; opencode is listed so that the refusal can say why.
@@ -27,7 +21,6 @@ struct AgentAccess { QStringList directories; QStringList tools; };
 struct AgentTools { QString directory, run, build, deploy, git, error; bool valid() const { return error.isEmpty(); } };
 AgentTools prepareAgentTools(const QJsonObject &diagnostic, const QString &workspace, const QString &clone);
 QStringList backgroundArguments(const QString &agent, const QString &prompt, const AgentAccess &access = {});
-PrProposal reviewProposal(const QString &file);
 }
 struct RecoveryChoices {
     bool importLibrary = false, report = false, ai = false, remember = false;
@@ -71,7 +64,6 @@ public:
     ~TroubleshootingDialog() override;
 public slots:
     void done(int result) override;
-    void loadProposal(const QString &file);
     void reviewIssue();
     void chooseActions(bool importLibrary, bool report, bool ai, const QString &agent);
     void updateDiagnostic(const QJsonObject &data, bool canImport, bool launchRunning, const QString &result = {});
@@ -98,5 +90,4 @@ private:
     QString gh;
     bool authenticated = false;
     QLabel *status;
-    QPushButton *review;
 };

@@ -137,8 +137,8 @@ prefix is ready; a desktop notification (notify-send) and the window reappear wh
 failed. Scan/Stop/Brewfile buttons sit below the panels; the app lists have a Size column and
 clickable Name/Size headers (replacing the sort dropdown).
 
-Background fixes: only through AgentRun::sandboxed(). Fix verification and PR proposals stay off
-until the patch can be verified from a clean clone.
+Background fixes: only through AgentRun::sandboxed(). The patch comes only from
+AgentHarvest::patch(). No PR is offered until a patch can be verified from a clean clone.
 
 Runtime choice: the launcher uses only the runtime it built (under <data>/workspaces) or one
 the user adopts explicitly; an installed /usr or /opt darling is not adopted automatically.

@@ -39,8 +39,6 @@
 #include <QSettings>
 #include <QDialogButtonBox>
 namespace {
-const char ProposalsOff[] = "PR proposals and fix verification are turned off for now: they ran git in the agent's folder, where the agent can make git run any program. "
-                            "They come back when the launcher takes the patch out of a sandboxed run without doing that.";
 class IssueApprovalDialog : public QDialog {
 public:
     using QDialog::QDialog;
@@ -131,10 +129,6 @@ LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(c
         "cd " + q + workspace + "/darling" + q + " && exec git \"$sub\" \"$@\"\n");
     if (tools.error.isEmpty() && (tools.run.isEmpty() || tools.build.isEmpty() || tools.deploy.isEmpty() || tools.git.isEmpty())) tools.error = "Cannot prepare the agent tools.";
     return tools;
-}
-PrProposal LauncherTroubleshooting::reviewProposal(const QString &) {
-    PrProposal result; result.error = ProposalsOff;
-    return result;
 }
 RecoveryChoices LauncherTroubleshooting::recoveryChoices() {
     QSettings settings("cristim", "darling-launcher");
@@ -345,13 +339,11 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         });
     }
     updateDiagnostic(diagnostic, false, false);
-    review = new QPushButton("Review completed PR proposal…"); review->setObjectName("reviewPrProposal"); review->setEnabled(false); layout->addWidget(review);
-    connect(review, &QPushButton::clicked, this, [this] { const QString file = QFileDialog::getOpenFileName(this, "Choose completed proposal.json", {}, "JSON (*.json)"); if (!file.isEmpty()) loadProposal(file); });
     gh = QStandardPaths::findExecutable("gh");
     if (gh.isEmpty()) status->setText("GitHub CLI is not installed. Agent work and local drafts are available.");
     else {
         auto *check = new QProcess(this);
-        connect(check, &QProcess::finished, this, [this, check](int code, QProcess::ExitStatus exit) { authenticated = code == 0 && exit == QProcess::NormalExit; review->setEnabled(authenticated); for (auto *button : findChildren<QPushButton *>("approveCompletedIssue")) button->setEnabled(authenticated && !button->parent()->property("draftStale").toBool() && !button->parent()->property("submitted").toBool()); status->setText(authenticated ? "GitHub CLI authenticated. Completed issue drafts can be reviewed and explicitly approved here." : "GitHub CLI is not authenticated. Sign in separately before submitting a reviewed issue."); check->deleteLater(); });
+        connect(check, &QProcess::finished, this, [this, check](int code, QProcess::ExitStatus exit) { authenticated = code == 0 && exit == QProcess::NormalExit; setProperty("authenticated", authenticated); for (auto *button : findChildren<QPushButton *>("approveCompletedIssue")) button->setEnabled(authenticated && !button->parent()->property("draftStale").toBool() && !button->parent()->property("submitted").toBool()); status->setText(authenticated ? "GitHub CLI authenticated. Completed issue drafts can be reviewed and explicitly approved here." : "GitHub CLI is not authenticated. Sign in separately before submitting a reviewed issue."); check->deleteLater(); });
         connect(check, &QProcess::errorOccurred, this, [this, check](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) { status->setText("Cannot start GitHub CLI authentication check."); check->deleteLater(); } });
         QTimer::singleShot(15000, check, [this, check] { if (check->state() != QProcess::NotRunning) { status->setText("GitHub CLI authentication check timed out."); check->kill(); } });
         check->start(gh, {"auth", "status", "--hostname", "github.com"});
@@ -491,7 +483,4 @@ void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
         });
     });
     box->open();
-}
-void TroubleshootingDialog::loadProposal(const QString &file) {
-    status->setText(LauncherTroubleshooting::reviewProposal(file).error);
 }

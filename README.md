@@ -238,19 +238,15 @@ database holds every provider's credentials). You confirm the `darlinghq` reposi
 existing issues and PRs are searched, and the agent then works in a new folder under
 `source-fixes/` with a copy of the launcher's own clone. It can write only there and
 reach only its model service. A run that was cancelled, timed out or ran out of memory
-says so and yields no patch. Where bubblewrap cannot sandbox, the choices are disabled
+says so and yields no patch. The patch is taken without running git in that folder, saved
+under `fixes/` and shown with what was left out or needs a look. It is not verified, so no
+PR is offered. Where bubblewrap cannot sandbox, the choices are disabled
 and say why. The popup detects installed Claude, Codex and OpenCode CLIs;
 after you approve the displayed data, **Start selected agent** creates an independent
 workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a
 terminal. No Apple payloads are attached. Tools keep their configured authentication and
 permission boundaries. Source work uses independent clones, private prefixes and the
 heavy-build lock. No push or issue/PR submission is authorized by starting an agent.
-
-PR proposals and fix verification are turned off for now: they ran git in the agent's
-folder, where the agent can make git run any program. **Review completed PR proposal…**
-only says so, and the launcher does not try an agent's fix or submit a source patch.
-They come back when the launcher takes the patch out of a sandboxed run without doing
-that. Tests use fake agents, Git and GitHub CLI, and never submit real issues or PRs.
 
 Before an agent is started, and before an issue is created, open and closed issues and PRs of any
 author are searched for the file and symbol, and only the repository, file names and symbol are

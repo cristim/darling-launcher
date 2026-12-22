@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "agentharvest.h"
 #include "fixrun.h"
 #include <QJsonObject>
 #include <QObject>
@@ -30,6 +31,11 @@ private:
     void launch();
     void append(const QByteArray &output);
     void ended(int code, bool crashed);
+    // Takes the patch out of the workspace; only after every process of the run is gone.
+    void harvest();
+    void harvested(const AgentHarvest::Result &result);
+    // Shows the saved patch. It is not verified, so nothing here sends it anywhere.
+    void show(const AgentHarvest::Result &result, const QString &saved);
     void end(const QString &message);
     Request request;
     FixRun::Source source;

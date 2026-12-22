@@ -95,3 +95,14 @@
 - The host lists come from vendor documentation and have not been tried with the real agents.
 - The memory limit needs a systemd user manager with the memory controller. Without one the run starts with
   no limit and says so in `Command::warning`, which the integration must show.
+
+## Sandboxed fixes (src/backgroundfix.cpp, src/fixrun.cpp)
+
+- No fix is verified, so no PR is offered; `PrSubmission` has no caller until a patch can be built and run from
+  a clean clone.
+- The repository proposed for a missing library is a short table with `darlinghq/darling` as the default; the
+  user has to check it. Submodules of that repository are not cloned.
+- The agent may run commands in its sandbox, where its own copy of the login is readable; it can reach only the
+  hosts of its model service.
+- Clean clones, fix workspaces and saved patches under `~/.darling-launcher` are never removed.
+- The terminal agent still gets the shared `sources/vibedarling` clone and the prefix scripts, unsandboxed.

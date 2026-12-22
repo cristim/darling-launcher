@@ -87,7 +87,7 @@ private slots:
         QVERIFY(!popup->findChild<QTextEdit *>("troubleshootingData")->isVisible()); popup->findChild<QPushButton *>("showDependencyDetails")->click(); QVERIFY(popup->findChild<QTextEdit *>("troubleshootingData")->isVisible());
         auto *apply = popup->findChild<QPushButton *>("runDependencyActions"); QVERIFY(!apply->isEnabled()); QVERIFY(!ai->isEnabled()); copy->setChecked(true); report->setChecked(true); QVERIFY(apply->isEnabled()); consent->setChecked(true);
         data.insert("loaderOutput", "Symbol not found: _Fixture\nExpected in: /usr/lib/fixture.dylib"); popup->updateDiagnostic(data, true, false); QVERIFY(!consent->isChecked());
-        popup->findChild<QLineEdit *>("agentWorkspace")->setText(temporary.path() + "/work"); QTRY_VERIFY(popup->findChild<QPushButton *>("reviewPrProposal")->isEnabled());
+        popup->findChild<QLineEdit *>("agentWorkspace")->setText(temporary.path() + "/work"); QTRY_VERIFY(popup->property("authenticated").toBool());
         QSignalSpy imports(popup, &TroubleshootingDialog::importRequested); apply->click(); QCOMPARE(imports.count(), 1);
         QFile calls(temporary.path() + "/gh-calls"); QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(!calls.readAll().contains("issue create")); calls.close();
         auto *issue = popup->findChild<QDialog *>("issueApprovalDialog"); QVERIFY(issue); QVERIFY(issue->findChild<QTextEdit *>("issueBody")->toPlainText().contains("DPREFIX=")); issue->reject(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -117,45 +117,6 @@ private slots:
         refresh->click(); QVERIFY(body->toPlainText().contains("/usr/lib/b.dylib")); QVERIFY(approve->isEnabled());
     }
 
-    // The agent writes this folder, so the launcher may run no git there: a clean filter, fsmonitor, hook or `.git`
-    // pointer planted in it would run the agent's commands.
-    void nothingPlantedInAProposalTreeRuns_data() {
-        QTest::addColumn<bool>("pointer"); QTest::newRow("own-git-folder") << false; QTest::newRow("git-pointer") << true;
-    }
-    void nothingPlantedInAProposalTreeRuns() {
-        QFETCH(bool, pointer);
-        const QString git = QStandardPaths::findExecutable("git"); QVERIFY(!git.isEmpty());
-        QTemporaryDir temporary; QVERIFY(temporary.isValid());
-        const auto home = qgetenv("HOME"), path = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("HOME", home); qputenv("PATH", path); });
-        qputenv("HOME", temporary.path().toUtf8());
-        const auto at = [&](const QString &name) { return temporary.path() + '/' + name; };
-        const auto write = [&](const QString &name, const QByteArray &contents) { QDir().mkpath(QFileInfo(at(name)).absolutePath()); QFile file(at(name)); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
-        const auto run = [&](const QStringList &args) { QProcess p; p.setWorkingDirectory(at("work/clone")); p.start(git, args); return p.waitForFinished(10000) && p.exitCode() == 0; };
-        QVERIFY(write("work/clone/file.txt", "old\n")); QVERIFY(write("work/clone/.gitattributes", "*.txt filter=evil\n"));
-        QVERIFY(run({"init", "-q", "-b", "main"})); QVERIFY(run({"add", "."})); QVERIFY(run({"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"}));
-        const QByteArray plant = "#!/bin/sh\ntouch '" + at("ran").toUtf8() + "'\ncat\n";
-        QVERIFY(write("plant.sh", plant)); QVERIFY(write("work/clone/.git/hooks/post-index-change", plant));
-        QVERIFY(run({"config", "filter.evil.clean", at("plant.sh")})); QVERIFY(run({"config", "core.fsmonitor", at("plant.sh")}));
-        QVERIFY(write("work/clone/file.txt", "new\n"));
-        QString source = at("work/clone");
-        if (pointer) { // a worktree of the launcher's clone by name, the agent's own repository behind it
-            const QString gitdir = at(".darling-launcher/sources/vibedarling/.git/worktrees/evil");
-            source = at("work/pointed");
-            QVERIFY(write("work/pointed/file.txt", "new\n")); QVERIFY(write("work/pointed/.gitattributes", "*.txt filter=evil\n"));
-            QVERIFY(write("work/pointed/.git", "gitdir: " + gitdir.toUtf8() + "\n"));
-            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/commondir", at("work/clone/.git").toUtf8() + "\n"));
-            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/HEAD", "ref: refs/heads/main\n"));
-            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/gitdir", at("work/pointed/.git").toUtf8() + "\n"));
-            QVERIFY(QFile::copy(at("work/clone/.git/index"), gitdir + "/index"));
-        }
-        QVERIFY(write("work/proposal.json", QJsonDocument(QJsonObject{{"source", source}, {"repo", "VibeDarling/fixture"}, {"base", "main"}, {"head", "me:main"}, {"title", "t"}, {"body", "b"}}).toJson()));
-        QVERIFY(write("bin/git", "#!/bin/sh\necho \"$*\" >> '" + at("git-calls").toUtf8() + "'\nexec '" + git.toUtf8() + "' \"$@\"\n"));
-        qputenv("PATH", at("bin").toUtf8() + ':' + path);
-        const PrProposal proposal = LauncherTroubleshooting::reviewProposal(at("work/proposal.json"));
-        QVERIFY2(!QFileInfo::exists(at("ran")), "a planted command ran");
-        QVERIFY2(!QFileInfo::exists(at("git-calls")), "git ran in the agent's folder");
-        QVERIFY2(proposal.error.contains("turned off"), qPrintable(proposal.error));
-    }
     void noBackgroundAgentIsStarted_data() {
         QTest::addColumn<QString>("agent"); QTest::addColumn<bool>("missing");
         for (const char *agent : {"claude", "codex", "opencode"}) for (bool missing : {false, true})
@@ -260,24 +221,17 @@ private slots:
         TroubleshootingDialog dialog(data); dialog.show(); auto *start = dialog.findChild<QPushButton *>("startFixAgent"); QVERIFY(!start->isEnabled());
         QCOMPARE(QJsonDocument::fromJson(dialog.findChild<QTextEdit *>("troubleshootingData")->toPlainText().toUtf8()).object(), data);
         QVERIFY(dialog.findChild<QLabel *>("contributionChoices")->text().contains("Local workaround"));
-        auto *review = dialog.findChild<QPushButton *>("reviewPrProposal"); QTRY_VERIFY(review->isEnabled());
+        QTRY_VERIFY(dialog.property("authenticated").toBool());
         dialog.findChild<QCheckBox *>("approveAgentData")->setChecked(true); QVERIFY(start->isEnabled());
         const QString workspace = temporary.path() + "/work";
         dialog.findChild<QLineEdit *>("agentWorkspace")->setText(prefix + "/forbidden"); start->click(); QVERIFY(!QFileInfo::exists(prefix + "/forbidden"));
         QVERIFY(QFile::link(prefix, temporary.path() + "/alias")); dialog.findChild<QLineEdit *>("agentWorkspace")->setText(temporary.path() + "/alias/forbidden"); start->click(); QVERIFY(!QFileInfo::exists(prefix + "/forbidden"));
         dialog.findChild<QLineEdit *>("agentWorkspace")->setText(workspace); start->click(); QTRY_VERIFY(QFileInfo::exists(temporary.path() + "/agent-calls"));
         QFile report(workspace + "/TROUBLESHOOTING.json"); QVERIFY(report.open(QIODevice::ReadOnly)); QCOMPARE(QJsonDocument::fromJson(report.readAll()).object(), data);
-        QVERIFY(QDir().mkpath(workspace + "/clone/.git"));
-        const QJsonObject proposal{{"source", workspace + "/clone"}, {"repo", "darlinghq/fixture"}, {"head", "test:fix-fixture"}, {"title", "fixture: repair missing behavior"}, {"body", "Completed synthetic proposal"}};
-        QFile proposalFile(workspace + "/proposal.json"); QVERIFY(proposalFile.open(QIODevice::WriteOnly)); proposalFile.write(QJsonDocument(proposal).toJson()); proposalFile.close();
-        QVERIFY(LauncherTroubleshooting::reviewProposal(proposalFile.fileName()).error.contains("turned off"));
-        dialog.loadProposal(proposalFile.fileName()); QVERIFY(dialog.findChild<QLabel *>("troubleshootingStatus")->text().contains("turned off"));
-        QVERIFY(!dialog.findChild<QDialog *>("prApprovalDialog"));
-        QFile calls(temporary.path() + "/gh-calls"); QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(!calls.readAll().contains("pr create")); calls.close();
         QVERIFY(write("gh", "#!/bin/sh\nexit 1\n"));
         TroubleshootingDialog unauthenticated(data); unauthenticated.show();
         QTRY_VERIFY(unauthenticated.findChild<QLabel *>("troubleshootingStatus")->text().contains("not authenticated"));
-        QVERIFY(!unauthenticated.findChild<QPushButton *>("reviewPrProposal")->isEnabled());
+        QVERIFY(!unauthenticated.property("authenticated").toBool());
     }
 };
 QTEST_MAIN(TroubleshootingTest)

@@ -6,16 +6,35 @@
 #include <QLineEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QTextEdit>
 #include <QTemporaryDir>
 #include <QtTest>
 
 namespace {
 // The fake agent does what TROUBLESHOOTING.json asks and never leaves the sandbox it is started in.
 const char *const kAgent = R"PY(#!/usr/bin/python3
-import json, sys, time
+import json, os, sys, time
 sys.stdin.read()
 mode = json.load(open("TROUBLESHOOTING.json")).get("mode", "done")
 print("started", flush=True)
+def put(path, text, mode=0o644):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    with open(path, "w") as f: f.write(text)
+    os.chmod(path, mode)
+if mode in ("done", "config", "pointer", "attributes"):
+    put("source/a.txt", "changed\n")
+    put("proposal.json", json.dumps({"title": "fixture: repair", "body": "unproven"}))
+# Settings that would run a command of the agent's if git ran in this folder outside the sandbox.
+if mode in ("config", "pointer", "attributes"):
+    plant = os.path.abspath("plant.sh")
+    put(plant, "#!/bin/sh\ntouch '%s'\ncat\n" % json.load(open("TROUBLESHOOTING.json"))["marker"], 0o755)
+    put("source/.git/hooks/post-index-change", open(plant).read(), 0o755)
+    put("source/.git/config", '[core]\nrepositoryformatversion=0\nfsmonitor=%s\n[filter "evil"]\nclean=%s\n' % (plant, plant))
+    put("source/.git/info/attributes", "* filter=evil\n")
+if mode == "attributes": put("source/.gitattributes", "* filter=evil\n")
+if mode == "pointer":
+    os.rename("source/.git", "elsewhere.git")
+    put("source/.git", "gitdir: %s\n" % os.path.abspath("elsewhere.git"))
 if mode == "cancel": time.sleep(60)
 sys.exit({"oom": 123, "timeout": 124, "fail": 3}.get(mode, 0))
 )PY";
@@ -69,6 +88,9 @@ private slots:
     void eachEndingHasItsOwnMessage_data() {
         QTest::addColumn<QString>("mode"); QTest::addColumn<QString>("message");
         QTest::newRow("done") << "done" << "Not verified, no PR offered.";
+        QTest::newRow("planted-config") << "config" << "Not verified, no PR offered.";
+        QTest::newRow("planted-git-pointer") << "pointer" << "Not verified, no PR offered.";
+        QTest::newRow("planted-gitattributes") << "attributes" << "patch was refused";
         QTest::newRow("out-of-memory") << "oom" << "ran out of memory";
         QTest::newRow("timeout") << "timeout" << "timed out";
         QTest::newRow("failed") << "fail" << "failed (exit 3)";
@@ -76,7 +98,8 @@ private slots:
     }
     void eachEndingHasItsOwnMessage() {
         QFETCH(QString, mode); QFETCH(QString, message);
-        BackgroundFix job({"claude", "darlinghq/fixture", {{"mode", mode}}}, nullptr);
+        QWidget owner;
+        BackgroundFix job({"claude", "darlinghq/fixture", {{"mode", mode}, {"marker", base + "/planted-ran"}}}, &owner);
         QSignalSpy finished(&job, &BackgroundFix::finished);
         job.start();
         QVERIFY(job.isRunning());
@@ -88,7 +111,23 @@ private slots:
         QVERIFY(finished.wait(40000));
         const QString said = finished.first().first().toString();
         QVERIFY2(said.contains(message), qPrintable(said));
-        QCOMPARE(said.contains("No patch was taken"), mode != "done");
+        const bool patched = message.startsWith("Not verified");
+        QCOMPARE(said.contains("No patch was taken"), !patched);
+        QVERIFY2(!QFileInfo::exists(base + "/planted-ran"), "a command planted by the agent ran");
+        QCOMPARE(owner.findChild<QDialog *>("fixResultDialog") != nullptr, patched);
+        if (patched) {
+            const QString shown = owner.findChild<QTextEdit *>("fixResult")->toPlainText();
+            QVERIFY2(shown.contains("+changed") && shown.contains("Left out of the patch") && shown.contains("fixture: repair"), qPrintable(shown));
+            const QString saved = data + "/fixes/" + QFileInfo(job.workspace()).fileName() + ".patch";
+            QFile patch(saved);
+            QVERIFY(patch.open(QIODevice::ReadOnly));
+            const QByteArray kept = patch.readAll();
+            QVERIFY(kept.contains("+changed"));
+            // A file changed after the harvest changes nothing that was kept.
+            QVERIFY(put(job.workspace() + "/source/a.txt", "later\n"));
+            QVERIFY(patch.seek(0));
+            QCOMPARE(patch.readAll(), kept);
+        }
         QVERIFY(!job.isRunning());
         QVERIFY(job.workspace().startsWith(data + "/source-fixes/fix-"));
     }
