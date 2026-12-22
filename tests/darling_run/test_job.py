@@ -233,6 +233,23 @@ class PerAppTest(Fixture):
         self.assertEqual(app["status"], "INVALID")
         self.assertIn("dangling symlink", app["invalid_reason"])
 
+    def test_a_loaded_file_belongs_to_the_deepest_prepend_entry(self):
+        outer, inner = self.top + "/over/own", self.top + "/over/own/sub"
+        os.makedirs(inner)
+        for directory in (outer, inner):
+            Path(directory, "Foo.dylib").write_text("x")
+
+        def status(own, arms, loaded):
+            path = loaded + "/Foo.dylib"
+            _, _, apps = self.run_job([("one", f'echo "dyld: loaded: {paths.GUEST_ROOT}{path}"',
+                                        {"prepend": {"library": [own]}, "expect_loaded": [{"name": "Foo.dylib", "path": path}]})],
+                                      arms=[{"name": "a", "prepend": {"library": [arms]}}])
+            return apps["one"]["status"]
+
+        self.assertEqual(status(outer, inner, inner), "unverified")
+        self.assertEqual(status(inner, outer, inner), "exited")
+        self.assertEqual(status(outer, outer, inner), "exited")
+
     def test_a_session_with_no_app_left_is_not_started(self):
         os.makedirs(self.top + "/over/fw/d")
         raw = self.raw([("gone", "true", {"prepend": {"framework": [self.top + "/over/fw"]}}), ("ok", "true", {})],

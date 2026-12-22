@@ -76,8 +76,10 @@ top level and an arm, checked the same way, and the most specific wins: top leve
 value in an arm's or an app's `env` leaves out what an outer level set; it cannot remove what the engine sets, such
 as `DARLING_CRASH_REPORT`. `DARLING_LAUNCHD_STDERR` belongs to the session and is refused per app. An app's
 `prepend` directories come before the arm's, and as for an arm, an app with any `prepend` and no `expect_loaded`
-path is `unverified`. An app with a `prepend` of its own also needs one such path to lie in its own directories, or
-to be its own `insert` file. The arm's copies need not be seen then: an app that loaded only its own still passes. A
+path is `unverified`. An app with a `prepend` of its own also needs one such path to be its own: a loaded file
+belongs to the deepest `prepend` entry, the app's or the arm's, that contains it, and an entry in both counts as the
+app's. One own path is enough: an app whose own `library` copy loaded passes even if its own `insert` never did,
+unless both are expected. The arm's copies need not be seen then: an app that loaded only its own still passes. A
 dangling link under an app's framework directory makes only that app `INVALID`. So does an app's own `library`
 directory or `insert` file that is gone before its session. Each app gets its environment in a subshell of the guest
 script, so none reaches the next app; what an app writes to the prefix, such as user defaults, does stay. The same

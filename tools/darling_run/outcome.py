@@ -73,6 +73,15 @@ def changed_files(app, roots):
     return None
 
 
+def _resolved(prepend):
+    return {os.path.realpath(path) for entries in prepend.values() for path in entries}
+
+
+def _holder(path, entries):
+    """The deepest of the prepend entries that is path or contains it: the one the file belongs to. None outside all."""
+    return max((entry for entry in entries if paths.resolve_within(path, [entry])), key=len, default=None)
+
+
 def app_result(arm, app, record, directory, watch, collect_missing, changed=None):
     """record is the guest's END line; directory holds this app's log; changed is changed_files() after the session."""
     log = f"{directory}/log"
@@ -118,8 +127,8 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     if any(arm["prepend"].values()) and not any("path" in entry for entry in expected_loaded):
         return outcome("unverified", "prepend without an expect_loaded path: nothing shows the override was loaded")
     # classify() saw every expected path loaded; one of them has to be the app's own, or the arm's copy may stand in.
-    own = [path for paths_ in app.get("prepend", {}).values() for path in paths_]
-    if own and not any(paths.resolve_within(e["path"], own) for e in expected_loaded if "path" in e):
+    own = _resolved(app.get("prepend", {}))
+    if own and not any(_holder(e["path"], _resolved(arm["prepend"])) in own for e in expected_loaded if "path" in e):
         return outcome("unverified", "the app's own prepend: no loaded expect_loaded path lies in it")
     if not expect:
         return outcome("exited")
