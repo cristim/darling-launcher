@@ -238,9 +238,10 @@ QString PipelineWorkspace::deliver(const HandoffStore::Release &release, const Q
     ::close(dir);
     return result;
 }
+void PipelineWorkspace::notePlaced(const QString &stage, const QString &rel, const QByteArray &data) const { placed.insert(stage + '/' + rel, sha256(data)); }
 bool PipelineWorkspace::placedByLauncher(const QString &stage, const QString &rel) const {
-    const QString want = placed.value(stage + '/' + rel);
-    return !want.isEmpty() && hashPath(local(root + '/' + stage + '/' + rel)) == want;
+    const QString key = stage + '/' + rel;
+    return placed.contains(key) && placed.contains(key, hashPath(local(root + '/' + key)));
 }
 QString PipelineWorkspace::lockFor(const QString &stage) {
     const int rootFd = openPath(root);
@@ -325,7 +326,8 @@ QString PipelineWorkspace::taint(const QString &stage, const QString &agentId) c
     return error;
 }
 QStringList PipelineWorkspace::firewall(const QString &stage, const QStringList &delivered) const {
-    QSet<QString> forbidden; QStringList problems;
+    QSet<QString> forbidden, libraries; QStringList problems; // libraries: ELF files under research's .tmp/
+    static const QRegularExpression scratch("(?:^|/)\\.tmp/");
     auto visit = [&](const QString &folder, auto file) {
         QList<QByteArray> unlisted;
         const QList<SafeFs::TreeEntry> entries = SafeFs::listTree(root + '/' + folder, &unlisted);
@@ -334,11 +336,13 @@ QStringList PipelineWorkspace::firewall(const QString &stage, const QStringList 
     };
     for (const QString &folder : {QString("research"), QString("research.tainted")})
         visit(folder, [&](const SafeFs::TreeEntry &e, const QString &rel, const QByteArray &path) {
-            // Launcher-written and scratch files are not research material and would only cause false matches.
-            static const QRegularExpression skip("(?:^|/)(?:\\.tmp/.*|BRIEF\\.md|REJECTED\\.txt)$");
-            if (!S_ISREG(e.mode) || e.size == 0 || skip.match(rel).hasMatch()) return;
-            if (const QString h = hashPath(path); !h.isEmpty()) forbidden << h;
-            else problems << folder + '/' + rel + " cannot be read for checking";
+            if (!S_ISREG(e.mode) || e.size == 0) return;
+            const QString h = hashPath(path);
+            // research.tainted/<agent>/x was research/x. Only the launcher's own notes are exempt, by path and content.
+            const QString was = "research/" + (folder == "research" ? rel : rel.section('/', 1));
+            const bool note = (was == "research/BRIEF.md" || was == "research/REJECTED.txt") && placed.contains(was, h);
+            if (h.isEmpty()) problems << folder + '/' + rel + " cannot be read for checking";
+            else if (!note) (rel.contains(scratch) && readPath(path, 4) == "\x7f" "ELF" ? libraries : forbidden) << h;
         });
     QString error;
     for (const auto &r : HandoffStore::releases(root, &error)) if (r.from == "research") forbidden << r.sha256;
@@ -351,7 +355,8 @@ QStringList PipelineWorkspace::firewall(const QString &stage, const QStringList 
         if (e.size == 0) return; // every empty file has the same hash
         const QString h = hashPath(path);
         if (h.isEmpty()) { problems << rel + " cannot be read for checking"; return; }
-        if (forbidden.contains(h)) { problems << rel + " is a copy of research material"; return; }
+        // CLIs unpack the same native libraries into every stage's .tmp/; a copy anywhere else counts.
+        if (forbidden.contains(h) || (libraries.contains(h) && !rel.contains(scratch))) { problems << rel + " is a copy of research material"; return; }
         if (e.size > MaxScanned) { problems << rel + " is too large to check for raw trace records"; return; }
         if (!HandoffCheck::rawTraceObjects(QString::fromUtf8(readPath(path, MaxScanned))).isEmpty()) problems << rel + " contains raw trace records";
     });

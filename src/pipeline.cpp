@@ -340,7 +340,9 @@ void MissingSymbolPipeline::launch(const QString &stage) {
             record("FIREWALL", {{"stage", stage}, {"problems", QJsonArray::fromStringList(problems)}, {"report_to_compliance", true}});
             finish(State::Failed, "The " + stage + " workspace holds material it must never see: " + problems.join("; ")); return;
         }
-    if (!writeNewFile(dir, "BRIEF.md", brief(stage).toUtf8())) { finish(State::Failed, "Cannot write the " + stage + " brief."); return; }
+    const QByteArray briefText = brief(stage).toUtf8();
+    if (!writeNewFile(dir, "BRIEF.md", briefText)) { finish(State::Failed, "Cannot write the " + stage + " brief."); return; }
+    ws.notePlaced(stage, "BRIEF.md", briefText);
     if (::mkdir(QFile::encodeName(dir + "/.tmp").constData(), 0700) != 0 && errno != EEXIST) { finish(State::Failed, "Cannot create the " + stage + " temporary folder."); return; }
     struct stat tmpSt {};
     if (::lstat(QFile::encodeName(dir + "/.tmp").constData(), &tmpSt) != 0 || !S_ISDIR(tmpSt.st_mode)) { finish(State::Failed, "The " + stage + " temporary folder is not a folder."); return; }
@@ -609,7 +611,9 @@ void MissingSymbolPipeline::revise(const QStringList &reasons) {
         finish(State::Failed, "The " + activeStage + " output was rejected " + QString::number(MaxRevisions + 1) + " times: " + reasons.join("; "));
         return;
     }
-    if (!writeNewFile(ws.stageDir(activeStage), "REJECTED.txt", (reasons.join('\n') + '\n').toUtf8())) { finish(State::Failed, "Cannot write REJECTED.txt."); return; }
+    const QByteArray rejected = (reasons.join('\n') + '\n').toUtf8();
+    if (!writeNewFile(ws.stageDir(activeStage), "REJECTED.txt", rejected)) { finish(State::Failed, "Cannot write REJECTED.txt."); return; }
+    ws.notePlaced(activeStage, "REJECTED.txt", rejected);
     if (record("REVISE", {{"stage", activeStage}, {"agent", agentId}, {"reasons", QJsonArray::fromStringList(reasons)}})) launch(activeStage);
 }
 void MissingSymbolPipeline::taint(const QString &reason, const QStringList &complianceRules) {

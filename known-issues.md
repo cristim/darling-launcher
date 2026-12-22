@@ -31,6 +31,8 @@
 - A research folder tree 64 levels deep or more cannot be listed completely, which stops the run at the impl stage.
 - Recovery lists the base folder and reaches each run by path, so a link swapped into the base path between the
   checks and the listing would be followed.
+- Identical text or cache files that an agent CLI writes into .tmp in both research and a later stage now taint
+  the run; to be checked on the first real run.
 - The handoff checker accepts two evasions: `asm_weight` splits on `;` and `|` inside brackets, so three lines
   like `ldr x0, [x1|x2]` pass; and R6 matches only the collapsed path, so `/Volumes/./System/foo` passes.
   Fixing either changes the oracle, so it needs the C++ mirror, a new review and a new pin.

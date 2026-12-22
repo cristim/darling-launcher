@@ -187,6 +187,35 @@ private slots:
         QCOMPARE(mode(QFile::decodeName(outside)), 0500u);
         ::chmod(outside.constData(), 0700);
     }
+    void researchInALauncherNamedOrScratchFileIsStillCompared_data() {
+        QTest::addColumn<QString>("file");
+        for (const char *f : {"research/BRIEF.md", "research/notes/REJECTED.txt", "research/.tmp/out.md", "research.tainted/a1/sub/BRIEF.md"}) QTest::newRow(f) << QString(f);
+    }
+    void researchInALauncherNamedOrScratchFileIsStillCompared() {
+        QFETCH(QString, file);
+        const auto ws = make(); QVERIFY(QDir().mkpath(QFileInfo(ws.root + '/' + file).path()));
+        put(ws.root + '/' + file, "private notes\n"); put(ws.stageDir("impl") + "/copy.md", "private notes\n");
+        QVERIFY(ws.firewall("impl", {}).join('\n').contains("copy.md is a copy of research material"));
+    }
+    void launcherNotesAndScratchLibrariesAreNotResearch() {
+        const auto ws = make(); QVERIFY(QDir().mkpath(ws.root + "/research.tainted/a1")); QVERIFY(QDir().mkpath(ws.stageDir("research") + "/.tmp")); QVERIFY(QDir().mkpath(ws.stageDir("impl") + "/.tmp"));
+        const QByteArray brief("the brief\n"), rejected("R6\n"), library("\x7f" "ELF\0\0", 6);
+        ws.notePlaced("research", "BRIEF.md", brief); ws.notePlaced("research", "REJECTED.txt", rejected);
+        put(ws.stageDir("research") + "/BRIEF.md", brief); put(ws.root + "/research.tainted/a1/REJECTED.txt", rejected); put(ws.stageDir("research") + "/.tmp/lib.so", library);
+        put(ws.stageDir("impl") + "/a", brief); put(ws.stageDir("impl") + "/b", rejected); put(ws.stageDir("impl") + "/.tmp/c", library);
+        QVERIFY(!ws.firewall("impl", {}).join('\n').contains("copy of research material"));
+    }
+    void binaryCopiedFromResearchScratchIsCaught_data() {
+        QTest::addColumn<QByteArray>("data"); QTest::addColumn<QString>("copy");
+        const QByteArray macho("\xcf\xfa\xed\xfe\x0c\x00\x00\x01", 8), elf("\x7f" "ELF\0\0", 6);
+        QTest::newRow("Mach-O to impl") << macho << "a"; QTest::newRow("Mach-O to impl/.tmp") << macho << ".tmp/a"; QTest::newRow("ELF out of .tmp") << elf << "a";
+    }
+    void binaryCopiedFromResearchScratchIsCaught() {
+        QFETCH(QByteArray, data); QFETCH(QString, copy);
+        const auto ws = make(); QVERIFY(QDir().mkpath(ws.stageDir("research") + "/.tmp")); QVERIFY(QDir().mkpath(ws.stageDir("impl") + "/.tmp"));
+        put(ws.stageDir("research") + "/.tmp/lib", data); put(ws.stageDir("impl") + '/' + copy, data);
+        QVERIFY(ws.firewall("impl", {}).join('\n').contains(copy + " is a copy of research material"));
+    }
     void recoversARunWhoseUnlockStoppedHalfway() {
         auto ws = make(); QCOMPARE(ws.lockFor("impl"), QString());
         QCOMPARE(::chmod(QFile::encodeName(ws.root).constData(), 0700), 0);

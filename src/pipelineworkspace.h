@@ -32,6 +32,8 @@ public:
     // Copies a released handoff into <stage>/inputs/ after re-checking its hash.
     QString deliver(const HandoffStore::Release &release, const QString &stage) const;
     // True when <stage>/<rel> is a file importTrace or deliver wrote and it still has that content.
+    // Records what the launcher wrote at <stage>/<rel>.
+    void notePlaced(const QString &stage, const QString &rel, const QByteArray &data) const;
     bool placedByLauncher(const QString &stage, const QString &rel) const;
     QString lockFor(const QString &stage);
     // Gives back just enough access to read <stage>/OUTPUT.md while the other folders stay locked.
@@ -48,6 +50,6 @@ public:
 private:
     struct Locked { quint64 inode; qint64 ctimeSec, ctimeNsec; unsigned mode; };
     QHash<QString, Locked> locked;
-    mutable QHash<QString, QString> placed; // "<stage>/<rel>" -> sha256
+    mutable QMultiHash<QString, QString> placed; // "<stage>/<rel>" -> sha256
     quint64 baseInode = 0;
 };
