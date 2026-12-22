@@ -148,6 +148,12 @@ The install is identified by the path and SHA-256 of its `bin/darling`, and for 
 `version` (its id) and `commit` of its receipt. The run never asks the binary: anything but `status` sets up or
 changes `DPREFIX`, or `~/.darling` without one, and older builds do not know `status`.
 
+`crashed` and `crash` are about the started program, by the process id in Darling's crash report (a report that names
+none counts as its own). Crashes of other processes, forked children included, leave the status alone and are in
+`child_crashes` (`count`, `first`); `"fail_on_child_crash": true` on an app makes any of them `crashed`, which an `exe`
+that only wraps the program under test needs. Darling reports a crash only when the signal kills the process: a
+program that handles it and exits is judged by its exit code and output.
+
 Results:
 
 - Run state: `waiting` (with the reason), `running`, `done`, `invalid` (finished,
@@ -161,7 +167,7 @@ Results:
   `prepend` has no `expect_loaded` path) or `INVALID` (with `invalid_reason`: never ran, or nothing can be concluded).
   `passed` needs the wanted verdict and the wanted exit code; `expectation_met` is `null` for
   any status other than `passed` and `unmet`.
-- Per app: exit code, times, `verdict` and `context`, crash and `raises`, missing-symbol
+- Per app: exit code, times, `verdict` and `context`, crash, `child_crashes` and `raises`, missing-symbol
   counts, `loaded`, windows, screenshots, leftover processes, log path (and `stderr` path with `separate_stderr`) and SHA-256. Per arm:
   effective environment in host and guest form, override and policy hashes. Teardown signals
   only processes this run started (the job is a child subreaper, so they stay below it when

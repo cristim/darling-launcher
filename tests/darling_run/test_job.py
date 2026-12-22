@@ -307,6 +307,25 @@ class JobTest(Fixture):
         self.assertEqual((hang["rc"], hang["timed_out"]), (137, True))
         self.assertGreaterEqual(hang["end"] - hang["start"], 10)
 
+    def test_only_the_started_program_s_crash_is_the_app_s_status(self):
+        report = ("report() { printf '=== darling crash report v1 ===\\nprocess: pid %d tid %d\\nsignal: %s\\n"
+                  "=== end darling crash report ===\\n' $1 $1 \"$2\" >&2; }; ")
+        children = report + "(report $BASHPID 'SIGSEGV (11)'); (report $BASHPID 'SIGABRT (6)'); "
+        passing = {"expect": {"regex": r"RESULT (\w+)", "want": "PASS"}}
+        got = self.apps_of(self.job([
+            ("children", children + "echo RESULT PASS", {**passing, "separate_stderr": True}),
+            ("strict", children + "echo RESULT PASS", {**passing, "fail_on_child_crash": True}),
+            # Its own report, also when it then exits 0 as a handler might make it.
+            ("own", children + "report $$ 'SIGBUS (10)'; echo RESULT PASS", passing)]).run())
+        self.assertEqual({name: app["status"] for name, app in got.items()},
+                         {"children": "passed", "strict": "crashed", "own": "crashed"}, got)
+        self.assertEqual({name: app["crash"] and app["crash"]["signal"] for name, app in got.items()},
+                         {"children": None, "strict": None, "own": "SIGBUS"})
+        for app in got.values():
+            self.assertEqual((app["child_crashes"]["count"], app["child_crashes"]["first"]["signal"]), (2, "SIGSEGV"))
+            self.assertNotEqual(app["child_crashes"]["first"]["pid"], None)
+        self.assertIn("2 child", got["strict"]["reason"])
+
     def test_load_failure_is_a_result(self):
         state = self.job([("a", 'echo "dyld[1]: Symbol not found: _x"; exit 134', {})]).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "load_failed")
@@ -333,7 +352,7 @@ class JobTest(Fixture):
         queued = self.job([("a", "true", {})])
         request_file = Path(queued.run_dir.path, "request.json")
         stored = json.loads(request_file.read_text())
-        for key in ("separate_stderr", "sha256"):
+        for key in ("separate_stderr", "fail_on_child_crash", "sha256"):
             del stored["apps"][0][key]
         del stored["mode"]
         request_file.write_text(json.dumps(stored))

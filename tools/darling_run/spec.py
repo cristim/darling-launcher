@@ -30,6 +30,7 @@ class AppRecord:
     timed_out: bool = False
     noexec: bool = False
     leftovers: tuple = ()
+    pid: int = None  # the started program's, as the guest numbers it
 
 
 def write_spec(path, apps):
@@ -72,10 +73,11 @@ def read_records(path, ids):
         elif kind == "LEFTOVER" and len(record.leftovers) < 64:
             record.leftovers += (rest,)
         elif kind == "END":
-            end = re.fullmatch(r"rc=(\d{1,3}|noexec) timeout=([01]) (\d+)", rest)
+            end = re.fullmatch(r"rc=(\d{1,3}|noexec) timeout=([01])(?: pid=(\d{1,10}))? (\d+)", rest)
             if end:
                 record.noexec = end.group(1) == "noexec"
                 record.rc = None if record.noexec else int(end.group(1))
                 record.timed_out = end.group(2) == "1"
-                record.end = int(end.group(3))
+                record.pid = end.group(3) and int(end.group(3))
+                record.end = int(end.group(4))
     return records

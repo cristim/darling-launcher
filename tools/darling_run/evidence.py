@@ -22,6 +22,8 @@ _FRAME = re.compile(r"^\s*\d+\s+(.+?)\s+0x[0-9a-fA-F]+\s+(.*?),?$")
 _LOADED = re.compile(r"^dyld(?:\[\d+\])?: (?:loaded: (?:<[0-9A-Fa-f-]{36}> )?|<[0-9A-Fa-f-]{36}> )(/.+)$")
 _LOAD_FAILURE = re.compile(r"(?:^|dyld(?:\[\d+\])?: )(Symbol not found|Library not loaded): (.+)$")
 _SIGNAL = re.compile(r"^signal: (\w+) \((\d+)\)")
+_REPORT, _REPORT_END = "=== darling crash report v1 ===", "=== end darling crash report"
+_PROCESS = re.compile(r"process: pid (\d{1,10}) tid \d+$")
 # Unanchored, unlike _LOAD_FAILURE: an app may report a failed dlopen or dlsym in the middle of a line of its own.
 _ANY_FAILURE = re.compile(r"symbol not found|library not loaded|image not found|no suitable image found", re.IGNORECASE)
 
@@ -48,11 +50,19 @@ class Crash:
     fault: str
     frames: tuple
     reason: str
+    pid: int  # None when the report names no process
+
+
+@dataclass(frozen=True)
+class ChildCrashes:
+    count: int
+    first: Crash
 
 
 @dataclass(frozen=True)
 class LogEvidence:
-    crash: Crash
+    crash: Crash  # the started program's
+    child_crashes: ChildCrashes  # of every other process, None without one
     raises: tuple
     load_failures: tuple
     loaded: tuple  # None when dyld printed no loaded-image lines
@@ -167,15 +177,12 @@ def _reason(raised):
     return f"{raised.name}: {raised.reason}{where}"
 
 
-def parse_crash(lines, uncaught=None):
-    """The last v1 report in the log, or None. A cut-off report is still read."""
-    starts = [i for i, x in enumerate(lines) if x.endswith("=== darling crash report v1 ===")]
-    if not starts:
-        return None
+def _crash(lines, start, pid, uncaught):
+    """The report whose fields begin at lines[start]. A cut-off report is still read."""
     fields = {}
     signal, number = "", 0
-    for line in lines[starts[-1] + 1:starts[-1] + 16]:
-        if line.startswith("=== end darling crash report"):
+    for line in lines[start:start + 15]:
+        if line.startswith(_REPORT_END) or line.endswith(_REPORT) or _PROCESS.search(line):
             break
         m = _SIGNAL.match(line)
         if m:
@@ -184,7 +191,26 @@ def parse_crash(lines, uncaught=None):
         if sep:
             fields[key] = value
     return Crash(signal, number, fields.get("pc", ""), fields.get("lr", ""), fields.get("fault", ""),
-                 uncaught.frames if uncaught else (), _reason(uncaught) if uncaught else "")
+                 uncaught.frames if uncaught else (), _reason(uncaught) if uncaught else "", pid)
+
+
+def parse_crashes(lines, program=None, uncaught=None):
+    """(the last v1 report of the process `program`, ChildCrashes of all others), None for a side without one. A report
+    that names no process counts as the program's, and so does every report when program is None: in doubt it is
+    the program that crashed. Processes are read off their own lines, since reports written at once interleave."""
+    reports = [i for i, x in enumerate(lines) if x.endswith(_REPORT)]
+    if not reports:
+        return None, None
+    named = [(i, int(m.group(1))) for i, m in enumerate(map(_PROCESS.search, lines)) if m]
+    own = [(i, pid) for i, pid in named if program is None or pid == program]
+    others = [(i, pid) for i, pid in named if program is not None and pid != program]
+    crash = None
+    if own:
+        crash = _crash(lines, own[-1][0] + 1, own[-1][1], uncaught)
+    elif len(reports) > len(named):
+        crash = _crash(lines, reports[-1] + 1, None, uncaught)
+    children = ChildCrashes(len(others), _crash(lines, others[0][0] + 1, others[0][1], None)) if others else None
+    return crash, children
 
 
 def _load_failures(lines):
@@ -228,9 +254,9 @@ def cache_problems(lines, names, cut):
     return problems
 
 
-def parse_log(path, expect=None, stderr=None, cached=()):
+def parse_log(path, expect=None, stderr=None, cached=(), pid=None):
     """expect is None or {"regex": str, "want": str}. A missing log raises. stderr is the file of an app that keeps it
-    apart from path: expect does not see it, everything else reads both."""
+    apart from path: expect does not see it, everything else reads both. pid is the started program's."""
     raw, truncated = _raw_lines(path)
     printed = "\n".join(map(clean, raw))
     if stderr:
@@ -242,7 +268,7 @@ def parse_log(path, expect=None, stderr=None, cached=()):
     raises, uncaught = _raises(lines)
     loaded = tuple(dict.fromkeys(m.group(1) for m in map(_LOADED.match, lines) if m))[:MAX_LOADED]  # each process prints its own
     verdict = evaluate(expect, printed, truncated or clipped) if expect else None
-    return LogEvidence(parse_crash(lines, uncaught), raises, _load_failures(lines), loaded or None,
+    return LogEvidence(*parse_crashes(lines, pid, uncaught), raises, _load_failures(lines), loaded or None,
                        verdict, truncated, clipped,
                        cache_problems(lines, cached, truncated or clipped))
 

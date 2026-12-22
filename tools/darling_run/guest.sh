@@ -67,5 +67,5 @@ while next; [ "$tok" != end ]; do
 	processes | awk -v old="$before" -v self="$$" -v id="$id" '
 		BEGIN { n = split(old, a, " "); for (i = 1; i <= n; i++) seen[a[i]] = 1 }
 		!($1 in seen) && $1 != self && $2 != self { pid = $1; $1 = ""; $2 = ""; sub(/^ +/, ""); print "LEFTOVER " id " " pid " " $0 }'
-	echo "END $id rc=$rc timeout=$timeout $(date +%s)"
+	echo "END $id rc=$rc timeout=$timeout pid=$pid $(date +%s)"
 done

@@ -60,11 +60,13 @@ def app_result(arm, app, record, directory, watch, collect_missing):
         return outcome("INVALID", "not executable in the guest")
     expected_loaded = arm["expect_loaded"][app["id"]]
     try:
-        found = evidence.parse_log(log, expect, stderr, [e["name"] for e in expected_loaded if "source" in e])
+        found = evidence.parse_log(log, expect, stderr, [e["name"] for e in expected_loaded if "source" in e], record.pid)
         missing = evidence.parse_collect(f"{directory}/missing") if collect_missing else None
     except (OSError, verdict.PatternTooSlow) as error:
         return outcome("INVALID", str(error))
-    result.update(crash=found.crash and dataclasses.asdict(found.crash), raises=[dataclasses.asdict(r) for r in found.raises],
+    result.update(crash=found.crash and dataclasses.asdict(found.crash),
+                  child_crashes=found.child_crashes and dataclasses.asdict(found.child_crashes),
+                  raises=[dataclasses.asdict(r) for r in found.raises],
                   loaded=found.loaded, log_truncated=found.truncated, log_clipped=found.clipped, missing=missing and dataclasses.asdict(missing),
                   **(found.verdict or {}))
     status, reason = evidence.classify(found, expected_loaded)
@@ -72,6 +74,8 @@ def app_result(arm, app, record, directory, watch, collect_missing):
         return outcome(status, reason)
     if found.crash:
         return outcome("crashed")
+    if app.get("fail_on_child_crash") and found.child_crashes:
+        return outcome("crashed", f"{found.child_crashes.count} child process(es) crashed")
     if any(arm["prepend"].values()) and not any("path" in entry for entry in expected_loaded):
         return outcome("unverified", "prepend without an expect_loaded path: nothing shows the override was loaded")
     if not expect:

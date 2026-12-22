@@ -58,6 +58,23 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(got.crash.reason, "")
         self.assertIsNone(self.log("all fine\n").crash)
 
+    def test_crashes_are_told_apart_by_process_and_in_doubt_are_the_program_s(self):
+        head, tail = CRASH.splitlines(True)[0], "".join(CRASH.splitlines(True)[2:])
+        path = self.dir / "log"
+
+        def crashes(text):
+            path.write_text(text)
+            got = evidence.parse_log(path, pid=7)
+            return got.crash and got.crash.pid, got.child_crashes and got.child_crashes.count, got.crash is not None
+
+        child = CRASH.replace("pid 7 ", "pid 8 ")
+        self.assertEqual(crashes(child), (None, 1, False))
+        # Two reports written at once: the program's process line is not right after a header of its own.
+        self.assertEqual(crashes(head + head + "process: pid 7 tid 7\nprocess: pid 8 tid 8\n" + tail), (7, 1, True))
+        # Cut off before it named a process, or the line is spoiled.
+        self.assertEqual(crashes(child + head), (None, 1, True))
+        self.assertEqual(crashes(head + tail), (None, None, True))
+
     def test_expect_reads_the_cleaned_log(self):
         got = self.log("RESULT FAIL\x07\n", {"regex": r"RESULT (\w+)$", "want": "FAIL"}).verdict
         self.assertEqual((got["verdict"], got["expectation_met"], got["context"]), ("FAIL", True, ["RESULT FAIL"]))

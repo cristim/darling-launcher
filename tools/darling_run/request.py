@@ -107,7 +107,8 @@ def _loaded(value, label):
 
 
 def _app(value, label, config, dprefix, taken):
-    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr", "sha256"),
+    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr",
+                           "fail_on_child_crash", "sha256"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
@@ -124,7 +125,8 @@ def _app(value, label, config, dprefix, taken):
     return {"id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
             "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),
-            "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr")}
+            "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr"),
+            "fail_on_child_crash": fields.flag(value.get("fail_on_child_crash", False), f"{label}.fail_on_child_crash")}
 
 
 def _per_app(value, label, base, parse):
