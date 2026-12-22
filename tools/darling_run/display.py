@@ -143,9 +143,23 @@ class HeadlessDisplay(_Display):
             shutil.rmtree(self.runtime_dir, ignore_errors=True)
 
 
-def _unescape(text, escapes):
-    """xprop writes control characters as octal; in a class it also escapes quotes and backslashes."""
-    return re.sub(rf"\\({escapes})", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else m[1], text)
+def _unescape(text):
+    """xprop writes a class with control characters as octal, quotes and backslashes escaped."""
+    return re.sub(r"\\([0-7]{3}|.)", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else m[1], text)
+
+
+def _title(said):
+    """_NET_WM_NAME is UTF-8. WM_NAME counts only without it: Darling writes UTF-8 there too, others Latin-1. Both are
+    read as bytes, because as text xprop converts them and writes a newline the same way as a literal \012."""
+    for name, other in (("_NET_WM_NAME", None), ("WM_NAME", "latin-1")):
+        found = re.search(rf"(?m)^{name} = (.*)$", said)
+        if found:
+            raw = bytes(int(byte, 16) for byte in found[1].split(", ") if byte)
+            try:
+                return raw.decode()
+            except UnicodeDecodeError:
+                return raw.decode(other or "utf-8", "replace")
+    return ""
 
 
 def _write_cookie(path):
@@ -242,16 +256,15 @@ class XvfbDisplay(_Display):
             fields = dict(re.findall(r"(?m)^\s*(Width|Height|Map State): (\w+)", about.stdout.decode("utf-8", "replace")))
             if fields.get("Map State") != "IsViewable" or int(fields["Width"]) * int(fields["Height"]) <= 1:
                 continue
-            named = self._x("xprop", "-id", ident, "WM_NAME", "WM_CLASS")
+            as_bytes = [arg for name in ("_NET_WM_NAME", "WM_NAME") for arg in ("-f", name, "8x", " = $0+\n")]
+            named = self._x("xprop", "-id", ident, "-notype", *as_bytes, "_NET_WM_NAME", "WM_NAME", "WM_CLASS")
             if named is None:
                 return None
             if named.returncode:
                 continue
             said = named.stdout.decode("utf-8", "replace")
-            title = re.search(r'(?m)^WM_NAME\(\w+\) = "(.*)"$', said)
-            kind = re.search(r'(?m)^WM_CLASS\(\w+\) = "(?:\\.|[^"\\])*", "((?:\\.|[^"\\])*)"', said)
-            found[ident] = {"title": clean(_unescape(title[1], "[0-7]{3}")) if title else "",
-                            "app_id": clean(_unescape(kind[1], "[0-7]{3}|.")) if kind else ""}
+            kind = re.search(r'(?m)^WM_CLASS = "(?:\\.|[^"\\])*", "((?:\\.|[^"\\])*)"', said)
+            found[ident] = {"title": clean(_title(said)), "app_id": clean(_unescape(kind[1])) if kind else ""}
         # X gives a later client the ids of an earlier one, so an id that is gone is nobody's.
         self._seen &= existing
         self._earlier &= existing

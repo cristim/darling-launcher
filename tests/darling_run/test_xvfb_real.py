@@ -49,15 +49,25 @@ class Client:
             data += part
         return data
 
+    def atom(self, name):
+        self.socket.sendall(struct.pack("<BBHHxx", 16, 0, 2 + len(padded(name)) // 4, len(name)) + padded(name))
+        return struct.unpack_from("<I", self.read(32), 8)[0]
+
+    def put(self, ident, prop, kind, value):
+        self.socket.sendall(struct.pack("<BBHIIIBxxxI", 18, 0, 6 + len(padded(value)) // 4, ident, prop, kind, 8,
+                                        len(value)) + padded(value))
+
+    def round_trip(self):
+        self.socket.sendall(struct.pack("<BxH", 43, 1))  # GetInputFocus: the server has done everything before it
+        self.read(32)
+
     def window(self, title, wm_class):
         ident, self.next = self.next, self.next + 1
         self.socket.sendall(struct.pack("<BBHIIhhHHHHII", 1, 0, 8, ident, self.root, 0, 0, 50, 40, 0, 1, 0, 0))
         for prop, value in ((39, title), (67, wm_class)):  # WM_NAME, WM_CLASS, both of type STRING
-            self.socket.sendall(struct.pack("<BBHIIIBxxxI", 18, 0, 6 + len(padded(value)) // 4, ident, prop, 31, 8,
-                                            len(value)) + padded(value))
+            self.put(ident, prop, 31, value)
         self.socket.sendall(struct.pack("<BxHI", 8, 2, ident))
-        self.socket.sendall(struct.pack("<BxH", 43, 1))  # a round trip: the server has done all of the above
-        self.read(32)
+        self.round_trip()
         return ident
 
 
@@ -104,6 +114,20 @@ class InsideTest(unittest.TestCase):
         self.assertFalse(authority.exists())
         print("real tools: a client without the cookie was refused, one with it connected", file=sys.stderr)
 
+    def test_titles_come_out_exactly(self):
+        text = "Untitled \u2014 Edited \u00e9"
+        with display.XvfbDisplay(self.dir, "320x240") as server:
+            client = Client(200, server.authority)
+            # As Darling writes it: UTF-8 bytes in a WM_NAME of type STRING.
+            client.window(text.encode(), b"i\0A\0")
+            client.window(b"C:\\101 \\012", b"i\0B\0")
+            both = client.window(b"not this one", b"i\0C\0")
+            client.put(both, client.atom(b"_NET_WM_NAME"), client.atom(b"UTF8_STRING"), (text + " too").encode())
+            client.round_trip()
+            self.assertEqual(sorted(w["title"] for w in server.windows().values()),
+                             sorted([text, "C:\\101 \\012", text + " too"]))
+            client.socket.close()
+
     def test_two_clients_in_a_row_reuse_the_id_and_are_both_seen(self):
         with display.XvfbDisplay(self.dir, "320x240") as server:
             seen, ids = [], []
@@ -133,7 +157,7 @@ class RealToolsTest(unittest.TestCase):
                               timeout=120, env=dict(os.environ, **{INSIDE: "1", "PYTHONDONTWRITEBYTECODE": "1"}))
         sys.stderr.write(done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Ran 3 tests", done.stderr)
+        self.assertIn("Ran 4 tests", done.stderr)
         self.assertNotIn("skipped", done.stderr)
 
 

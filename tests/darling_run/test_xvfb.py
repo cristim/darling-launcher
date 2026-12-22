@@ -33,7 +33,8 @@ time.sleep(60)
 """
 
 
-# FAKE_WINDOWS: a JSON file of {id: [map state, width, height, WM_NAME line or null]}; "fail" or "hang" the listing.
+# FAKE_WINDOWS: a JSON file of {id: [map state, width, height, WM_NAME or null, _NET_WM_NAME]}, the last optional;
+# "fail" or "hang" the listing.
 XWININFO = """#!/usr/bin/env python3
 import json, os, sys, time
 top = os.environ["FAKE_X_TMP"]
@@ -57,8 +58,10 @@ XPROP = """#!/usr/bin/env python3
 import json, os, sys
 windows = json.load(open(os.environ["FAKE_X_TMP"] + "/windows"))
 entry = windows.get(sys.argv[sys.argv.index("-id") + 1], [None] * 4)  # the root has no name
-print('WM_NAME(STRING) = "%s"' % entry[3] if entry[3] is not None else "WM_NAME:  not found.")
-print('WM_CLASS(STRING) = "inst", "Cl\\\\"ass"')
+for name, value in (("_NET_WM_NAME", entry[4] if len(entry) > 4 else None), ("WM_NAME", entry[3])):
+    hexed = ", ".join("0x%x" % byte for byte in (value or "").encode())
+    print("%s = %s" % (name, hexed) if value is not None else name + ":  not found.")
+print('WM_CLASS = "inst", "Cl\\\\"ass"')
 """
 IMPORT = """#!/bin/sh
 echo "$@" >> "$FAKE_X_TMP/imports"
@@ -186,15 +189,21 @@ class WindowTest(Stands):
         (self.x / "windows").write_text(json.dumps(windows))
 
     def test_only_viewable_windows_larger_than_a_point_each_asked_by_itself(self):
-        self.show({"0x10": ["IsViewable", 5, 5, 'a "q" \\ b\\012c'], "0x11": ["IsUnMapped", 5, 5, "hidden"],
+        self.show({"0x10": ["IsViewable", 5, 5, 'a "q" \\101 b\nc é'], "0x11": ["IsUnMapped", 5, 5, "hidden"],
                    "0x12": ["IsViewable", 1, 1, "dot"], "0x13": ["IsViewable", 1, 9, None]})
         with self.server() as server:
-            self.assertEqual(server.windows(), {"0x10": {"title": 'a "q" \\ bc', "app_id": 'Cl"ass'},
+            self.assertEqual(server.windows(), {"0x10": {"title": 'a "q" \\101 bc é', "app_id": 'Cl"ass'},
                                                 "0x13": {"title": "", "app_id": 'Cl"ass'}})
             shot = server.screenshot(self.dir / "s.png")
         self.assertEqual(shot, str(self.dir / "s.png"))
         self.assertEqual((self.x / "imports").read_text(), f"-display :200 -window root {shot}\n")
         self.assertEqual((self.x / "authorities").read_text(), f"{server.authority}\n")
+
+    def test_net_wm_name_comes_first_and_wm_name_only_without_it(self):
+        self.show({"0x10": ["IsViewable", 5, 5, "old", "new é"], "0x11": ["IsViewable", 5, 5, "old", ""],
+                   "0x12": ["IsViewable", 5, 5, "é"]})
+        with self.server() as server:
+            self.assertEqual([w["title"] for w in server.windows().values()], ["new é", "", "é"])
 
     def test_an_id_that_is_gone_is_new_again_but_a_failed_query_drops_nothing(self):
         one, two = ["IsViewable", 5, 5, "one"], ["IsViewable", 5, 5, "two"]
