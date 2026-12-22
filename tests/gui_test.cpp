@@ -397,6 +397,49 @@ private slots:
         QVERIFY(!window.findChild<QWidget *>("Apply settings")); QVERIFY(window.findChild<QLabel *>("logPath")->text().endsWith(QDir::homePath() + "/.darling-launcher/logs/launcher.log"));
 
     }
+    void runningPrefixIsStoppedOnlyOnConfirmation_data() {
+        QTest::addColumn<bool>("confirm");
+        QTest::newRow("yes") << true;
+        QTest::newRow("no") << false;
+    }
+    void runningPrefixIsStoppedOnlyOnConfirmation() {
+        QFETCH(bool, confirm);
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(source + "/usr/lib")); QVERIFY(QDir().mkpath(source + "/usr/share/langid")); QVERIFY(QDir().mkpath(prefix));
+        auto put = [](const QString &path, const QByteArray &data) { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data); };
+        put(source + "/usr/lib/fixture.dylib", "synthetic fixture"); put(source + "/usr/share/langid/langid.inv", "inv");
+        put(runtime, "#!/bin/sh\nif [ \"$1\" = shutdown ]; then rm \"$DPREFIX/.init.pid\"; touch \"$DPREFIX/stopped\"; exit 0; fi\nif [ -f \"$DPREFIX/usr/lib/fixture.dylib\" ]; then echo launched; exit 0; fi\nprintf 'Library not loaded: /usr/lib/fixture.dylib\\n  Referenced from: /Applications/Fixture.app/Contents/MacOS/Fixture\\n  Reason: image not found\\n'\nexit 1\n");
+        QVERIFY(QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        put(prefix + "/.init.pid", QByteArray::number(QCoreApplication::applicationPid()));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        int asked = 0;
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box) return;
+            if (box->windowTitle() != "Stop the prefix?") { box->accept(); return; }
+            ++asked; QVERIFY(box->text().contains("everything running in this prefix"));
+            box->button(confirm ? QMessageBox::Yes : QMessageBox::No)->click();
+        });
+        answer.start(20);
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 1, 5000);
+        if (confirm) {
+            QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 5000);
+            QVERIFY(QFileInfo::exists(prefix + "/stopped")); QVERIFY(QFileInfo::exists(prefix + "/usr/lib/fixture.dylib"));
+            return;
+        }
+        QTRY_VERIFY(window.statusBar()->currentMessage().contains("Nothing was imported"));
+        for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
+        QTRY_COMPARE_WITH_TIMEOUT(asked, 2, 5000);
+        QVERIFY(!QFileInfo::exists(prefix + "/stopped")); QVERIFY(!QFileInfo::exists(prefix + "/usr/lib/fixture.dylib"));
+        QVERIFY(!QFileInfo::exists(prefix + "/usr/share/langid"));
+    }
     void importDiagnoseRetry_data() {
         QTest::addColumn<bool>("retrySuccess");
         QTest::addColumn<bool>("missingLibrary");

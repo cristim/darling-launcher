@@ -90,6 +90,9 @@ private:
     void showRecovery(const QString &key);
     void updateRecovery(const QString &key, const QString &result = {});
     void importDependency(const QString &key, const QString &source, const QString &destination);
+    // False when the prefix is stopped and the caller may write. Otherwise asks to stop it, runs `retry` once it
+    // is stopped, or reports to `refused`; the caller returns at once.
+    bool stopFirst(const QString &prefixPath, std::function<void()> retry, std::function<void(const QString &)> refused = {});
     void openTroubleshooting();
     QProgressBar *progress;
     MountDialog *mountDialog = nullptr;

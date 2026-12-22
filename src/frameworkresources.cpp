@@ -2,6 +2,7 @@
 #include "frameworkresources.h"
 #include "core.h"
 #include "macho.h"
+#include "prefixstate.h"
 #include "safefs.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -343,6 +344,8 @@ bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, R
     if (available < 0) return fail(error, "Cannot determine the free space of the prefix; nothing was copied.");
     if (qint64(plan.bytes) + Plan::kReserveBytes > available)
         return fail(error, "Not enough free space: the import needs about " + formatBytes(plan.bytes) + " on disk plus a 512 MiB reserve, and the prefix has " + formatBytes(quint64(available)) + " free. Nothing was copied.");
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     int done = 0;
     for (const Entry &entry : plan.entries) {
         if (cancelled && cancelled()) return fail(error, "Cancelled after " + QString::number(done) + " of " + QString::number(plan.entries.size()) + " items; run the import again to resume.");

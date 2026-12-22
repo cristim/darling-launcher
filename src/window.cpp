@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window.h"
+#include "prefixstate.h"
 #include "log.h"
 #include <cstring>
 #include <memory>
@@ -527,6 +528,8 @@ void Window::importDependency(const QString &key, const QString &source, const Q
     if (!pending.contains(key)) { QMessageBox::information(this, "Diagnosis", "Select an app with a missing loader dependency."); return; }
     if (runningApps.contains(key)) { QMessageBox::information(this, "Diagnosis", "The launch process is still running after the loader error. Choose Stop selected prefix processes, then retry. This stops all apps in this prefix."); return; }
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
+    if (stopFirst(destination, [this, key, source, destination] { importDependency(key, source, destination); },
+                  [this, key](const QString &message) { updateRecovery(key, message); })) return;
     const auto missing = pending.value(key);
     QJsonObject step{{"symbol", missing.symbol}, {"failure", missing.missingLibrary ? "missing library" : "missing symbol"}, {"library", missing.expectedIn}, {"referencedFrom", missing.referencedFrom}, {"action", "imported from selected volume"}, {"loaderOutput", outputs.value(key)}};
     step.insert("sourceVolume", source); step.insert("sourceLibrary", source + missing.expectedIn); step.insert("destinationPrefix", destination);
@@ -560,11 +563,52 @@ void Window::importDependency(const QString &key, const QString &source, const Q
     }));
 
 }
+bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, std::function<void(const QString &)> refused) {
+    QString why;
+    if (!PrefixState::prefixRunning(prefixPath, {}, &why)) return false;
+    const auto refuse = [this, refused](const QString &reason) {
+        importRunning = false;
+        const QString message = "Nothing was imported: " + reason;
+        setBusy(activeProcesses > 0, message);
+        if (refused) refused(message);
+    };
+    const QStringList running = PrefixState::prefixProcesses(prefixPath);
+    QString list = running.isEmpty() ? QString("The processes in it could not be listed.") : "Running in it:\n" + running.mid(0, 20).join('\n');
+    if (running.size() > 20) list += QString("\n... and %1 more").arg(running.size() - 20);
+    importRunning = true; // no second import while the question is open
+    if (QMessageBox::question(this, "Stop the prefix?",
+            "Importing needs a stopped prefix, and this one may be running (" + why + ").\n\n" + list +
+            "\n\nStopping ends everything running in this prefix, including apps started from a terminal or another tool. "
+            "An older Darling launcher may also stop other prefixes.\n\nStop it and import?",
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) { refuse("the prefix was left running."); return true; }
+    if (!QFileInfo(darling->text()).isExecutable()) { refuse("select a Darling launcher to stop the prefix with."); return true; }
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    LaunchEnv::stripDyld(&env);
+    env.remove("DARLING_INSTALL_PREFIX");
+    if (!runtimeRoot->text().isEmpty()) env.insert("DARLING_INSTALL_PREFIX", runtimeRoot->text());
+    env.insert("DPREFIX", prefixPath);
+    auto *stop = new QProcess(this);
+    stop->setProcessEnvironment(env);
+    const auto finished = [this, stop, prefixPath, retry, refuse] {
+        stop->deleteLater();
+        if (PrefixState::prefixRunning(prefixPath)) { refuse("the prefix is still running after shutdown."); return; }
+        importRunning = false;
+        retry();
+    };
+    connect(stop, &QProcess::finished, this, finished);
+    connect(stop, &QProcess::errorOccurred, this, [finished](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) finished(); });
+    QTimer::singleShot(60000, stop, [stop] { stop->kill(); });
+    setBusy(true, "Stopping the prefix…");
+    LauncherLog::write("launch", "stopping prefix " + prefixPath + " for an import, as confirmed");
+    stop->start(darling->text(), {"shutdown"});
+    return true;
+}
 void Window::importLangid() {
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     const QString v = volume->text(), p = prefix->text();
+    if (stopFirst(p, [this] { importLangid(); })) return;
     auto *watcher = new QFutureWatcher<QPair<QStringList, QString>>(this);
     importRunning = true; setBusy(true, "Importing language data…");
     connect(watcher, &QFutureWatcher<QPair<QStringList, QString>>::finished, this, [this, watcher] {
@@ -639,6 +683,7 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     const QString v = volume->text(), p = prefix->text();
+    if (stopFirst(p, [=] { runResourceImport(title, logTag, what, planner, summarize); })) return;
     using Scan = QPair<FrameworkResources::Plan, QString>;
     using Copy = QPair<FrameworkResources::Result, QString>;
     auto *scan = new QFutureWatcher<Scan>(this);
@@ -697,6 +742,7 @@ void Window::importBundles(const QStringList &names) {
     if (importRunning) { statusBar()->showMessage("An app import is already in progress."); return; }
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
+    if (stopFirst(prefix->text(), [this, names] { importBundles(names); })) return;
     auto *watcher = new QFutureWatcher<QPair<QList<AppEntry>, QString>>(this);
     importRunning = true; setBusy(true, "Importing selected apps…");
     for (const auto &name : names) available->setActivity(name, AppBrowser::State::Queued);

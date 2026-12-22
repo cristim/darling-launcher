@@ -25,10 +25,8 @@ bool runtimeProvides(const QString &runtimeRoot, const QString &installName) {
 PrefixSession::~PrefixSession() { if (lockFd >= 0) ::close(lockFd); }
 
 bool openSession(const QString &prefix, const ImportOptions &options, PrefixSession *session, QString *error) {
-    session->lockFd = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, error);
+    session->lockFd = PrefixState::lockStopped(prefix, "libraries", error, options.procFs);
     if (session->lockFd < 0) return false;
-    QString why;
-    if (PrefixState::prefixRunning(prefix, options.procFs, &why)) return fail(error, "Refusing to change libraries while the prefix may be running: " + why);
     return Libraries::load(prefix, &session->file, error);
 }
 

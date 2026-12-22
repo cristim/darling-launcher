@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "prefixstate.h"
+#include "core.h"
+#include "safefs.h"
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <cstring>
 #include <cerrno>
 #include <fcntl.h>
@@ -12,11 +16,11 @@
 
 namespace PrefixState {
 bool socketMayBeLive(const QString &socketPath) {
-    const QByteArray path = QFile::encodeName(socketPath);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    // Darling cannot bind a socket path this long either, so a prefix like this is treated as running rather than probed.
-    if (path.size() >= int(sizeof(addr.sun_path))) return true;
+    // Current darlingserver refuses a longer path; older ones cut it to what fits and bind that. Probing the cut
+    // path finds those, and finds nothing where no server could have started.
+    const QByteArray path = QFile::encodeName(socketPath).left(sizeof(addr.sun_path) - 1);
     memcpy(addr.sun_path, path.constData(), path.size());
     const int fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return true;
@@ -52,5 +56,45 @@ bool prefixRunning(const QString &prefix, const ProcFs &procFs, QString *why) {
     }
     if (procFs.socketMayBeLive(prefix + "/.darlingserver.sock")) return running("darlingserver socket is live or unprobeable");
     return false;
+}
+
+int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs) {
+    SafeFs::Fd lock(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, error));
+    if (lock.fd < 0) return -1;
+    QString why;
+    if (prefixRunning(prefix, procFs, &why)) {
+        LauncherCore::fail(error, "Refusing to change " + what + " while the prefix may be running: " + why
+                                      + ". Stop everything in it first (darling shutdown with DPREFIX set to it).");
+        return -1;
+    }
+    return lock.release();
+}
+
+QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs) {
+    auto slurp = [](const QString &path) {
+        QFile file(path);
+        return file.open(QIODevice::ReadOnly) ? file.read(4096) : QByteArray();
+    };
+    const qint64 init = slurp(prefix + "/.init.pid").trimmed().toLongLong();
+    if (init <= 0) return {};
+    QHash<qint64, QList<qint64>> children;
+    for (const QString &name : QDir(procFs.procRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool isPid = false;
+        const qint64 pid = name.toLongLong(&isPid);
+        if (!isPid) continue;
+        const QByteArray stat = slurp(procFs.procRoot + "/" + name + "/stat");
+        const auto fields = stat.mid(stat.lastIndexOf(')') + 2).split(' '); // state, ppid, ... after "pid (comm)"
+        if (fields.size() > 1) children[fields[1].toLongLong()] << pid;
+    }
+    QStringList result;
+    QList<qint64> queue{init};
+    for (int i = 0; i < queue.size() && queue.size() < 10000; ++i) {
+        const QString dir = procFs.procRoot + "/" + QString::number(queue[i]);
+        QByteArray command = slurp(dir + "/cmdline").replace('\0', ' ').trimmed();
+        if (command.isEmpty()) command = slurp(dir + "/comm").trimmed();
+        if (!command.isEmpty()) result << QString::number(queue[i]) + " " + QString::fromLocal8Bit(command.left(120));
+        queue += children.value(queue[i]);
+    }
+    return result;
 }
 }

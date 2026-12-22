@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.h"
 #include "langidcli.h"
+#include "frameworkscli.h"
+#include "systemresourcescli.h"
+#include "safefs.h"
+#include "frameworkresources.h"
+#include "systemresources.h"
 #include "sources.h"
 #include <QCryptographicHash>
 #include <QDir>
@@ -126,6 +131,46 @@ private slots:
         QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/System/Library/PrivateFrameworks/Calculate.framework/Versions/A/Calculate", &error));
         QVERIFY(error.contains("no standalone library file"));
         QVERIFY(!QFileInfo::exists(prefix + "/System/Library/PrivateFrameworks/Calculate.framework"));
+    }
+    void everyImportRefusesARunningOrLockedPrefix_data() {
+        QTest::addColumn<bool>("running");
+        QTest::newRow("running") << true;
+        QTest::newRow("locked") << false;
+    }
+    void everyImportRefusesARunningOrLockedPrefix() {
+        QFETCH(bool, running);
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix";
+        auto put = [](const QString &path, const QByteArray &data) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath())); QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data);
+        };
+        put(volume + "/Applications/T.app/Contents/Info.plist", "<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>T</string></dict></plist>");
+        put(volume + "/Applications/T.app/Contents/MacOS/T", "x");
+        put(volume + "/System/Library/Frameworks/F.framework/Resources/Info.plist", "<plist/>");
+        put(volume + "/usr/lib/libx.dylib", "x");
+        put(volume + "/usr/share/langid/langid.inv", "inv");
+        put(volume + "/Library/Data/item/a.txt", "a");
+        QVERIFY(QDir().mkpath(prefix));
+        SafeFs::Fd held(-1);
+        QString error;
+        // The test's own pid is a live process that is not a darlingserver: the prefix counts as running.
+        if (running) put(prefix + "/.init.pid", QByteArray::number(QCoreApplication::applicationPid()));
+        else { held.fd = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &error); QVERIFY(held.fd >= 0); }
+        const QString reason = running ? "may be running" : "holds .darling-launcher/lock";
+        AppEntry entry;
+        QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        QStringList copied;
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        auto cli = [&](auto main, const QStringList &args) {
+            QString out, err; int code; { QTextStream o(&out), e(&err); code = main(args, o, e); }
+            return code == 1 && err.contains(reason);
+        };
+        const QStringList both{"--volume", volume, "--prefix", prefix};
+        QVERIFY(cli(langidImportMain, both));
+        QVERIFY(cli(frameworksImportMain, both + QStringList{"--yes"}));
+        QVERIFY(cli(systemResourcesImportMain, both + QStringList{"--yes", "--path", "/Library/Data/item", "--only", "/Library/Data/item", "--list-file", temporary.path() + "/none"}));
+        for (const QString &made : {"/Applications", "/usr", "/System", "/Library"}) QVERIFY2(!QFileInfo::exists(prefix + made), qPrintable(made));
     }
     void langidImportCli() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());

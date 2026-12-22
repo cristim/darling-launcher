@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.h"
 #include "sources.h"
+#include "prefixstate.h"
+#include "safefs.h"
 #include "launchenv.h"
 #include <QProcess>
 #include <functional>
@@ -305,6 +307,8 @@ bool importApp(const QString &volume, const QString &prefix, const QString &rela
     if (!QFileInfo::exists(source + "/Contents/MacOS/" + executable))
         return fail(error, "Bundle executable is missing");
     const QString destRelative = "Applications/" + QFileInfo(source).fileName();
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     if (!safeCopy(source, prefix + '/' + destRelative, volume, prefix, error)) return false;
     QString displayName = plistString(source + "/Contents/Info.plist", "CFBundleDisplayName");
     if (displayName.isEmpty()) displayName = plistString(source + "/Contents/Info.plist", "CFBundleName");
@@ -385,6 +389,8 @@ bool importLibrary(const QString &volume, const QString &prefix, const QString &
         return fail(error, "Library path is outside supported macOS system locations");
     if (!QFileInfo(volume + expectedIn).isFile())
         return fail(error, "The source has no standalone library file at " + expectedIn + ". Framework resources alone cannot satisfy the loader. The library may reside in the macOS dyld shared cache; cache extraction is not supported. No library was imported.");
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     return safeCopy(volume + '/' + relative, prefix + '/' + relative, volume, prefix, error);
 }
 
@@ -398,6 +404,8 @@ bool importLangidData(const QString &volume, const QString &prefix, QStringList 
     if (!within(sourceRoot, QFileInfo(volume).canonicalFilePath())) return fail(error, "Source is outside the selected volume");
     QMap<QString, QByteArray> wanted;
     if (!treeDigest(sourceRoot, &wanted, error)) return false;
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     if (QFileInfo::exists(destination) || QFileInfo(destination).isSymLink()) {
         if (QFileInfo(destination).isSymLink() || !within(QFileInfo(destination).canonicalFilePath(), QFileInfo(prefix).canonicalFilePath()))
             return fail(error, "Destination is unsafe: " + destination);

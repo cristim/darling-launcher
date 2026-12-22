@@ -31,6 +31,20 @@ public:
 class PrefixStateTest : public QObject {
     Q_OBJECT
 private slots:
+    void listsTheServerAndEverythingBelowIt() {
+        Fixture f; f.pidFile("10\n");
+        auto proc = [&](int pid, int parent, const QByteArray &command) {
+            const QString dir = f.proc.path() + "/" + QString::number(pid);
+            write(dir + "/stat", QByteArray::number(pid) + " (a) b) S " + QByteArray::number(parent) + " 0 0");
+            write(dir + "/cmdline", command);
+        };
+        proc(10, 1, QByteArray("darlingserver\0/p", 16));
+        proc(11, 10, "launchd");
+        proc(12, 11, "TextEdit");
+        proc(13, 1, "unrelated");
+        QCOMPARE(PrefixState::prefixProcesses(f.prefix.path(), f.fs()), (QStringList{"10 darlingserver /p", "11 launchd", "12 TextEdit"}));
+        QVERIFY(PrefixState::prefixProcesses(f.proc.path(), f.fs()).isEmpty());
+    }
     void noPidNoSocketIsStopped() { Fixture f; QVERIFY(!f.running()); }
     void pidFileWithAbsentProcessIsStopped() { Fixture f; f.pidFile("4242\n"); QVERIFY(!f.running()); }
     void liveSocketMeansRunningEvenWithoutPidFile() { Fixture f; f.live = true; QVERIFY(f.running()); }
@@ -74,7 +88,15 @@ private slots:
         QVERIFY(PrefixState::socketMayBeLive(path));
         ::close(s);
         QVERIFY(!PrefixState::socketMayBeLive(path)); // stale socket file: ECONNREFUSED
-        QVERIFY(PrefixState::socketMayBeLive(dir.path() + "/" + QString(200, 'x'))); // unprobeable: doubt
+        // a path longer than a socket address is probed where darlingserver binds it: cut to fit
+        const QString longPath = dir.path() + "/" + QString(200, 'x');
+        QVERIFY(!PrefixState::socketMayBeLive(longPath));
+        const QByteArray cut = QFile::encodeName(longPath).left(sizeof(a.sun_path) - 1);
+        memcpy(a.sun_path, cut.constData(), cut.size());
+        const int server = ::socket(AF_UNIX, SOCK_DGRAM, 0); // the kind darlingserver uses
+        QVERIFY(::bind(server, reinterpret_cast<sockaddr *>(&a), sizeof(a)) == 0);
+        QVERIFY(PrefixState::socketMayBeLive(longPath));
+        ::close(server);
     }
 };
 QTEST_APPLESS_MAIN(PrefixStateTest)
