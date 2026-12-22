@@ -249,6 +249,10 @@ only says so, and the launcher does not try an agent's fix or submit a source pa
 They come back when the launcher takes the patch out of a sandboxed run without doing
 that. Tests use fake agents, Git and GitHub CLI, and never submit real issues or PRs.
 
+Before an agent is started, and before an issue is created, open and closed issues and PRs of any
+author are searched for the file and symbol, and only the repository, file names and symbol are
+sent. You can open what was found instead; a failed search is reported as failed.
+
 ### Machine defaults and a private source build
 
 With no saved prefix, the launcher proposes its own `prefixes/default` location

@@ -15,6 +15,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextEdit>
+#include <QTextBrowser>
 #include <QTextDocument>
 #include <QTimer>
 #include <QPointer>
@@ -70,8 +71,8 @@ private slots:
     void missingDependencyChoices() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", oldPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
-        QVERIFY(write("codex", "#!/bin/sh\n"));
-        QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\nif [ \"$1\" = issue ]; then while [ \"$#\" -gt 0 ]; do if [ \"$1\" = --body-file ]; then /usr/bin/cat \"$2\" > '" + temporary.path().toUtf8() + "/approved-body'; fi; shift; done; echo https://example.invalid/issues/1; fi\n"));
+        QVERIFY(write("codex", "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + temporary.path().toUtf8() + "/agent-calls'\nprintf 'working\\n'\n/usr/bin/sleep 1\nprintf 'finished\\n'\n"));
+        QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\nif [ \"$1\" = search ]; then echo '[]'; fi\nif [ \"$1\" = issue ]; then while [ \"$#\" -gt 0 ]; do if [ \"$1\" = --body-file ]; then /usr/bin/cat \"$2\" > '" + temporary.path().toUtf8() + "/approved-body'; fi; shift; done; echo https://example.invalid/issues/1; fi\n"));
         qputenv("PATH", temporary.path().toUtf8());
         QVERIFY(LauncherTroubleshooting::backgroundArguments("codex", "test").contains("workspace-write")); QCOMPARE(LauncherTroubleshooting::backgroundArguments("claude", "test").first(), "--print"); QCOMPARE(LauncherTroubleshooting::backgroundArguments("opencode", "test").first(), "run"); QVERIFY(LauncherTroubleshooting::backgroundArguments("unknown", "test").isEmpty());
         { const auto args = LauncherTroubleshooting::backgroundArguments("claude", "the prompt", {{"/clone", "/prefix"}, {"Bash(git -C /clone:*)", "Bash(/tools/run.sh:*)"}});
@@ -93,6 +94,8 @@ private slots:
         popup->reviewIssue(); issue = popup->findChild<QDialog *>("issueApprovalDialog"); QVERIFY(issue);
         QCOMPARE(issue->findChild<QLineEdit *>("issueRepository")->text(), QString("darlinghq/darling")); QVERIFY(issue->findChild<QLineEdit *>("issueRepository")->isReadOnly());
         issue->findChild<QLineEdit *>("issueTitle")->clear(); issue->findChild<QPushButton *>("approveCompletedIssue")->click(); QVERIFY(issue->findChild<QLabel *>("issueSubmissionStatus")->text().contains("Complete the title")); issue->findChild<QLineEdit *>("issueTitle")->setText("Fixture missing dependency"); const QString approved = "Exact reviewed draft\nLiteral $(echo secret) and `literal` remain text.\n"; issue->findChild<QTextEdit *>("issueBody")->setPlainText("see /home/someone/log"); issue->findChild<QPushButton *>("approveCompletedIssue")->click(); QVERIFY(issue->findChild<QLabel *>("issueSubmissionStatus")->text().contains("Not sent: the issue contains a home folder path"));
+        QTRY_VERIFY(issue->findChild<QTextBrowser *>("existingPrs"));
+        QVERIFY2(issue->findChild<QTextBrowser *>("existingPrs")->toPlainText().contains("No existing issue or PR found for _Fixture, fixture.dylib"), qPrintable(issue->findChild<QTextBrowser *>("existingPrs")->toPlainText()));
         issue->findChild<QTextEdit *>("issueBody")->setPlainText(approved); issue->findChild<QPushButton *>("approveCompletedIssue")->click();
         QTRY_VERIFY(issue->findChild<QLabel *>("issueSubmissionStatus")->text().startsWith("Issue submitted:"));
         QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(calls.readAll().contains("issue create --repo darlinghq/darling")); calls.close();
@@ -212,6 +215,34 @@ private slots:
         QVERIFY(QDir().mkpath(temporary.path() + "/it's"));
         qputenv("DARLING_LAUNCHER_LOCK_DIR", (temporary.path() + "/it's/locks").toUtf8());
         QVERIFY(!LauncherTroubleshooting::prepareAgentTools(diagnostic, workspace, clone).valid());
+    }
+    void existingPrsAreShownBeforeAnAgentStarts_data() {
+        QTest::addColumn<QByteArray>("answer"); QTest::addColumn<QString>("shown"); QTest::addColumn<bool>("proceed");
+        const QByteArray one = "echo '[{\"number\":7,\"title\":\"already fixes it\",\"state\":\"closed\",\"url\":\"https://github.com/darlinghq/fixture/pull/7\",\"repository\":{\"nameWithOwner\":\"darlinghq/fixture\"}}]'";
+        QTest::newRow("found-then-continue") << one << "already fixes it" << true;
+        QTest::newRow("found-then-stop") << one << "darlinghq/fixture #7 (closed)" << false;
+        QTest::newRow("search-failed") << QByteArray("exit 1") << "This does not mean there are none" << false;
+    }
+    void existingPrsAreShownBeforeAnAgentStarts() {
+        QFETCH(QByteArray, answer); QFETCH(QString, shown); QFETCH(bool, proceed);
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());
+        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); });
+        auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
+        QVERIFY(write("gh", "#!/bin/sh\n[ \"$1\" = auth ] && exit 0\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\n" + answer + "\n"));
+        QVERIFY(write("claude", "#!/bin/sh\nexit 0\n")); QVERIFY(write("xdg-terminal-exec", "#!/bin/sh\nprintf started > '" + temporary.path().toUtf8() + "/agent-calls'\n"));
+        qputenv("PATH", temporary.path().toUtf8());
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingLibrary", "/usr/lib/libfixture.dylib"}, {"missingSymbol", "_FixtureSymbol"}}); dialog.show();
+        dialog.findChild<QCheckBox *>("backgroundAgent")->setChecked(false); dialog.findChild<QCheckBox *>("approveAgentData")->setChecked(true);
+        dialog.findChild<QLineEdit *>("agentWorkspace")->setText(temporary.path() + "/work");
+        dialog.findChild<QPushButton *>("startFixAgent")->click();
+        QTRY_VERIFY(dialog.findChild<QDialog *>("existingPrDialog")); auto *box = dialog.findChild<QDialog *>("existingPrDialog");
+        QVERIFY2(box->findChild<QTextBrowser *>("existingPrs")->toPlainText().contains(shown), qPrintable(box->findChild<QTextBrowser *>("existingPrs")->toPlainText()));
+        QVERIFY(!QFileInfo::exists(temporary.path() + "/work"));
+        QFile calls(temporary.path() + "/gh-calls"); QVERIFY(calls.open(QIODevice::ReadOnly)); const auto sent = calls.readAll();
+        QVERIFY2(sent.startsWith("search issues --include-prs --owner darlinghq ") && sent.contains("-- _FixtureSymbol") && !sent.contains("/usr/lib") && !sent.contains(temporary.path().toUtf8()), sent.constData());
+        box->findChild<QPushButton *>(proceed ? "startDespiteExistingPr" : "keepExistingPr")->click();
+        if (proceed) QTRY_VERIFY(QFileInfo::exists(temporary.path() + "/agent-calls"));
+        else { QTest::qWait(100); QVERIFY(!QFileInfo::exists(temporary.path() + "/work")); }
     }
     void troubleshootingApprovalBoundaries() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());

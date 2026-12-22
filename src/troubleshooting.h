@@ -90,6 +90,9 @@ signals:
     void stopRequested();
     void backgroundStatus(const QString &message);
 private:
+    // Runs then() at once when nothing was found, else after the user chose to start anyway.
+    void searchExistingPrs(const std::function<void()> &then);
+    bool searching = false;
     QString issueBody() const;
     void updateIssueDrafts();
     bool applyingChoices = false;

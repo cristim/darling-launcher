@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
+#include "log.h"
+#include "prsearch.h"
 #include "core.h"
 #include "discovery.h"
 #include "prefixbuilder.h"
 #include "nightlyruntime.h"
 #include <QComboBox>
 #include <QCheckBox>
+#include <QDesktopServices>
+#include <QFutureWatcher>
+#include <QtConcurrentRun>
 #include <QDir>
 #include <QFile>
 #include <QFileDialog>
@@ -21,6 +26,7 @@
 #include <QStandardPaths>
 #include <QTemporaryFile>
 #include <QTimer>
+#include <QTextBrowser>
 #include <QTextEdit>
 #include <QTextDocument>
 #include <QUuid>
@@ -45,6 +51,13 @@ public:
         QDialog::done(result);
     }
 };
+void addExistingPrs(QVBoxLayout *layout, const PrSearch::Result &result) {
+    QString html = PrSubmission::visible(result.summary()).toHtmlEscaped();
+    for (const auto &pr : result.found)
+        html += "<p><a href=\"" + pr.url.toHtmlEscaped() + "\">" + (pr.isPr ? "Review or test PR " : "Read issue ") + PrSubmission::visible(pr.repo + " #" + QString::number(pr.number) + " (" + pr.state + ")").toHtmlEscaped()
+                + "</a> " + PrSubmission::visible(pr.title).toHtmlEscaped() + "</p>";
+    auto *list = new QTextBrowser; list->setObjectName("existingPrs"); list->setOpenExternalLinks(true); list->setHtml(html); list->setMaximumHeight(160); layout->addWidget(list);
+}
 }
 QStringList LauncherTroubleshooting::agents() {
     QStringList result;
@@ -248,7 +261,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
     auto *start = new QPushButton("Start selected agent"); start->setObjectName("startFixAgent"); start->setEnabled(false);
     connect(consent, &QCheckBox::toggled, this, [=](bool approved) { start->setEnabled(approved && agents->count() > 0 && !QStandardPaths::findExecutable("xdg-terminal-exec").isEmpty()); }); agentLayout->addWidget(start);
     auto *pipelineStart = new QPushButton("Clean-room pipeline from a missing-symbol trace…"); pipelineStart->setObjectName("startCleanRoomPipeline"); pipelineStart->setEnabled(agents->count() > 0); agentLayout->addWidget(pipelineStart);
-    connect(pipelineStart, &QPushButton::clicked, this, [this] {
+    auto choosePipeline = [this](const QJsonObject diagnostic) {
         const QString trace = QFileDialog::getOpenFileName(this, "Choose the missing-symbol trace", {}, "Trace (*.jsonl);;All files (*)");
         if (trace.isEmpty()) return;
         PipelineConsentDialog consent(trace, diagnostic.value("missingSymbol").toString(), diagnostic.value("missingLibrary").toString(), this);
@@ -267,10 +280,11 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         });
         connect(pipeline, &MissingSymbolPipeline::finished, pipeline, &QObject::deleteLater);
         pipeline->start();
-    });
+    };
+    connect(pipelineStart, &QPushButton::clicked, this, [=] { searchExistingPrs([=, data = diagnostic] { choosePipeline(data); }); });
     status = new QLabel; status->setObjectName("troubleshootingStatus"); status->setWordWrap(true); status->setTextFormat(Qt::PlainText); layout->addWidget(status);
-    connect(start, &QPushButton::clicked, this, [=] {
-        if (!consent->isChecked()) return;
+    // Takes the diagnostic of the click: it may change while existing PRs are being searched.
+    auto launch = [=](const QJsonObject diagnostic) {
         QString directory = QDir::cleanPath(workspace->text());
         QString parent = QFileInfo(directory).absolutePath(); QString suffix = QFileInfo(directory).fileName();
         while (!QFileInfo::exists(parent) && parent != "/") { suffix = QFileInfo(parent).fileName() + '/' + suffix; parent = QFileInfo(parent).absolutePath(); }
@@ -306,7 +320,8 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         if (executable.isEmpty() || arguments.isEmpty()) { status->setText("Selected agent is no longer installed."); return; }
         const bool launched = QProcess::startDetached(QStandardPaths::findExecutable("xdg-terminal-exec"), QStringList{"--dir=" + directory, "--", executable} + arguments, directory);
         status->setText(launched ? "Agent started in " + directory + ". Review what it changed; the launcher does not verify or publish it." : "Could not open the selected agent in a terminal.");
-    });
+    };
+    connect(start, &QPushButton::clicked, this, [=] { if (consent->isChecked()) searchExistingPrs([=, data = diagnostic] { launch(data); }); });
     if (missing) {
         saveIssue->hide(); choices->hide();
         aiOption->setEnabled(false); aiOption->setToolTip(BackgroundOff);
@@ -378,7 +393,7 @@ void TroubleshootingDialog::updateIssueDrafts() {
 void TroubleshootingDialog::reviewIssue() {
     auto *dialog = new IssueApprovalDialog(this); dialog->setObjectName("issueApprovalDialog"); dialog->setWindowTitle("Review completed issue draft"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(820, 650);
     auto *layout = new QVBoxLayout(dialog);
-    auto *notice = new QLabel("Review the complete draft and redact local paths. Selecting Report prepares this draft; only approving this completed draft submits it."); notice->setWordWrap(true); layout->addWidget(notice);
+    auto *notice = new QLabel("Review the complete draft and redact local paths. Selecting Report prepares this draft and searches existing issues and PRs for the file and symbol; only approving this completed draft submits it."); notice->setWordWrap(true); layout->addWidget(notice);
     auto *repo = new QLineEdit("darlinghq/darling"); repo->setObjectName("issueRepository"); repo->setReadOnly(true); layout->addWidget(repo);
     auto *title = new QLineEdit(diagnostic.value("app").toString() + " missing loader dependency"); title->setObjectName("issueTitle"); layout->addWidget(title);
     auto *body = new QTextEdit; body->setObjectName("issueBody"); body->setPlainText(issueBody()); layout->addWidget(body); dialog->setProperty("latestBody", issueBody());
@@ -387,13 +402,26 @@ void TroubleshootingDialog::reviewIssue() {
     connect(save, &QPushButton::clicked, dialog, [=] { const auto file = QFileDialog::getSaveFileName(dialog, "Save reviewed issue", "proposed-issue.md", "Markdown (*.md)"); if (file.isEmpty()) return; QSaveFile output(file); if (!output.open(QIODevice::WriteOnly) || output.write(body->toPlainText().toUtf8()) < 0 || !output.commit()) result->setText("Cannot save local draft."); else result->setText("Draft saved locally. Nothing submitted."); });
     auto *approve = new QPushButton("Approve completed issue and submit"); approve->setObjectName("approveCompletedIssue"); approve->setEnabled(authenticated); layout->addWidget(approve);
     auto *refresh = new QPushButton("Refresh draft with latest dependency chain (replaces edits)"); refresh->setObjectName("refreshIssueDraft"); layout->addWidget(refresh); refresh->hide();
-    connect(refresh, &QPushButton::clicked, dialog, [=] { body->setPlainText(issueBody()); dialog->setProperty("latestBody", issueBody()); dialog->setProperty("draftStale", false); refresh->hide(); approve->setEnabled(authenticated); result->setText("Latest dependency chain loaded. Review and redact this completed draft before approval."); });
+    auto searchDraft = [this, dialog, layout] {
+        const QStringList terms = PrSearch::terms(diagnostic.value("missingSymbol").toString(), {diagnostic.value("missingLibrary").toString()});
+        delete dialog->findChild<QTextBrowser *>("existingPrs");
+        if (terms.isEmpty()) { addExistingPrs(layout, {}); return; }
+        dialog->setProperty("searching", true);
+        auto *watcher = new QFutureWatcher<PrSearch::Result>(dialog);
+        connect(watcher, &QFutureWatcher<PrSearch::Result>::finished, dialog, [dialog, layout, watcher] {
+            dialog->setProperty("searching", false); addExistingPrs(layout, watcher->result()); watcher->deleteLater();
+        });
+        watcher->setFuture(QtConcurrent::run([terms] { return PrSearch::search({}, terms); }));
+    };
+    searchDraft();
+    connect(refresh, &QPushButton::clicked, dialog, [=] { searchDraft(); body->setPlainText(issueBody()); dialog->setProperty("latestBody", issueBody()); dialog->setProperty("draftStale", false); refresh->hide(); approve->setEnabled(authenticated); result->setText("Latest dependency chain loaded. Review and redact this completed draft before approval."); });
     if (!authenticated) result->setText("GitHub CLI is not authenticated. You can save the draft locally.");
     connect(approve, &QPushButton::clicked, dialog, [=] {
         if (!authenticated || dialog->property("draftStale").toBool()) return;
         if (title->text().trimmed().isEmpty() || body->toPlainText().trimmed().isEmpty()) { result->setText("Complete the title and body for darlinghq/darling."); return; }
         const QString found = PrSubmission::personalData(title->text() + '\n' + body->toPlainText());
         if (!found.isEmpty()) { result->setText("Not sent: the issue contains " + found + ". Remove it and approve again."); return; }
+        if (dialog->property("searching").toBool()) { result->setText("Still searching existing issues and PRs. Approve again when the list appears."); return; }
         auto *file = new QTemporaryFile(dialog); if (!file->open() || file->write(body->toPlainText().toUtf8()) < 0 || !file->flush()) { result->setText("Cannot prepare approved draft."); return; }
         auto *submit = new QProcess(dialog); dialog->setProperty("submitted", true); approve->setEnabled(false); result->setText("Submitting approved issue…");
         connect(submit, &QProcess::finished, dialog, [=](int code, QProcess::ExitStatus exit) { result->setText(code == 0 && exit == QProcess::NormalExit ? "Issue submitted: " + QString::fromUtf8(submit->readAllStandardOutput()).trimmed() : "Issue submission failed: " + QString::fromUtf8(submit->readAllStandardError()).trimmed()); submit->deleteLater(); file->deleteLater(); });
@@ -401,6 +429,26 @@ void TroubleshootingDialog::reviewIssue() {
         submit->start(gh, {"issue", "create", "--repo", "darlinghq/darling", "--title", title->text(), "--body-file", file->fileName()});
     });
     auto *close = new QPushButton("Close"); layout->addWidget(close); connect(close, &QPushButton::clicked, dialog, &QDialog::reject); dialog->show();
+}
+void TroubleshootingDialog::searchExistingPrs(const std::function<void()> &then) {
+    if (searching) return;
+    const QStringList terms = PrSearch::terms(diagnostic.value("missingSymbol").toString(), {diagnostic.value("missingLibrary").toString()});
+    if (terms.isEmpty()) { then(); status->setText(PrSearch::Result{}.summary() + '\n' + status->text()); return; }
+    searching = true; status->setText("Searching existing issues and PRs…");
+    auto *watcher = new QFutureWatcher<PrSearch::Result>(this);
+    connect(watcher, &QFutureWatcher<PrSearch::Result>::finished, this, [this, watcher, then] {
+        const auto result = watcher->result(); watcher->deleteLater(); searching = false;
+        status->setText(result.summary());
+        if (result.error.isEmpty() && result.found.isEmpty()) { then(); return; }
+        auto *box = new QDialog(this); box->setObjectName("existingPrDialog"); box->setWindowTitle("Existing issues and pull requests"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(700, 260);
+        auto *layout = new QVBoxLayout(box); addExistingPrs(layout, result);
+        auto *go = new QPushButton("Start a new fix anyway"); go->setObjectName("startDespiteExistingPr"); layout->addWidget(go);
+        auto *stop = new QPushButton("Do not start"); stop->setObjectName("keepExistingPr"); layout->addWidget(stop);
+        connect(go, &QPushButton::clicked, box, [box, then] { box->accept(); then(); });
+        connect(stop, &QPushButton::clicked, box, &QDialog::reject);
+        box->open();
+    });
+    watcher->setFuture(QtConcurrent::run([terms] { return PrSearch::search({}, terms); }));
 }
 void TroubleshootingDialog::loadProposal(const QString &file) {
     status->setText(LauncherTroubleshooting::reviewProposal(file).error);
