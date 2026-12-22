@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pipelineworkspace.h"
 #include "discovery.h"
+#include "safefs.h"
 #include <QCryptographicHash>
 #include <QDir>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -155,18 +155,14 @@ void openTree(int at, const QByteArray &name, int depth = 0) {
     if (!grant(at, name, S_IRWXU, S_IRUSR) || depth > 64) return;
     const int fd = ::openat(at, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return;
-    for (const QString &n : QDir(QString("/proc/self/fd/%1").arg(fd)).entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot))
-        openTree(fd, local(n), depth + 1);
+    QList<QByteArray> names;
+    SafeFs::listDir(fd, &names); // what stays unreadable is reported by the later checks
+    for (const QByteArray &n : names) openTree(fd, n, depth + 1);
     ::close(fd);
 }
-// Visits regular files under dir without following symlinks.
-template <typename F> void eachFile(const QString &dir, F visit) {
-    QDirIterator it(dir, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
-    while (it.hasNext()) visit(it.next());
-}
 // sha256 of a regular file of any size, streamed; empty if it cannot be read.
-QString hashPath(const QString &path) {
-    const int fd = ::open(local(path).constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+QString hashPath(const QByteArray &path) {
+    const int fd = ::open(path.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return {};
     struct stat st {};
     QCryptographicHash hash(QCryptographicHash::Sha256); char buf[65536]; ssize_t n = 0; bool ok = ::fstat(fd, &st) == 0 && S_ISREG(st.st_mode);
@@ -174,13 +170,10 @@ QString hashPath(const QString &path) {
     ::close(fd);
     return ok && n == 0 ? QString::fromLatin1(hash.result().toHex()) : QString();
 }
-QByteArray readPath(const QString &path, qint64 limit) {
-    QString error; const QFileInfo info(path);
-    const int dir = openDir(info.absolutePath());
-    if (dir < 0) return {};
-    const QByteArray data = readRegular(dir, info.fileName(), limit, &error);
-    ::close(dir);
-    return data;
+QByteArray readPath(const QByteArray &path, qint64 limit) {
+    const int fd = ::open(path.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    QFile f;
+    return fd >= 0 && f.open(fd, QIODevice::ReadOnly, QFileDevice::AutoCloseHandle) ? f.read(limit) : QByteArray();
 }
 }
 QString PipelineWorkspace::close(QString *closedPath) const {
@@ -312,37 +305,35 @@ QString PipelineWorkspace::taint(const QString &stage, const QString &agentId) c
     ::close(rootFd);
     return error;
 }
-QStringList PipelineWorkspace::unlistableFolders(const QString &dir) {
-    if (!QFileInfo(dir).isDir()) return {};
-    QStringList folders{dir}, out;
-    for (QDirIterator it(dir, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories); it.hasNext();) folders << it.next();
-    for (const QString &f : folders) if (!QFileInfo(f).isReadable() || !QFileInfo(f).isExecutable()) out << f;
-    return out;
-}
 QStringList PipelineWorkspace::firewall(const QString &stage, const QStringList &delivered) const {
     QSet<QString> forbidden; QStringList problems;
-    for (const QString &dir : {stageDir("research"), root + "/research.tainted", stageDir(stage)})
-        for (const QString &f : unlistableFolders(dir)) problems << f.mid(root.size() + 1) + " is a folder the launcher cannot check";
-    for (const QString &dir : {stageDir("research"), root + "/research.tainted"})
-        eachFile(dir, [&](const QString &path) {
+    auto visit = [&](const QString &folder, auto file) {
+        QList<QByteArray> unlisted;
+        const QList<SafeFs::TreeEntry> entries = SafeFs::listTree(root + '/' + folder, &unlisted);
+        for (const QByteArray &u : unlisted) problems << folder + (u.isEmpty() ? QString() : '/' + SafeFs::printableName(u)) + " is a folder the launcher cannot check";
+        for (const SafeFs::TreeEntry &e : entries) file(e, SafeFs::printableName(e.rel), local(root + '/' + folder + '/') + e.rel);
+    };
+    for (const QString &folder : {QString("research"), QString("research.tainted")})
+        visit(folder, [&](const SafeFs::TreeEntry &e, const QString &rel, const QByteArray &path) {
             // Launcher-written and scratch files are not research material and would only cause false matches.
             static const QRegularExpression skip("(?:^|/)(?:\\.tmp/.*|BRIEF\\.md|REJECTED\\.txt)$");
-            if (skip.match(path.mid(dir.size() + 1)).hasMatch() || QFileInfo(path).size() == 0) return;
+            if (!S_ISREG(e.mode) || e.size == 0 || skip.match(rel).hasMatch()) return;
             if (const QString h = hashPath(path); !h.isEmpty()) forbidden << h;
-            else problems << path.mid(root.size() + 1) + " cannot be read for checking";
+            else problems << folder + '/' + rel + " cannot be read for checking";
         });
     QString error;
     for (const auto &r : HandoffStore::releases(root, &error)) if (r.from == "research") forbidden << r.sha256;
     if (!error.isEmpty()) problems << error;
-    const QString base = stageDir(stage);
-    eachFile(base, [&](const QString &path) {
-        const QString rel = path.mid(base.size() + 1);
+    visit(stage, [&](const SafeFs::TreeEntry &e, const QString &rel, const QByteArray &path) {
+        if (!SafeFs::roundTrips(e.rel)) problems << rel + " has a name that is not plain UTF-8";
+        if (S_ISDIR(e.mode)) return;
+        if (!S_ISREG(e.mode)) { problems << rel + " is not a regular file or folder"; return; }
         if (rel.startsWith("inputs/") && !delivered.contains(rel.mid(7))) problems << rel + " was not delivered by the launcher";
-        if (QFileInfo(path).size() == 0) return; // every empty file has the same hash
+        if (e.size == 0) return; // every empty file has the same hash
         const QString h = hashPath(path);
         if (h.isEmpty()) { problems << rel + " cannot be read for checking"; return; }
         if (forbidden.contains(h)) { problems << rel + " is a copy of research material"; return; }
-        if (QFileInfo(path).size() > MaxScanned) { problems << rel + " is too large to check for raw trace records"; return; }
+        if (e.size > MaxScanned) { problems << rel + " is too large to check for raw trace records"; return; }
         if (!HandoffCheck::rawTraceObjects(QString::fromUtf8(readPath(path, MaxScanned))).isEmpty()) problems << rel + " contains raw trace records";
     });
     return problems;

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pipeline.h"
+#include "safefs.h"
 #include "stagesupervisor.h"
 #include "troubleshooting.h"
 #include "log.h"
@@ -7,7 +8,6 @@
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
-#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QProcessEnvironment>
@@ -419,13 +419,18 @@ void MissingSymbolPipeline::stageExited(int code, QProcess::ExitStatus) {
     if (tampered) reasons << "a folder locked during the stage was changed";
     const QString dir = ws.stageDir(activeStage);
     if (QFileInfo::exists(dir + "/TAINTED.md")) reasons << "the agent reported exposure in TAINTED.md";
-    for (QDirIterator it(dir, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories); it.hasNext();) {
-        const QString path = it.next(), rel = path.mid(dir.size() + 1);
+    // Whatever cannot be listed, named or read is a reason: a skipped entry is never a clean one.
+    QList<QByteArray> unlisted;
+    for (const SafeFs::TreeEntry &e : SafeFs::listTree(dir, &unlisted)) {
+        const QString rel = SafeFs::printableName(e.rel);
+        if (!SafeFs::roundTrips(e.rel)) reasons << rel + " has a name that is not plain UTF-8";
+        else if (S_ISDIR(e.mode)) continue;
+        else if (!S_ISREG(e.mode)) reasons << rel + " is not a regular file or folder";
         // OUTPUT.md gets the full check with rule-level compliance reporting below.
-        if (rel.startsWith("inputs/") || rel.startsWith("trace/") || rel == "OUTPUT.md") continue;
-        if (const QString problem = scanFile(path); !problem.isEmpty()) reasons << rel + problem;
+        else if (rel.startsWith("inputs/") || rel.startsWith("trace/") || rel == "OUTPUT.md") continue;
+        else if (const QString problem = scanFile(dir + '/' + rel); !problem.isEmpty()) reasons << rel + problem;
     }
-    for (const QString &f : PipelineWorkspace::unlistableFolders(dir)) reasons << f.mid(ws.root.size() + 1) + " is a folder the launcher cannot check";
+    for (const QByteArray &u : unlisted) reasons << activeStage + (u.isEmpty() ? QString() : '/' + SafeFs::printableName(u)) + " is a folder the launcher cannot check";
     if (needsFirewall(activeStage)) reasons += ws.firewall(activeStage, names(delivered.value(activeStage)));
     reasons.removeDuplicates();
     // OUTPUT.md is checked here on every path (cancel, timeout, stray, bad verdict), not only when submitted.

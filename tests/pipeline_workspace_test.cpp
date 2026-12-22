@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 class PipelineWorkspaceTest : public QObject {
@@ -119,6 +120,26 @@ private slots:
         put(ws.stageDir("impl") + "/huge.bin", QByteArray(9 * 1024 * 1024, 'a'));
         const QString problems = ws.firewall("impl", {}).join('\n');
         for (const QString &p : {"copy.md is a copy", "x/t1.md is a copy", "trace.txt contains raw trace", "inputs/extra.md was not delivered", "padded.txt contains raw trace", "huge.bin is too large"}) QVERIFY2(problems.contains(p), qPrintable(problems));
+    }
+    void firewallReadsNamesThatAreNotUtf8() {
+        const auto ws = make();
+        const QByteArray research = QFile::encodeName(ws.stageDir("research")) + "/\xff", impl = QFile::encodeName(ws.stageDir("impl")) + "/\xff";
+        for (const QByteArray &dir : {research, impl}) {
+            QCOMPARE(::mkdir(dir.constData(), 0700), 0);
+            const int fd = ::open((dir + "/notes.md").constData(), O_WRONLY | O_CREAT, 0600); QVERIFY(fd >= 0);
+            QCOMPARE(::write(fd, "private\n", 8), ssize_t(8)); ::close(fd);
+        }
+        const QString problems = ws.firewall("impl", {}).join('\n');
+        for (const QByteArray &dir : {research, impl}) { ::unlink((dir + "/notes.md").constData()); ::rmdir(dir.constData()); }
+        QVERIFY2(problems.contains("\\xff/notes.md is a copy of research material"), qPrintable(problems));
+    }
+    void unreadableResearchFileIsAProblem() {
+        if (::geteuid() == 0) QSKIP("root can read a mode 0 file");
+        const auto ws = make();
+        put(ws.stageDir("research") + "/notes.md", "private research notes\n");
+        QCOMPARE(::chmod(QFile::encodeName(ws.stageDir("research") + "/notes.md").constData(), 0), 0);
+        const QString problems = ws.firewall("impl", {}).join('\n');
+        QVERIFY2(problems.contains("research/notes.md cannot be read for checking"), qPrintable(problems));
     }
     void taintMovesNeverDeletes() {
         const auto ws = make(); put(ws.stageDir("spec") + "/OUTPUT.md", "x");

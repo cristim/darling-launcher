@@ -24,6 +24,8 @@
   would disappear.
 - An agent that sets the run folders' base folder to mode 0 ends the run as Failed without a compliance
   signal or a TAINT record.
+- Any symlink or socket left in a stage folder taints the stage, its `.tmp` included, so an agent CLI that keeps
+  one there gets every run of that stage discarded.
 - The handoff checker accepts two evasions: `asm_weight` splits on `;` and `|` inside brackets, so three lines
   like `ldr x0, [x1|x2]` pass; and R6 matches only the collapsed path, so `/Volumes/./System/foo` passes.
   Fixing either changes the oracle, so it needs the C++ mirror, a new review and a new pin.

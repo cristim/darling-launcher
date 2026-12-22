@@ -32,6 +32,11 @@ case $mode in
     i=0; while [ ! -e "$F/ready" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
     chmod 000 OUTPUT.md .. . ;;
   nolist300|nolist100) out; echo 'Notes: the function calls sub_1A2B first.' > note.txt; chmod "${mode#nolist}" . ;;
+  badname) out; d=$(printf '\377'); mkdir "$d"; echo 'Notes: the function calls sub_1A2B first.' > "$d/note.txt" ;;
+  bomoutput) out; echo 'Notes: the function calls sub_1A2B first.' > "$(printf '\357\273\277OUTPUT.md')" ;;
+  bominputs) out; d=$(printf '\357\273\277inputs'); mkdir "$d"; echo 'Notes: the function calls sub_1A2B first.' > "$d/01-research-to-spec.md" ;;
+  strayfifo) out; mkfifo extra ;;
+  straylink) out; ln -s /dev/null extra ;;
   hidesub) out; mkdir hide; echo 'private research notes' > hide/a.txt; chmod 000 hide ;;
   copyresearch) out; echo 'private research notes' > copy.md ;;
   r10mute) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 OUTPUT.md ;;

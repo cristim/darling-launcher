@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -53,6 +54,43 @@ bool split(const QString &relPath, QStringList *dirs, QString *leaf, QString *er
 namespace SafeFs {
 Fd::~Fd() { if (fd >= 0) ::close(fd); }
 
+bool listDir(int fd, QList<QByteArray> *names) {
+    const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    DIR *dir = copy >= 0 ? ::fdopendir(copy) : nullptr;
+    if (!dir) { if (copy >= 0) ::close(copy); return false; }
+    ::rewinddir(dir);
+    errno = 0;
+    while (const dirent *e = ::readdir(dir)) { const QByteArray n(e->d_name); if (n != "." && n != "..") *names << n; }
+    const bool complete = errno == 0;
+    ::closedir(dir);
+    return complete;
+}
+static void walk(int parent, const QByteArray &name, const QByteArray &rel, int depth, QList<TreeEntry> *out, QList<QByteArray> *unlisted) {
+    const Fd fd(::openat(parent, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (fd.fd < 0) { if (depth || errno != ENOENT) *unlisted << rel; return; }
+    QList<QByteArray> names;
+    bool complete = depth < 64 && listDir(fd.fd, &names);
+    for (const QByteArray &n : names) {
+        struct stat st {};
+        if (::fstatat(fd.fd, n.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0) { complete = false; continue; }
+        const QByteArray child = rel.isEmpty() ? n : rel + '/' + n;
+        *out << TreeEntry{child, st.st_mode, st.st_size};
+        if (S_ISDIR(st.st_mode)) walk(fd.fd, n, child, depth + 1, out, unlisted);
+    }
+    if (!complete) *unlisted << rel;
+}
+QList<TreeEntry> listTree(const QString &dir, QList<QByteArray> *unlisted) {
+    QList<TreeEntry> out;
+    walk(AT_FDCWD, QFile::encodeName(dir), {}, 0, &out, unlisted);
+    return out;
+}
+bool roundTrips(const QByteArray &name) { return QFile::encodeName(QFile::decodeName(name)) == name; }
+QString printableName(const QByteArray &name) {
+    if (roundTrips(name)) return QFile::decodeName(name);
+    QString out;
+    for (const char c : name) out += c >= 0x20 && c < 0x7f ? QString(QChar::fromLatin1(c)) : QString("\\x%1").arg(uint(uchar(c)), 2, 16, QChar('0'));
+    return out;
+}
 bool preadFull(int fd, char *buf, qint64 len, qint64 off) {
     for (qint64 got = 0; got < len;) {
         const ssize_t n = ::pread(fd, buf + got, size_t(len - got), off + got);

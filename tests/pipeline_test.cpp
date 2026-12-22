@@ -79,7 +79,8 @@ private slots:
         plan("");
         oldPath = qEnvironmentVariable("PATH"); qputenv("PATH", (bin + ":/usr/bin:/bin").toUtf8());
     }
-    void cleanup() { qputenv("PATH", oldPath.toUtf8()); QProcess::execute("chmod", {"-R", "u+rwx", temp->path()}); delete temp; }
+    // rm: Qt cannot remove the names that are not UTF-8, which some tests create.
+    void cleanup() { qputenv("PATH", oldPath.toUtf8()); QProcess::execute("chmod", {"-R", "u+rwx", temp->path()}); QProcess::execute("rm", {"-rf", "--", temp->path()}); delete temp; }
     void happyPathReleasesFourHandoffsWithAVerifiedChain() {
         const auto r = run();
         QCOMPARE(r.state, State::Done);
@@ -610,6 +611,20 @@ private slots:
         const auto r = run(); QCOMPARE(r.state, State::Done);
         const auto recs = audit(r.ws);
         QVERIFY(std::any_of(recs.begin(), recs.end(), [](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == "impl" && o.value("reason").toString().contains("copy.md is a copy of research material"); }));
+    }
+    void uncheckableEntriesAreTaintReasons_data() {
+        QTest::addColumn<QString>("mode"); QTest::addColumn<QString>("reason");
+        QTest::newRow("name not UTF-8") << "badname" << "\\xff/note.txt has a name that is not plain UTF-8";
+        QTest::newRow("BOM before OUTPUT.md") << "bomoutput" << "\\xef\\xbb\\xbfOUTPUT.md has a name that is not plain UTF-8";
+        QTest::newRow("BOM before inputs") << "bominputs" << "\\xef\\xbb\\xbfinputs/01-research-to-spec.md has a name that is not plain UTF-8";
+        QTest::newRow("fifo") << "strayfifo" << "extra is not a regular file or folder";
+        QTest::newRow("symlink") << "straylink" << "extra is not a regular file or folder";
+    }
+    void uncheckableEntriesAreTaintReasons() {
+        QFETCH(QString, mode); QFETCH(QString, reason); plan("spec 1 " + mode + "\n");
+        const auto r = run(); QCOMPARE(r.state, State::Done);
+        const auto recs = audit(r.ws);
+        QVERIFY(std::any_of(recs.begin(), recs.end(), [&](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == "spec" && o.value("reason").toString().contains(reason); }));
     }
     void launcherNeverWritesThroughALinkTheAgentLeft() {
         QFile victim(fake + "/victim"); QVERIFY(victim.open(QIODevice::WriteOnly)); victim.write("keep"); victim.close();

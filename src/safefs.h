@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include <QByteArray>
+#include <QList>
 #include <QString>
 #include <functional>
 #include <sys/types.h>
@@ -18,6 +19,17 @@ struct Fd {
     Fd &operator=(const Fd &) = delete;
     int release() { const int f = fd; fd = -1; return f; }
 };
+// Every name in an open folder but . and .., as raw bytes (Qt's listings drop names that are not valid UTF-8).
+// False when the folder could not be read to the end.
+bool listDir(int fd, QList<QByteArray> *names);
+struct TreeEntry { QByteArray rel; mode_t mode; qint64 size; };
+// Everything below dir, links not followed. `unlisted` gets the folders, relative to dir ("" is dir itself), that
+// could not be listed completely. A missing dir is empty.
+QList<TreeEntry> listTree(const QString &dir, QList<QByteArray> *unlisted);
+// False for a name a QString would change: bytes that are not UTF-8, or a leading byte order mark it drops.
+bool roundTrips(const QByteArray &name);
+// The name itself, or with every byte outside printable ASCII as \xNN when it does not round-trip.
+QString printableName(const QByteArray &name);
 // Reads exactly len bytes at off; false on error or end of file.
 bool preadFull(int fd, char *buf, qint64 len, qint64 off);
 struct Hooks {
