@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -209,6 +210,14 @@ class JobTest(Fixture):
         for more, message in (({"mode": "root"}, "mode"), ({"env": {"DARLING_NONROOT": "1"}}, "set by the engine")):
             with self.subTest(more), self.assertRaisesRegex(request.RequestError, message):
                 request.validate(self.raw([("a", "true", {})], **more), self.config)
+
+    def test_setuid_root_needs_the_owner_the_bit_and_a_mount_that_honours_it(self):
+        for uid, mode, flags, want in ((0, 0o104755, 0, True), (0, 0o104755, os.ST_NOSUID, False),
+                                       (0, 0o104755, os.ST_RDONLY, True), (0, 0o100755, 0, False), (1, 0o104755, 0, False)):
+            with self.subTest(uid=uid, mode=oct(mode), flags=flags), \
+                    patch.object(paths.os, "stat", return_value=SimpleNamespace(st_uid=uid, st_mode=mode)), \
+                    patch.object(paths.os, "statvfs", return_value=SimpleNamespace(f_flag=flags)):
+                self.assertIs(paths.setuid_root("/x/bin/darling"), want)
 
     def test_the_container_mode_is_read_from_proc(self):
         me = str(os.getuid()).encode()

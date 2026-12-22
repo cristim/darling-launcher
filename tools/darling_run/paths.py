@@ -50,8 +50,9 @@ def recorded_fs_mode(dprefix):
 
 
 def setuid_root(path):
+    """Whether starting path runs it as root: the bit has no effect on a nosuid mount."""
     info = os.stat(path)
-    return info.st_uid == 0 and bool(info.st_mode & stat.S_ISUID)
+    return info.st_uid == 0 and bool(info.st_mode & stat.S_ISUID) and not os.statvfs(path).f_flag & os.ST_NOSUID
 
 
 def mode_conflict(dprefix, mode, darling):
