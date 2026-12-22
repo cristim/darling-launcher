@@ -4,7 +4,7 @@ import json
 import os
 import shutil
 
-from . import FixError, link, mapping, nightly, plan, policy, run, sandbox as contract, stage, verify
+from . import FixError, depfile, link, mapping, nightly, plan, policy, run, sandbox as contract, stage, verify
 
 
 def _output_directory(out, inputs):
@@ -26,13 +26,21 @@ def _record(out, result):
 
 
 def build(nightly_dir, source, build_dir, image, out, sandbox=(), unedited_source=False, ninja="ninja",
-          adhoc_sign=None, timeout=600):
+          adhoc_sign=None, timeout=600, overlays=None, changed=()):
     """The result record. Its status is "unverified" until a run confirms that the override loads.
 
     sandbox is contract.bubblewrap, or the caller's own argv prefix, for every step that handles agent-edited
     input. Either is probed before use (contract.check): its own PID and network namespace, nothing visible
-    but /usr, the inputs and out, nothing writable but <out>/work, and no process surviving a step."""
-    if not sandbox and not unedited_source:
+    but /usr, the inputs and out, nothing writable but <out>/work, and no process surviving a step.
+
+    changed lists the files a patch touches, relative to source, and overlays gives the patched content of
+    each one, {path: host file}. The build is refused unless every one of them is read by a compile or by the
+    link, so a file that was added, deleted, renamed or is no part of this library is never passed over."""
+    overlays = overlays or {}
+    if set(overlays) != set(changed):
+        raise FixError("refused: every changed file needs its patched content and nothing else may be overlaid "
+                       "(added, deleted and renamed files cannot be built)")
+    if not sandbox and (overlays or not unedited_source):
         raise FixError("refused: the source is agent-edited, so a sandbox command is required "
                        "(or state that the source is unedited)")
     # the sandbox binds real paths, so every path we put in a command has to be one
@@ -45,6 +53,8 @@ def build(nightly_dir, source, build_dir, image, out, sandbox=(), unedited_sourc
     target = index.find(canonical)
     repos, generated = mapping.owners(index, target, source, build_dir)
     adhoc_sign = os.path.realpath(adhoc_sign or os.path.join(build_dir, "src/buildtools/adhoc-sign"))
+    overlays = contract.overlaid([source], os.path.join(os.path.realpath(out), "work"),
+                                  {os.path.join(source, path): host for path, host in overlays.items()})
     out = _output_directory(out, (nightly_dir, source, build_dir))
     for tool in (ninja, adhoc_sign):
         if "/" in tool and plan.within(tool, build_dir, [source, out]):
@@ -53,9 +63,9 @@ def build(nightly_dir, source, build_dir, image, out, sandbox=(), unedited_sourc
     scratch = os.path.join(work, "tmp")
     read_only = [nightly_dir, source, build_dir, out]
     if callable(sandbox):
-        sandbox = sandbox(read_only, work)
+        sandbox = sandbox(read_only, work, overlays) if overlays else sandbox(read_only, work)
     if sandbox:
-        contract.check(sandbox, work, read_only, scratch)
+        contract.check(sandbox, work, read_only, scratch, overlays=overlays)
     objects = [i for i in target.inputs if i.endswith(".o")]
 
     listing = run.run([ninja, "-t", "commands", "-s", *objects, target.output], build_dir, scratch, timeout=timeout)
@@ -71,10 +81,18 @@ def build(nightly_dir, source, build_dir, image, out, sandbox=(), unedited_sourc
     new_objects = {o: os.path.join(work, "obj", f"{n:04}-{os.path.basename(o)}") for n, o in enumerate(objects)}
     compiles = [plan.compile_command(commands[o], o, new, source, build_dir, out) for o, new in new_objects.items()]
     linked = os.path.join(work, "link", os.path.basename(canonical))
-    link_argv, dropped = link.Linker(nightly_dir, source, build_dir, out, index.outputs, new_objects).command(
-        commands[target.output], target.output, linked)
-    for argv in (*compiles, link_argv):
+    linker = link.Linker(nightly_dir, source, build_dir, out, index.outputs, new_objects)
+    link_argv, dropped = linker.command(commands[target.output], target.output, linked)
+    used = set(linker.reads)
+    for argv in compiles:
         run.run(argv, build_dir, scratch, sandbox, timeout)
+        if overlays:
+            # read at once, before another step can write it
+            used |= depfile.read(argv[argv.index("-o") + 1] + ".d", build_dir)
+    unused = sorted(os.path.relpath(path, source) for path in set(overlays) - used)
+    if unused:
+        raise FixError(f"refused: not part of this library's build: {', '.join(unused)}")
+    run.run(link_argv, build_dir, scratch, sandbox, timeout)
     # from here on we work on our own copy, which no sandboxed step can change
     built = os.path.join(out, os.path.basename(canonical))
     stage.copy_out(linked, built)

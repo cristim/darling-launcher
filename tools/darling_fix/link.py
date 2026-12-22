@@ -25,6 +25,7 @@ class Linker:
         self.nightly, self.source, self.build = nightly_dir, source, os.path.realpath(build)
         self.out, self.outputs = out, {self._real(o): name for o, name in outputs.items()}
         self.objects = objects
+        self.reads = set()  # the source and build files the linker is told to read
 
     def _real(self, path):
         return os.path.realpath(os.path.join(self.build, path))
@@ -63,6 +64,7 @@ class Linker:
         def readable(path):
             if not plan.within(path, self.build, [self.build, self.source]):
                 raise FixError(f"refused: the linker would read {path}, outside the source and build trees")
+            self.reads.add(self._real(path))
             return path
 
         def dylib_file(value):

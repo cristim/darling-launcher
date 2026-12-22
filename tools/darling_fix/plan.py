@@ -139,4 +139,7 @@ def compile_command(line, obj, new_object, source, build, out):
                 and not within(value, build, [source, build, out, *_TOOLCHAIN])):
             raise FixError(f"refused {option} {value}: it reads outside the source, build and toolchain")
     ours = {"-o": new_object, "-MF": new_object + ".d"}
-    return emit(compiler, [(o, v, [o, ours[o]] if o in ours else a) for o, v, a in items])
+    # the dependency file is how a build proves which files it read; -MMD would leave -isystem headers out
+    argv = emit(compiler, [(o, v, [o, ours[o]] if o in ours else a) for o, v, a in items if o != "-MMD"])
+    options = [o for o, _, _ in items]
+    return argv + (["-MD"] if "-MD" not in options else []) + ([] if found["-MF"] else ["-MF", ours["-MF"]])

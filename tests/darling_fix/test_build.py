@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+import pathlib
 import shutil
 import struct
 import subprocess
@@ -9,20 +10,34 @@ import unittest
 from unittest import mock
 
 import fakes
-from darling_fix import FixError, build, nightly
+from darling_fix import FixError, build, nightly, sandbox as contract
 
 FW = "/System/Library/Frameworks/X.framework"
 IMAGE = FW + "/Versions/A/X"
 CLANG = """#!/usr/bin/python3
-import shutil, sys
+import json, os, re, shutil, sys
 out = sys.argv[sys.argv.index("-o") + 1]
 if "-c" in sys.argv:
-    open(out, "w").write("object")
+    shown = json.loads(os.environ.get("FAKE_OVERLAYS", "{}"))
+    read = [sys.argv[sys.argv.index("-c") + 1]]
+    text = ""
+    for path in read:
+        content = open(shown.get(path, path)).read()
+        read += [os.path.join(os.path.dirname(path), n) for n in re.findall('#include "(.*)"', content)]
+        text += content
+    open(out, "w").write(text)
+    if "-MF" in sys.argv:
+        names = (p.replace(" ", "\\\\ ") for p in read)
+        open(sys.argv[sys.argv.index("-MF") + 1], "w").write("o: " + " \\\\\\n ".join(names))
 else:
     shutil.copyfile(__file__ + ".linked", out)
 """
-SANDBOX = """#!/bin/sh
-exec "$@"
+SANDBOX = """#!/usr/bin/python3
+import json, os, sys
+at = sys.argv.index("--") if "--" in sys.argv else 0
+if at:
+    os.environ["FAKE_OVERLAYS"] = json.dumps(dict(a.split("=", 1) for a in sys.argv[1:at]))
+os.execv(sys.argv[at + 1], sys.argv[at + 1:])
 """
 
 
@@ -54,7 +69,11 @@ class Build(unittest.TestCase):
         os.symlink("Versions/Current/X", framework + "/X")
         fakes.put(self.source + "/.gitmodules", "")
         fakes.put(self.source + "/.git/config", "[core]\n")
-        fakes.put(self.source + "/x.c", "int a;\n")
+        fakes.put(self.source + "/x.c", '#include "a b.h"\nint a;\n')
+        fakes.put(self.source + "/a b.h", "int h;\n")
+        fakes.put(self.source + "/x.exp", "_a\n")
+        fakes.put(self.source + "/unused.h", "int u;\n")
+        self.patches = root + "/patches"
         self.clang = fakes.put(root + "/bin/clang", CLANG)
         self.sign = fakes.put(root + "/bin/adhoc-sign", "#!/bin/sh\nprintf signed >> \"$2\"\n")
         os.chmod(self.clang, 0o755)
@@ -71,7 +90,7 @@ rule C_SHARED_LIBRARY_LINKER__x
   command = : && {self.clang} $LINK_FLAGS -o $out $in && cd d && {self.sign} $out
 build x.o: C_COMPILER__x {self.source}/x.c
 build lib/X: C_SHARED_LIBRARY_LINKER__x x.o
-  LINK_FLAGS = -shared -Wl,-dylib_install_name,{IMAGE}
+  LINK_FLAGS = -shared -Wl,-dylib_install_name,{IMAGE} -Wl,-exported_symbols_list,{self.source}/x.exp
 """)
 
     def links(self, **kwargs):
@@ -186,6 +205,107 @@ build lib/X: C_SHARED_LIBRARY_LINKER__x x.o
         self.out = os.path.dirname(self.clang)
         with self.assertRaisesRegex(FixError, "not empty"):
             self.run_build()
+
+    def patch(self, *names):
+        return {n: fakes.put(f"{self.patches}/{n}", pathlib.Path(self.source, n).read_text() + "patched\n")
+                for n in names}
+
+    def patched(self, overlays, changed=None):
+        def sandbox(read_only, work, shown):
+            return [self.sandbox, *(f"{t}={h}" for t, h in shown.items()), "--"]
+
+        self.out += "-next"
+        return self.run_build(sandbox=sandbox, overlays=overlays, changed=list(overlays) if changed is None else changed)
+
+    def test_a_patch_is_compiled_from_its_overlay_and_has_to_be_read_by_the_build(self):
+        before = digest(self.source)
+        for names in (["x.c"], ["a b.h"], ["x.exp"], ["x.c", "x.exp"]):
+            with self.subTest(names=names):
+                self.assertEqual(self.patched(self.patch(*names))["status"], "unverified")
+        overlays = self.patch("x.c")
+        self.patched(overlays)
+        with open(self.out + "/work/obj/0000-x.o") as stream:
+            self.assertIn("patched", stream.read())
+        self.assertEqual(self.probe.call_args.kwargs["overlays"],
+                         {os.path.realpath(self.source) + "/x.c": os.path.realpath(overlays["x.c"])})
+        with self.assertRaisesRegex(FixError, "not part of this library's build: unused.h"):
+            self.patched(self.patch("x.c", "unused.h"))
+        self.assertFalse(os.path.exists(self.out + "/override"))
+        self.assertEqual(digest(self.source), before)
+
+    def test_added_deleted_renamed_and_linked_files_are_refused(self):
+        good = self.patch("x.c")["x.c"]
+        os.symlink(good, self.patches + "/link")
+        for overlays, changed, message in (
+                ({"x.c": good}, ["x.c", "gone.h"], "every changed file"),
+                ({"x.c": good, "unused.h": good}, ["x.c"], "every changed file"),
+                ({"new.c": good}, None, "in the source tree"),
+                ({"../build/build.ninja": good}, None, "in the source tree"),
+                ({"x.c": self.patches + "/link"}, None, "refused the overlay"),
+                ({"x.c": self.patches + "/missing"}, None, "refused the overlay")):
+            with self.subTest(changed=changed, message=message), self.assertRaisesRegex(FixError, message):
+                self.patched(overlays, changed)
+            self.assertFalse(os.path.exists(self.out))
+        with self.assertRaisesRegex(FixError, "sandbox"):
+            self.run_build(sandbox=[], unedited_source=True, overlays={"x.c": good}, changed=["x.c"])
+
+    def test_a_missing_dependency_file_is_refused(self):
+        fakes.put(self.clang, CLANG.replace('if "-MF" in sys.argv:', "if False:"))
+        with self.assertRaisesRegex(FixError, "refused the dependency file"):
+            self.patched(self.patch("x.c"))
+
+
+def bwrap_works():
+    try:
+        return subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
+                              capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+# the host's clang, for real dependency files; the link is faked, as its output has to be Mach-O
+BOXED_CLANG = """#!/bin/sh
+for a; do [ "$a" = -c ] && exec /usr/bin/clang "$@"; done
+while [ "$1" != -o ]; do shift; done
+cp "$0.linked" "$2"
+"""
+
+
+@unittest.skipUnless(shutil.which("ninja") and os.path.exists("/usr/bin/clang") and bwrap_works(),
+                     "needs ninja, clang and a usable bwrap")
+class Confined(unittest.TestCase):
+    def test_bwrap_compiles_the_overlay_and_real_dependency_files_are_understood(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = os.path.realpath(temporary.name)
+        nightly_dir, source, tree, out = (f"{root}/{n}" for n in ("nightly", "s r#c", "build", "out"))
+        fakes.nightly_file(nightly_dir, IMAGE, fakes.macho(IMAGE, exports=["_a"]))
+        fakes.put(nightly.root(nightly_dir) + FW + "/Versions/A/Resources/Info.plist", "plist")
+        # the tools live in the nightly because the sandbox shows nothing but the build's inputs
+        clang = fakes.put(nightly_dir + "/bin/clang", BOXED_CLANG)
+        sign = fakes.put(nightly_dir + "/bin/adhoc-sign", "#!/bin/sh\ntrue\n")
+        os.chmod(clang, 0o755)
+        os.chmod(sign, 0o755)
+        fakes.put(clang + ".linked", fakes.macho(IMAGE, exports=["_a"]))
+        fakes.put(source + "/.gitmodules", "")
+        fakes.put(source + "/x.c", '#include <h $.h>\nint a;\n')
+        header = fakes.put(source + "/sys/h $.h", "int h;\n")
+        fakes.put(tree + "/build.ninja", f"""rule C_COMPILER__x
+  command = {clang} -MMD -isystem '{source}/sys' -o $out -c '{source}/x.c'
+rule C_SHARED_LIBRARY_LINKER__x
+  command = {clang} $LINK_FLAGS -o $out $in
+build x.o: C_COMPILER__x {source.replace(" ", "$ ")}/x.c
+build lib/X: C_SHARED_LIBRARY_LINKER__x x.o
+  LINK_FLAGS = -shared -Wl,-dylib_install_name,{IMAGE}
+""")
+        patched = fakes.put(root + "/patched.h", "int h;\nint from_the_overlay;\n")
+        result = build.build(nightly_dir, source, tree, IMAGE, out, contract.bubblewrap, adhoc_sign=sign,
+                             overlays={"sys/h $.h": patched}, changed=["sys/h $.h"])
+        self.assertEqual(result["status"], "unverified")
+        with open(out + "/work/obj/0000-x.o", "rb") as stream:
+            self.assertIn(b"from_the_overlay", stream.read())
+        with open(header) as stream:
+            self.assertEqual(stream.read(), "int h;\n")
 
 
 if __name__ == "__main__":
