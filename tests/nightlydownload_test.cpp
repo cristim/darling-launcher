@@ -3,6 +3,7 @@
 #include "nightlydownload.h"
 #include "safefs.h"
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -280,6 +281,114 @@ private slots:
         VERIFY_FAILED(f.run(), "floor.");
         QCOMPARE(needed, f.build.macho.size - 1000 + f.build.host.size + f.build.sums.size);
         QVERIFY(f.bucket.requests.isEmpty());
+    }
+
+    void stopsWhenTheDiskFloorIsReachedMidTransfer() {
+        Fixture f;
+        f.options.floorEveryBytes = 1000; // SHA256SUMS is shorter
+        int calls = 0;
+        f.options.preflight = [&](const QString &, qint64) { return ++calls > 1 ? QString("floor.") : QString(); };
+        VERIFY_FAILED(f.run(), "floor. Free some space");
+        QVERIFY(!f.part().isEmpty());
+    }
+
+    void refusesAnArchiveOverTheSizeLimit() {
+        Fixture f;
+        f.build.macho.size = Nightlies::kMaxArchiveBytes + 1;
+        VERIFY_FAILED(f.run(), "size or address");
+        QVERIFY(f.bucket.requests.isEmpty());
+    }
+
+    void resumesByLastModifiedWithoutAnETag() {
+        Fixture f;
+        const QByteArray date = "Mon, 21 Dec 2026 00:00:00 GMT", modified = "Last-Modified: " + date + "\r\n";
+        f.bucket.queued[kMacho] = {{head("200 OK", f.macho.size(), modified) + f.macho.left(100000)},
+                                   {head("206 Partial Content", f.macho.size() - 100000, modified + "Content-Range: bytes 100000-299999/300000\r\n")
+                                    + f.macho.mid(100000)}};
+        VERIFY_COMPLETE(f, f.run());
+        QCOMPARE(f.machoRanges(), QByteArray("-;bytes=100000-;"));
+        QCOMPARE(f.bucket.requests[2].ifRange, date);
+    }
+
+    void asksForTheDiskFloorAgainFromTheStartAfterARestart() {
+        Fixture f;
+        f.partial(250000);
+        f.options.floorEveryBytes = 100000; // counted from 250000 it would never be asked
+        int calls = 0;
+        f.options.preflight = [&](const QString &, qint64) { return ++calls > 1 ? QString("floor.") : QString(); };
+        f.bucket.queued[kMacho] = {{head("200 OK", f.macho.size(), tag("v1")) + f.macho}};
+        VERIFY_FAILED(f.run(), "floor.");
+    }
+
+    void dropsATransferThatTrickles() {
+        Fixture f;
+        f.options.rateWindowMs = 300; // needs 1228 bytes, far sooner than the stall timeout
+        f.options.retries = 0;
+        f.bucket.queued[kMacho] = {{head("200 OK", f.macho.size(), tag("v1")) + f.macho.left(100), true}};
+        VERIFY_FAILED(f.run(), "too slow");
+        QCOMPARE(f.part(), f.macho.left(100));
+    }
+
+    void neverResumesWithoutAStrongValidator_data() {
+        QTest::addColumn<QByteArray>("headers");
+        QTest::newRow("none") << QByteArray();
+        QTest::newRow("weak etag") << tag("W/\"v1\"");
+    }
+    void neverResumesWithoutAStrongValidator() {
+        QFETCH(QByteArray, headers);
+        Fixture f;
+        f.bucket.queued[kMacho] = {{head("200 OK", f.macho.size(), headers) + f.macho.left(100000)}};
+        VERIFY_COMPLETE(f, f.run());
+        QCOMPARE(f.machoRanges(), QByteArray("-;-;"));
+    }
+
+    void startsOverWhenTheServerHasNoSuchRange() {
+        Fixture f;
+        f.partial(1000);
+        f.bucket.queued[kMacho] = {{head("416 Range Not Satisfiable", 0)}};
+        VERIFY_COMPLETE(f, f.run());
+        QCOMPARE(f.machoRanges(), QByteArray("bytes=1000-;-;"));
+        QVERIFY(f.notes.join(' ').contains("no such range"));
+    }
+
+    void namesTheFolderAndSizeWhenCancelled() {
+        Fixture f;
+        f.partial(1000);
+        NightlyDownloader downloader(f.options);
+        downloader.cancel();
+        const auto result = downloader.run(f.build, f.dir);
+        QVERIFY2(result.error.contains(f.dir) && result.error.contains(QString::number(QFileInfo(f.path(kMacho + ".part")).size()
+            + QFileInfo(f.path(kMacho + ".part.json")).size() + QFileInfo(f.path(kId + ".lock")).size())), qPrintable(result.error));
+    }
+
+    void removesOnlyOldUnlockedLeftoversOfOtherBuilds() {
+        Fixture f;
+        f.partial(1000);
+        const auto name = [](int day) { return QString("darling-202611%1-0000000000-macho.tar.xz.part").arg(day); };
+        const auto age = [&](const QString &file, int days) {
+            QFile old(f.path(file));
+            QVERIFY(old.open(QIODevice::ReadWrite));
+            QVERIFY(old.setFileTime(QDateTime::currentDateTimeUtc().addDays(-days), QFileDevice::FileModificationTime));
+        };
+        for (int day : {10, 11, 12}) spit(f.path(name(day)), "12345");
+        spit(f.tmp.filePath("victim"), "keep");
+        QVERIFY(QFile::link(f.tmp.filePath("victim"), f.path("darling-20261113-0000000000-macho.tar.xz")));
+        spit(f.path("notes.txt"), "keep");
+        age(name(10), 8);
+        age(name(11), 6);
+        age(name(12), 8);
+        age("notes.txt", 8);
+        age(kMacho + ".part", 8); // this build's own part is resumed, however old
+        QString error;
+        const SafeFs::Fd held(SafeFs::lockFile(f.tmp.path(), "downloads/nightly-20261112-0000000000.lock", 0700, &error));
+        QVERIFY(held.fd >= 0);
+        VERIFY_COMPLETE(f, f.run());
+        QVERIFY(!QFileInfo::exists(f.path(name(10))));
+        QVERIFY(QFileInfo::exists(f.path(name(11))) && QFileInfo::exists(f.path(name(12))) && QFileInfo::exists(f.path("notes.txt")));
+        QVERIFY(QFileInfo(f.path("darling-20261113-0000000000-macho.tar.xz")).isSymLink());
+        QCOMPARE(slurp(f.tmp.filePath("victim")), QByteArray("keep"));
+        QVERIFY2(f.notes.join(' ').contains("20261110-0000000000 from " + f.dir + ": 5 bytes freed"), qPrintable(f.notes.join(' ')));
+        QCOMPARE(f.machoRanges(), QByteArray("bytes=1000-;"));
     }
 
     void refusesSymlinksAndOpenDirectories() {
