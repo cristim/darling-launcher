@@ -98,7 +98,7 @@ private slots:
         QVERIFY2(pr.review().contains("PR base: main at " + git({"--git-dir=target.git", "rev-parse", "main"})) && pr.review().contains("may start CI runs on your fork"), qPrintable(pr.review()));
         QVERIFY(!calls().contains("pr ready") && !calls().contains("pr merge"));
         // A retry finds the same content on the branch and does not refuse it.
-        QVERIFY(pr.submit(pr.commit(), pr.tree()).error.isEmpty());
+        { const auto sent = pr.submit(pr.commit(), pr.tree()); QVERIFY2(sent.error.isEmpty(), qPrintable(sent.error)); }
     }
     void leavesAUsersCloneUntouched() {
         git({"clone", "-q", at("target.git"), "userclone"});
@@ -106,7 +106,7 @@ private slots:
         const QString before = state();
         qputenv("GIT_DIR", at("userclone/.git").toUtf8()); const auto restore = qScopeGuard([] { qunsetenv("GIT_DIR"); });
         auto pr = submission(request(change())); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
-        QVERIFY(pr.submit(pr.commit(), pr.tree()).error.isEmpty());
+        { const auto sent = pr.submit(pr.commit(), pr.tree()); QVERIFY2(sent.error.isEmpty(), qPrintable(sent.error)); }
         qunsetenv("GIT_DIR");
         QCOMPARE(state(), before); QVERIFY(!QFileInfo::exists(at("userclone/.git/shallow")));
         // The private clone borrows nothing and is not cut off in depth.
