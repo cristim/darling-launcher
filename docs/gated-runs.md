@@ -78,7 +78,7 @@ value in an arm's or an app's `env` leaves out what an outer level set; it canno
 directories come before the arm's, and as for an arm, an app with any `prepend` and no `expect_loaded` path is
 `unverified`. An app with a `prepend` of its own also needs one such path to lie in its own directories, or to be its
 own `insert` file. The arm's copies need not be seen then: an app that loaded only its own still passes. A dangling link under an app's framework directory makes
-only that app `INVALID`. Each app gets its environment in a subshell of the guest script, so none reaches the next
+only that app `INVALID`. So does an app's own `library` directory or `insert` file that is gone before its session. Each app gets its environment in a subshell of the guest script, so none reaches the next
 app; what an app writes to the prefix, such as user defaults, does stay. Where an app differs from its arm, its result
 has `env`, `overrides` and `policy` like an arm's.
 

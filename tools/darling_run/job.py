@@ -188,10 +188,15 @@ class Job:
         runnable = []
         for app in apps:
             reason = outcome.blocked(app) or outcome.changed_files(app, roots)
+            if not reason:
+                try:
+                    results[app["id"]].update(outcome.describe_app(arm, app))
+                except OSError as error:
+                    outcome.describe_arm(arm)  # a missing override of the arm itself still fails the run
+                    reason = f"cannot read its own prepend: {error}"
             if reason:
                 results[app["id"]]["invalid_reason"] = reason
             else:
-                results[app["id"]].update(outcome.describe_app(arm, app))
                 runnable.append(app)
         apps = runnable
         if not apps:

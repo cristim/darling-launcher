@@ -189,6 +189,30 @@ class PerAppTest(Fixture):
                          {"arms": "unverified", "mine": "exited", "insert": "exited", "link": "unverified"})
         self.assertIn("own prepend", apps["arms"]["reason"])
 
+    def test_an_apps_missing_override_costs_only_that_app(self):
+        for name in ("gone", "stays"):
+            os.makedirs(f"{self.top}/over/{name}")
+        Path(self.top, "over/gone.dylib").write_text("x")
+        raw = self.raw([("dir", "true", {"prepend": {"library": [self.top + "/over/gone"]}}),
+                        ("file", "true", {"prepend": {"insert": [self.top + "/over/gone.dylib"]}}),
+                        ("fine", "true", {"prepend": {"library": [self.top + "/over/stays"]}})])
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        os.rmdir(self.top + "/over/gone")  # while the run waits
+        os.unlink(self.top + "/over/gone.dylib")
+        state = job.Job(self.config, run, os.environ).run()
+        apps = state["arms"][0]["apps"]
+        self.assertEqual((state["state"], [a["status"] for a in apps]), ("invalid", ["INVALID", "INVALID", "unverified"]))
+        self.assertIn(self.top + "/over/gone", apps[0]["invalid_reason"])
+        self.assertIn(self.top + "/over/gone.dylib", apps[1]["invalid_reason"])
+
+    def test_an_arms_override_that_goes_away_still_fails_the_run(self):
+        os.makedirs(self.top + "/over/armlib")
+        _, state, apps = self.run_job([("first", f"rmdir {self.top}/over/armlib", {}), ("own", "true", {"env": {"MY_VAR": "1"}})],
+                                      arms=[{"name": "a", "session": "per_app", "prepend": {"library": [self.top + "/over/armlib"]}}])
+        self.assertIn(state["state"], ("failed", "partial"))
+        self.assertIn("armlib", state["error"])
+
     def test_a_session_with_no_app_left_is_not_started(self):
         os.makedirs(self.top + "/over/fw/d")
         raw = self.raw([("gone", "true", {"prepend": {"framework": [self.top + "/over/fw"]}}), ("ok", "true", {})],
