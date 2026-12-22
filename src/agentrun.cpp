@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "agentrun.h"
+#include "discovery.h"
+#include "dyldcachestore.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QStandardPaths>
+#include <QUuid>
+
+namespace {
+// What each agent gets: a private copy of its HOME-relative config directory holding only these files,
+// and HTTPS to only these hosts (its documented model API and sign-in endpoints).
+struct Adapter { const char *agent; QString directory, credential; QStringList extra, hosts; };
+const QList<Adapter> &adapters() {
+    static const QList<Adapter> table{
+        {"claude", ".claude", ".credentials.json", {}, {"api.anthropic.com", "platform.claude.com", "claude.ai"}},
+        {"codex", ".codex", "auth.json", {}, {"api.openai.com", "auth.openai.com", "chatgpt.com"}},
+        {"agy", ".gemini/antigravity-cli", "antigravity-oauth-token", {"settings.json", "installation_id"},
+         {"cloudcode-pa.googleapis.com", "daily-cloudcode-pa.googleapis.com", "aicode.googleapis.com", "businessaicode.googleapis.com",
+          "oauth2.googleapis.com", "www.googleapis.com"}},
+    };
+    return table;
+}
+
+QStringList agentOptions(const QString &agent, const QString &promptFile, const QStringList &directories, const QStringList &tools) {
+    if (agent == "claude") {
+        // Never without a directory, so the tool list and "--" are kept; the prompt then moves to stdin.
+        QStringList args = LauncherTroubleshooting::backgroundArguments(agent, {}, {directories, tools});
+        args.resize(args.size() - 2);
+        return args;
+    }
+    if (agent == "codex") {
+        // Its own sandbox would make .git read-only; bubblewrap, already verified, is the boundary.
+        QStringList args = LauncherTroubleshooting::backgroundArguments(agent, "-");
+        const int sandbox = args.indexOf("--sandbox");
+        args.replace(sandbox, "--dangerously-bypass-approvals-and-sandbox");
+        args.removeAt(sandbox + 1);
+        args.insert(1, "--ignore-user-config");
+        return args;
+    }
+    QStringList args{"--no-server", "--dangerously-skip-permissions"};
+    for (const QString &dir : directories) args << "--add-dir" << dir;
+    return args << "--print=Follow the instructions in " + promptFile + " exactly.";
+}
+
+QString canonical(const QString &path) {
+    const QString real = QFileInfo(path).canonicalFilePath();
+    return real.isEmpty() ? QDir::cleanPath(path) : real;
+}
+
+bool within(const QString &path, const QString &parent) {
+    return path == parent || path.startsWith(parent.endsWith('/') ? parent : parent + '/');
+}
+
+bool overlaps(const QString &a, const QString &b) { return within(a, b) || within(b, a); }
+
+QString resolveDirectory(const QString &path, QString *error) {
+    const QFileInfo info(path);
+    const QString real = info.canonicalFilePath();
+    if (!info.isAbsolute() || real.isEmpty() || !QFileInfo(real).isDir()) *error = "Not an existing absolute directory: " + path;
+    return real;
+}
+
+// mise shims and wrappers cannot work with HOME hidden, so ask mise for the real binary.
+QString agentExecutable(const QString &agent) {
+    const QString found = QStandardPaths::findExecutable(agent), mise = QStandardPaths::findExecutable("mise");
+    if (found.isEmpty()) return {};
+    if (!mise.isEmpty() && (QFileInfo(canonical(found)).fileName() == "mise" || within(found, QDir::homePath() + "/.local/bin"))) {
+        QProcess which;
+        which.start(mise, {"which", agent});
+        if (which.waitForFinished(5000) && which.exitStatus() == QProcess::NormalExit && which.exitCode() == 0)
+            return canonical(QString::fromUtf8(which.readAllStandardOutput()).trimmed());
+    }
+    return canonical(found);
+}
+
+QString sandboxError(const QString &bwrap, const QProcessEnvironment &environment) {
+    if (bwrap.isEmpty()) return "bubblewrap (bwrap) is not installed, so the agent was not started. Install it to run agents in the background.";
+    QProcess probe;
+    probe.setProcessEnvironment(environment);
+    probe.start(bwrap, {"--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "/usr/bin/true"});
+    if (probe.waitForFinished(5000) && probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0) return {};
+    return "bubblewrap cannot create a sandbox (are user namespaces disabled?), so the agent was not started: " + QString::fromLocal8Bit(probe.readAllStandardError()).trimmed();
+}
+}
+
+AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
+                                      const LauncherTroubleshooting::AgentAccess &access, const QString &sourceCheckout) {
+    Command command;
+    const auto fail = [&command](const QString &error) { command.error = error; return command; };
+    if (agent == "opencode")
+        return fail("opencode cannot run sandboxed yet: its database holds every provider's credentials and its permissions. Choose another agent.");
+    const Adapter *adapter = nullptr;
+    for (const Adapter &candidate : adapters()) if (agent == candidate.agent) adapter = &candidate;
+    if (!adapter) return fail("Unsupported agent: " + agent);
+
+    const QString home = QDir::homePath(), data = canonical(LauncherDiscovery::dataRoot());
+    const QString work = resolveDirectory(workspace, &command.error);
+    if (!command.valid()) return command;
+    const QString workspaces = canonical(data + "/workspaces");
+    if (work == workspaces || !within(work, workspaces)) return fail("The agent workspace must be under " + workspaces + ": " + work);
+    QString checkout;
+    if (!sourceCheckout.isEmpty()) {
+        checkout = resolveDirectory(sourceCheckout, &command.error);
+        if (!command.valid()) return command;
+        if (within(canonical(home), checkout) || !QFileInfo::exists(checkout + "/.git")) return fail("Not a source checkout: " + checkout);
+    }
+    QStringList readOnly;
+    for (const QString &dir : access.directories) {
+        const QString real = resolveDirectory(dir, &command.error);
+        if (!command.valid()) return command;
+        bool allowed = (real != data && within(real, data)) || (!checkout.isEmpty() && within(real, checkout));
+        for (const QString &hidden : {work, data + "/agent-run", data + "/dyld-cache", canonical(DyldCacheStore::configuredRoot())})
+            allowed = allowed && !overlaps(real, hidden);
+        if (!allowed) return fail("Refusing to show this directory to the agent: " + real);
+        readOnly << real;
+    }
+
+    const QString executable = agentExecutable(agent), credential = home + '/' + adapter->directory + '/' + adapter->credential;
+    if (executable.isEmpty()) return fail(agent + " is not installed.");
+    if (!QFileInfo(credential).isFile()) return fail("No " + agent + " credential at " + credential + ". Sign in with " + agent + " first.");
+    const QString python = "/usr/bin/python3";
+    if (!QFileInfo(python).isExecutable()) return fail(python + " is needed to run agents in the background.");
+    QFile script(":/launcher/tools/agent-proxy.py");
+    if (!script.open(QIODevice::ReadOnly)) return fail("The agent proxy is missing from this build.");
+    const QString proxy = QString::fromUtf8(script.readAll());
+
+    command.environment.insert("PATH", "/usr/bin");
+    for (const char *name : {"USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ"})
+        if (qEnvironmentVariableIsSet(name)) command.environment.insert(name, qEnvironmentVariable(name));
+    const QString bwrap = QStandardPaths::findExecutable("bwrap");
+    const QString problem = sandboxError(bwrap, command.environment);
+    if (!problem.isEmpty()) return fail(problem);
+
+    const QString run = data + "/agent-run/" + QUuid::createUuid().toString(QUuid::Id128).left(12);
+    const QString config = home + '/' + adapter->directory, promptFile = agent == "agy" ? "launcher-prompt.md" : "";
+    QStringList args{"--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr"};
+    for (const QString &path : {QString("/bin"), QString("/sbin"), QString("/lib"), QString("/lib64")}) {
+        const QFileInfo info(path);
+        if (info.isSymLink()) args << "--symlink" << info.symLinkTarget() << path;
+        else if (info.exists()) args << "--ro-bind" << path << path;
+    }
+    args << "--ro-bind" << "/etc" << "/etc" << "--proc" << "/proc" << "--dev" << "/dev"
+         << "--size" << "2147483648" << "--tmpfs" << "/tmp" << "--size" << "536870912" << "--tmpfs" << home
+         << "--bind" << run + "/private" << config << "--ro-bind" << run + "/net" << "/run/agent";
+    if (!within(executable, "/usr")) {
+        QString install = QFileInfo(executable).absolutePath();
+        if (QFileInfo(install).fileName() == "bin") install = QFileInfo(install).absolutePath();
+        if (within(canonical(home), install) || install == canonical(home + "/.local")) install = executable;
+        args << "--ro-bind" << install << install;
+    }
+    for (const QString &dir : readOnly) args << "--ro-bind" << dir << dir;
+    args << "--bind" << work << work << "--chdir" << work;
+    QProcessEnvironment inside = command.environment;
+    inside.insert("HOME", home);
+    inside.insert("PATH", QFileInfo(executable).absolutePath() + ":/usr/local/bin:/usr/bin");
+    inside.insert("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1");
+    for (const QString &name : inside.keys()) args << "--setenv" << name << inside.value(name);
+    args << "--" << python << "-I" << "-c" << proxy << "inside" << "/run/agent/s" << "--" << executable
+         << agentOptions(agent, config + '/' + promptFile, QStringList{work} + readOnly, access.tools);
+
+    QJsonArray extra;
+    for (const QString &name : adapter->extra) extra << config + '/' + name;
+    const QJsonObject spec{{"run", run}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
+                           {"hosts", QJsonArray::fromStringList(adapter->hosts)}, {"environment", QJsonObject{{"PATH", "/usr/bin"}}}};
+    command.program = python;
+    command.arguments = QStringList{"-I", "-c", proxy, "host", QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)), "--", bwrap} + args;
+    command.input = prompt.toUtf8();
+    return command;
+}
