@@ -17,7 +17,7 @@ static void put(const QString &path, const QByteArray &data = "x") {
     QDir().mkpath(QFileInfo(path).absolutePath());
     QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data);
 }
-static QByteArray receipt(const QString &id) { return "{\"date\":\"" + id.section('-', 1, 1).toUtf8() + "\",\"commit\":\"" + id.section('-', 2).toUtf8() + "\"}"; }
+static QByteArray receipt(const QString &id) { return "{\"date\":\"" + id.section('-', 1, 1).toUtf8() + "\",\"commit\":\"" + id.section('-', 2).toUtf8() + "\",\"unpacked_bytes\":7}"; }
 static void install(const QString &dir, const QString &id) { put(dir + "/nightly-receipt.json", receipt(id)); put(dir + "/opt/darling/bin/darling"); }
 
 class NightlyStoreTest : public QObject {
@@ -73,7 +73,10 @@ private slots:
         QVERIFY(installed(data, proc->path()).isEmpty());
     }
     void reportsWhatHoldsAndRuns() {
-        QVERIFY(first().hold == Hold::None && first().running == Running::No && first().bytes > 0);
+        // The receipt's size, not what a walk of the tree would find.
+        put(runtime + "/opt/large", QByteArray(100000, 'x'));
+        QVERIFY(first().hold == Hold::None && first().running == Running::No);
+        QCOMPARE(first().bytes, qint64(7));
         put(data + "/prefix-records/0.json", "{\"prefix\":\"" + prefix.toUtf8() + "\",\"launcher\":\"" + runtime.toUtf8() + "/x\"}");
         QVERIFY(first().hold == Hold::Recorded);
         QSettings("cristim", "darling-launcher").setValue("runtimeRoot", runtime + "/opt/darling");

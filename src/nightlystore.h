@@ -16,7 +16,7 @@ enum class Hold { None, Selected, Recorded, Unknown };
 struct Installed {
     QString id, sha;
     QDate date;
-    qint64 bytes = -1; // disk usage, -1 when the tree cannot be read
+    qint64 bytes = -1; // unpacked size from the receipt, not disk usage; -1 when it records none
     Hold hold = Hold::Unknown;
     Running running = Running::Unknown;
 };

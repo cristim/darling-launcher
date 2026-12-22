@@ -140,22 +140,15 @@ Running running(const QStringList &reals, const QString &procRoot) {
     return result;
 }
 
-// The receipt must be the one the installer wrote for this id.
-bool hasReceipt(const QString &dir, const QRegularExpressionMatch &id) {
+// The receipt must be the one the installer wrote for this id. *unpacked gets the size it records, -1 without one.
+bool hasReceipt(const QString &dir, const QRegularExpressionMatch &id, qint64 *unpacked = nullptr) {
     QByteArray data;
     bool exists = false;
     QString ignored;
     if (!SafeFs::readFile(dir, "nightly-receipt.json", 1 << 20, &data, &exists, &ignored) || !exists) return false;
     const QJsonObject receipt = QJsonDocument::fromJson(data).object();
+    if (unpacked) *unpacked = receipt.value("unpacked_bytes").toInteger(-1);
     return receipt.value("date").toString() == id.captured(1) && receipt.value("commit").toString() == id.captured(2);
-}
-
-qint64 diskUsage(const QString &dir) {
-    SafeFs::Fd fd(::open(QFile::encodeName(dir).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-    struct stat st;
-    qint64 bytes = 0;
-    QString ignored;
-    return fd.fd >= 0 && ::fstat(fd.fd, &st) == 0 && SafeFs::walkTree(fd.fd, st.st_dev, false, &bytes, &ignored) ? bytes : -1;
 }
 
 // A bind mount of the same filesystem keeps st_dev, so the walk alone would cross it.
@@ -209,7 +202,10 @@ QList<Installed> installed(const QString &dataRoot, const QString &procRoot) {
         const auto match = kId.match(id);
         const QString dir = root.filePath(id);
         QString by;
-        result << Installed{id, match.captured(2), QDate::fromString(match.captured(1), "yyyyMMdd"), diskUsage(dir),
+        // Not a walk of the tree, which takes tens of seconds for one nightly on a busy machine.
+        qint64 bytes = -1;
+        hasReceipt(dir, match, &bytes);
+        result << Installed{id, match.captured(2), QDate::fromString(match.captured(1), "yyyyMMdd"), bytes,
                             hold(dataRoot, {id}, &by), running(realPaths(dataRoot, {id}), procRoot)};
     }
     return result;
