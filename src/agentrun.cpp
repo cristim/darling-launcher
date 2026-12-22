@@ -114,13 +114,23 @@ QStringList memoryScope(QProcessEnvironment *environment, qint64 bytes) {
 }
 }
 
+QString AgentRun::unavailable() {
+    QProcessEnvironment environment;
+    environment.insert("PATH", "/usr/bin");
+    if (!QFileInfo("/usr/bin/python3").isExecutable()) return "/usr/bin/python3 is needed to run agents in the background.";
+    return sandboxError(QStandardPaths::findExecutable("bwrap"), environment);
+}
+
+QString AgentRun::refusal(const QString &agent) {
+    return agent == "opencode" ? "opencode cannot run sandboxed yet: its database holds every provider's credentials and its permissions. Choose another agent." : QString();
+}
+
 AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
                                       const LauncherTroubleshooting::AgentAccess &access, const QString &userCheckout,
                                       const Limits &limits) {
     Command command;
     const auto fail = [&command](const QString &error) { command.error = error; return command; };
-    if (agent == "opencode")
-        return fail("opencode cannot run sandboxed yet: its database holds every provider's credentials and its permissions. Choose another agent.");
+    if (const QString why = refusal(agent); !why.isEmpty()) return fail(why);
     const Adapter *adapter = nullptr;
     for (const Adapter &candidate : adapters()) if (agent == candidate.agent) adapter = &candidate;
     if (!adapter) return fail("Unsupported agent: " + agent);

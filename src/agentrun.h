@@ -27,6 +27,10 @@ struct Command {
 // access.directories (read-only) under its data directory or userCheckout, which the caller passes only for
 // a checkout the user named for this fix.
 // There is no unsandboxed fallback: any problem is returned as an error.
+// Why no sandboxed run can start on this system (no usable bubblewrap or python); empty when one can.
+QString unavailable();
+// Why this agent is never run sandboxed; empty when it can be.
+QString refusal(const QString &agent);
 Command sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
                   const LauncherTroubleshooting::AgentAccess &access = {}, const QString &userCheckout = {},
                   const Limits &limits = {});
