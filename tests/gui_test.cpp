@@ -283,7 +283,8 @@ private slots:
         QVERIFY(write("darling", "#!/bin/sh\n" + output + "\nexit 1\n"));
         QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
         settings.setValue("prefix", prefix); settings.setValue("darling", temporary.path() + "/darling");
-        LauncherTroubleshooting::saveRecoveryChoices({false, false, true, true, "codex"});
+        QVERIFY(QDir().mkpath(temporary.path() + "/.claude")); QVERIFY(write(".claude/.credentials.json", "{\"claudeAiOauth\": {\"refreshToken\": \"r\", \"expiresAt\": 4102444800000}}")); // a dummy login
+        LauncherTroubleshooting::saveRecoveryChoices({false, false, true, true, "claude"});
         QVERIFY(LauncherTroubleshooting::recoveryChoices().ai);
         Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
         auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
@@ -291,7 +292,45 @@ private slots:
         QTest::qWait(1000);
         QVERIFY2(!QFileInfo::exists(started), "a process was started for a remembered agent choice");
         // Where a sandbox works, the remembered choice still only asks which repository.
-        QCOMPARE(window.findChild<QDialog *>("fixConfirmDialog") != nullptr, BackgroundFix::unavailable().isEmpty());
+        QTRY_COMPARE(window.findChild<QDialog *>("fixConfirmDialog") != nullptr, BackgroundFix::unavailable().isEmpty());
+    }
+
+    void aRefusedRememberedAgentIsCheckedOnceUntilThePopupCloses() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8()); QSettings settings("cristim", "darling-launcher"); settings.clear();
+        const auto path = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", path); });
+        qputenv("PATH", temporary.path().toUtf8() + ':' + path);
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix", probes = temporary.path() + "/probes";
+        QVERIFY(QDir().mkpath(source + "/usr/lib")); QVERIFY(QDir().mkpath(prefix));
+        auto write = [&](const QString &name, const QString &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents.toUtf8()); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
+        // Every check of the agent starts with one probe of the sandbox.
+        QVERIFY(write("bwrap", "#!/bin/sh\necho >> '" + probes + "'\n"));
+        QVERIFY(write("opencode", "#!/bin/sh\n"));
+        QVERIFY(write("darling", "#!/bin/sh\nprintf 'Library not loaded: /usr/lib/a.dylib\\n  Referenced from: /Applications/Fixture.app/Contents/MacOS/Fixture\\n  Reason: image not found\\n'\nexit 1\n"));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        settings.setValue("prefix", prefix); settings.setValue("darling", temporary.path() + "/darling");
+        LauncherTroubleshooting::saveRecoveryChoices({false, false, true, true, "opencode"});
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
+        QTRY_VERIFY_WITH_TIMEOUT(window.findChild<TroubleshootingDialog *>(), 5000);
+        QPointer<TroubleshootingDialog> popup = window.findChild<TroubleshootingDialog *>();
+        const auto count = [&] { QFile file(probes); return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0; };
+        QTRY_VERIFY_WITH_TIMEOUT(count() >= 2, 10000); // the popup's own probe, then the check's
+        QTest::qWait(1000);
+        const auto once = count();
+        QTest::qWait(7000); // the source refresh runs every 3 seconds
+        QCOMPARE(count(), once);
+        popup->close();
+        QTRY_VERIFY(!popup);
+        window.findChild<QPushButton *>("Troubleshoot failed app…")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(count() > once + 1, 10000); // the new popup's probe, and the check again
+    }
+
+    void theStopButtonFollowsRunningFixes() {
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        auto *stop = window.findChild<QPushButton *>("Stop background agents"); QVERIFY(stop && stop->isHidden());
+        // Refused before anything is fetched, but only after the event loop runs.
+        BackgroundFix job({"claude", "not-a-repository", {}}, &window); job.start();
+        QVERIFY(!stop->isHidden()); QTRY_VERIFY(stop->isHidden());
     }
 
     void failurePreferencesRepeatUntilRemembered_data() {

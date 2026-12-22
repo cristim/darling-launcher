@@ -23,7 +23,7 @@ def put(path, text, mode=0o644):
     os.chmod(path, mode)
 if mode in ("done", "config", "pointer", "attributes"):
     put("source/a.txt", "changed\n")
-    put("proposal.json", json.dumps({"title": "fixture: repair", "body": "unproven"}))
+    put("proposal.json", json.dumps({"title": "fixture: repair\nNot verified\u202e", "body": "unproven"}))
 # Settings that would run a command of the agent's if git ran in this folder outside the sandbox.
 if mode in ("config", "pointer", "attributes"):
     plant = os.path.abspath("plant.sh")
@@ -117,7 +117,7 @@ private slots:
         QCOMPARE(owner.findChild<QDialog *>("fixResultDialog") != nullptr, patched);
         if (patched) {
             const QString shown = owner.findChild<QTextEdit *>("fixResult")->toPlainText();
-            QVERIFY2(shown.contains("+changed") && shown.contains("Left out of the patch") && shown.contains("fixture: repair"), qPrintable(shown));
+            QVERIFY2(shown.contains("+changed") && shown.contains("Left out of the patch") && shown.contains("fixture: repair<U+000A>Not verified<U+202E>"), qPrintable(shown));
             const QString saved = data + "/fixes/" + QFileInfo(job.workspace()).fileName() + ".patch";
             QFile patch(saved);
             QVERIFY(patch.open(QIODevice::ReadOnly));
@@ -134,12 +134,13 @@ private slots:
 
     void theRepositoryIsConfirmedAndSearchedBeforeTheAgentStarts() {
         TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_FixtureSymbol"}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
         dialog.show();
         dialog.findChild<QCheckBox *>("backgroundAgent")->setChecked(true);
         dialog.findChild<QCheckBox *>("approveAgentData")->setChecked(true);
         dialog.findChild<QPushButton *>("startFixAgent")->click();
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
         auto *box = dialog.findChild<QDialog *>("fixConfirmDialog");
-        QVERIFY(box);
         QTest::qWait(200);
         QVERIFY(!dialog.findChild<BackgroundFix *>() && !QFileInfo::exists(data + "/source-fixes") && !QFileInfo::exists(base + "/searches"));
         const QString shown = box->findChild<QTextEdit *>("fixData")->toPlainText();
@@ -156,7 +157,6 @@ private slots:
         box->findChild<QPushButton *>("startSandboxedFix")->click();
         QTRY_VERIFY(dialog.findChild<BackgroundFix *>());
         auto *job = dialog.findChild<BackgroundFix *>();
-        if (!job) job = dialog.parent() ? dialog.parent()->findChild<BackgroundFix *>() : nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(!job->workspace().isEmpty(), 20000);
         QFile sent(job->workspace() + "/TROUBLESHOOTING.json");
         QVERIFY(sent.open(QIODevice::ReadOnly));
@@ -169,22 +169,107 @@ private slots:
         QTRY_VERIFY2_WITH_TIMEOUT(status->text().contains("no PR offered"), qPrintable(status->text()), 40000);
     }
 
+    void aSecondLibraryWaitsForTheFirstAnswer() {
+        QJsonObject needs{{"app", "Fixture"}, {"missingLibrary", "/usr/lib/a.dylib"}};
+        TroubleshootingDialog dialog(needs);
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        QSignalSpy dropped(&dialog, &TroubleshootingDialog::fixDropped);
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        needs.insert("missingLibrary", "/usr/lib/b.dylib");
+        dialog.updateDiagnostic(needs, false, false);
+        dialog.chooseActions(false, false, true, "claude");
+        auto *status = dialog.findChild<QLabel *>("troubleshootingStatus");
+        QTRY_VERIFY2(status->text().contains("b.dylib") && status->text().contains("waits"), qPrintable(status->text()));
+        QCOMPARE(dialog.findChildren<QDialog *>("fixConfirmDialog").size(), 1);
+        dialog.chooseActions(false, false, true, "claude");
+        QVERIFY2(status->text().contains("already waiting"), qPrintable(status->text()));
+        dialog.findChild<QPushButton *>("cancelSandboxedFix")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        auto *box = dialog.findChild<QDialog *>("fixConfirmDialog");
+        QVERIFY(box && box->findChild<QTextEdit *>("fixData")->toPlainText().contains("b.dylib"));
+        QCOMPARE(dropped.count(), 0); // declined is not dropped
+        dialog.reject();
+        QCOMPARE(dropped.count(), 1);
+        QCOMPARE(dropped.first().first().toString(), QString("/usr/lib/b.dylib"));
+    }
+
+    void refusingAnExistingPrAsksAboutTheNextLibrary() {
+        QVERIFY(put(base + "/bin/gh", "#!/bin/sh\n[ \"$1\" = search ] && echo '[{\"number\":1,\"title\":\"old\",\"state\":\"open\",\"url\":\"https://github.com/darlinghq/darling/pull/1\",\"repository\":{\"nameWithOwner\":\"darlinghq/darling\"},\"isPullRequest\":true}]'\nexit 0\n", true));
+        QJsonObject needs{{"app", "Fixture"}, {"missingLibrary", "/usr/lib/a.dylib"}};
+        TroubleshootingDialog dialog(needs);
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        needs.insert("missingLibrary", "/usr/lib/b.dylib");
+        dialog.updateDiagnostic(needs, false, false);
+        dialog.chooseActions(false, false, true, "claude");
+        auto *status = dialog.findChild<QLabel *>("troubleshootingStatus");
+        QTRY_VERIFY2(status->text().contains("waits"), qPrintable(status->text()));
+        dialog.findChild<QPushButton *>("startSandboxedFix")->click();
+        QTRY_VERIFY(dialog.findChild<QDialog *>("existingPrDialog"));
+        dialog.findChild<QPushButton *>("keepExistingPr")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        auto *box = dialog.findChild<QDialog *>("fixConfirmDialog");
+        QVERIFY(box && box->findChild<QTextEdit *>("fixData")->toPlainText().contains("b.dylib"));
+        QVERIFY(!dialog.findChild<BackgroundFix *>());
+    }
+
+    void aSearchStillRunningIsNotOvertakenAndStartsNothingOnceClosed() {
+        QVERIFY(put(base + "/bin/gh", "#!/bin/sh\n[ \"$1\" = search ] && { /usr/bin/sleep 3; echo '[]'; }\nexit 0\n", true));
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_FixtureSymbol"}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        QSignalSpy dropped(&dialog, &TroubleshootingDialog::fixDropped);
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        dialog.findChild<QPushButton *>("startSandboxedFix")->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        dialog.reject();
+        QCOMPARE(dropped.count(), 1);
+        QTest::qWait(5000); // past the search's answer
+        QVERIFY(!dialog.findChild<BackgroundFix *>());
+        QVERIFY(!QFileInfo::exists(data + "/source-fixes"));
+    }
+
+    void aSecondSearchDoesNotSwallowTheConfirmedFix() {
+        QVERIFY(put(base + "/bin/gh", "#!/bin/sh\n[ \"$1\" = search ] && { /usr/bin/sleep 3; echo '[]'; }\nexit 0\n", true));
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_FixtureSymbol"}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        dialog.findChild<QCheckBox *>("backgroundAgent")->setChecked(false);
+        dialog.findChild<QCheckBox *>("approveAgentData")->setChecked(true);
+        dialog.findChild<QPushButton *>("startFixAgent")->click(); // the terminal way, searching
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        dialog.findChild<QPushButton *>("startSandboxedFix")->click();
+        const QString said = dialog.findChild<QLabel *>("troubleshootingStatus")->text();
+        QVERIFY2(said.contains("Still searching"), qPrintable(said));
+        QVERIFY(dialog.findChild<QDialog *>("fixConfirmDialog")->isVisible());
+        dialog.reject(); // before the search ends, so that no terminal is opened
+    }
+
     void anUnusableLoginIsSaidBeforeAnythingIsCloned() {
         QVERIFY(put(base + "/home/.claude/.credentials.json", "{\"claudeAiOauth\": {\"refreshToken\": \"r\", \"expiresAt\": 1000}}"));
         TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
         dialog.chooseActions(false, false, true, "claude");
+        auto *status = dialog.findChild<QLabel *>("troubleshootingStatus");
+        QTRY_VERIFY2(status->text().contains("login ends"), qPrintable(status->text()));
         QVERIFY(!dialog.findChild<QDialog *>("fixConfirmDialog"));
-        const QString said = dialog.findChild<QLabel *>("troubleshootingStatus")->text();
-        QVERIFY2(said.contains("login ends"), qPrintable(said));
         QVERIFY(!QFileInfo::exists(data + "/source-fixes"));
     }
 
     void opencodeIsRefusedWithTheReason() {
         QVERIFY(put(base + "/bin/opencode", "#!/bin/sh\n", true));
         TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
         dialog.chooseActions(false, false, true, "opencode");
+        auto *status = dialog.findChild<QLabel *>("troubleshootingStatus");
+        QTRY_VERIFY2(status->text().contains("database"), qPrintable(status->text()));
         QVERIFY(!dialog.findChild<QDialog *>("fixConfirmDialog"));
-        QVERIFY(dialog.findChild<QLabel *>("troubleshootingStatus")->text().contains("database"));
     }
 };
 QTEST_MAIN(BackgroundFixTest)

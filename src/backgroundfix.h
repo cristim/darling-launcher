@@ -8,6 +8,12 @@
 #include <memory>
 
 class QProcess;
+// Says when a background fix starts or ends, wherever its owner is.
+class BackgroundJobs : public QObject {
+    Q_OBJECT
+signals:
+    void changed();
+};
 // One background fix: prepares the source, then runs the agent through AgentRun::sandboxed(), the only way a
 // background agent is started. It says how it ended and never reports a stopped run as finished.
 class BackgroundFix : public QObject {
@@ -16,6 +22,7 @@ public:
     struct Request { QString agent, repo; QJsonObject diagnostic; };
     // Why no background fix can start on this system; empty when one can.
     static QString unavailable();
+    static BackgroundJobs *jobs();
     static QString instructions(const QString &repo);
     BackgroundFix(const Request &request, QObject *parent);
     ~BackgroundFix() override;

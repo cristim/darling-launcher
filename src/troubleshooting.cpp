@@ -39,6 +39,10 @@
 #include <QSettings>
 #include <QDialogButtonBox>
 namespace {
+// One failure: an app in a prefix, and the library it lacks.
+QString failureKey(const QJsonObject &data) {
+    return data.value("prefix").toString() + '\n' + data.value("bundle").toString() + '\n' + data.value("missingLibrary").toString();
+}
 class IssueApprovalDialog : public QDialog {
 public:
     using QDialog::QDialog;
@@ -356,6 +360,14 @@ TroubleshootingDialog::~TroubleshootingDialog() {
 void TroubleshootingDialog::done(int result) {
     for (auto *dialog : findChildren<QDialog *>("issueApprovalDialog"))
         for (auto *process : dialog->findChildren<QProcess *>()) if (process->state() != QProcess::NotRunning) { status->setText("Wait for the approved issue submission to finish before closing."); return; }
+    // Questions left open are dropped, not declined.
+    for (auto *box : findChildren<QDialog *>())
+        if (box->objectName() == "fixConfirmDialog" || box->objectName() == "existingPrDialog") delete box;
+    const auto dropped = std::exchange(fixes, {});
+    asking = false;
+    closed = true;
+    for (const auto &library : std::exchange(refused, {}) + std::exchange(checking, {}).values()) emit fixDropped(library);
+    for (const auto &fix : dropped) emit fixDropped(fix.data.value("missingLibrary").toString());
     QDialog::done(result);
 }
 void TroubleshootingDialog::updateDiagnostic(const QJsonObject &data, bool canImport, bool launchRunning, const QString &result) {
@@ -430,14 +442,15 @@ void TroubleshootingDialog::reviewIssue() {
     });
     auto *close = new QPushButton("Close"); layout->addWidget(close); connect(close, &QPushButton::clicked, dialog, &QDialog::reject); dialog->show();
 }
-void TroubleshootingDialog::searchExistingPrs(const QJsonObject &data, const std::function<void()> &then) {
+void TroubleshootingDialog::searchExistingPrs(const QJsonObject &data, const std::function<void()> &then, const std::function<void()> &declined) {
     if (searching) return;
     const QStringList terms = PrSearch::terms(data.value("missingSymbol").toString(), {data.value("missingLibrary").toString()});
     if (terms.isEmpty()) { then(); status->setText(PrSearch::Result{}.summary() + '\n' + status->text()); return; }
     searching = true; status->setText("Searching existing issues and PRs…");
     auto *watcher = new QFutureWatcher<PrSearch::Result>(this);
-    connect(watcher, &QFutureWatcher<PrSearch::Result>::finished, this, [this, watcher, then] {
+    connect(watcher, &QFutureWatcher<PrSearch::Result>::finished, this, [this, watcher, then, declined] {
         const auto result = watcher->result(); watcher->deleteLater(); searching = false;
+        if (closed) return; // an answer already queued when the popup closed starts nothing
         status->setText(result.summary());
         if (result.error.isEmpty() && result.found.isEmpty()) { then(); return; }
         auto *box = new QDialog(this); box->setObjectName("existingPrDialog"); box->setWindowTitle("Existing issues and pull requests"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(700, 260);
@@ -446,6 +459,7 @@ void TroubleshootingDialog::searchExistingPrs(const QJsonObject &data, const std
         auto *stop = new QPushButton("Do not start"); stop->setObjectName("keepExistingPr"); layout->addWidget(stop);
         connect(go, &QPushButton::clicked, box, [box, then] { box->accept(); then(); });
         connect(stop, &QPushButton::clicked, box, &QDialog::reject);
+        if (declined) connect(box, &QDialog::rejected, this, declined);
         box->open();
     });
     watcher->setFuture(QtConcurrent::run([terms] { return PrSearch::search({}, terms); }));
@@ -455,27 +469,63 @@ void TroubleshootingDialog::showStatus(const QString &message) {
     if (auto *window = qobject_cast<QMainWindow *>(parentWidget())) window->statusBar()->showMessage(message);
 }
 void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
-    if (const QString off = BackgroundFix::unavailable(); !off.isEmpty()) return showStatus("Background fixing is off: " + off);
-    if (const QString why = AgentRun::precheck(agent); !why.isEmpty()) return showStatus(why);
-    QWidget *owner = parentWidget() ? parentWidget() : this;
-    const QString library = diagnostic.value("missingLibrary").toString(), key = diagnostic.value("prefix").toString() + '\n' + diagnostic.value("bundle").toString() + '\n' + library;
+    const QString library = diagnostic.value("missingLibrary").toString(), key = failureKey(diagnostic);
+    QObject *owner = parentWidget() ? static_cast<QObject *>(parentWidget()) : this;
     for (auto *job : owner->findChildren<BackgroundFix *>())
         if (job->isRunning() && job->property("failure").toString() == key) return showStatus("A fix for this failure is already running.");
-    if (findChild<QDialog *>("fixConfirmDialog")) return;
+    bool waiting = checking.contains(key);
+    for (const auto &fix : std::as_const(fixes)) waiting = waiting || failureKey(fix.data) == key;
+    if (waiting) return showStatus("A fix for this failure is already waiting for your answer.");
+    checking.insert(key, library);
+    showStatus("Checking the login…");
+    // The checks start programs and may take seconds.
+    struct Check { QString why; bool memoryLimit = false; };
+    auto *watcher = new QFutureWatcher<Check>(this);
+    connect(watcher, &QFutureWatcher<Check>::finished, this, [this, watcher, agent, library, key, data = diagnostic] {
+        const Check check = watcher->result(); watcher->deleteLater();
+        if (closed) return; // done() has reported it
+        checking.remove(key);
+        if (!check.why.isEmpty()) { refused << library; return showStatus(check.why); }
+        fixes.append({agent, data, check.memoryLimit});
+        askNextFix();
+    });
+    watcher->setFuture(QtConcurrent::run([agent] {
+        Check check;
+        check.why = BackgroundFix::unavailable();
+        if (!check.why.isEmpty()) check.why = "Background fixing is off: " + check.why;
+        else if ((check.why = AgentRun::precheck(agent)).isEmpty()) check.memoryLimit = AgentRun::memoryLimitAvailable();
+        return check;
+    }));
+}
+void TroubleshootingDialog::fixSettled() {
+    if (!fixes.isEmpty()) fixes.removeFirst();
+    asking = false;
+    askNextFix();
+}
+void TroubleshootingDialog::askNextFix() {
+    if (fixes.isEmpty()) return;
+    if (asking) return showStatus("The fix for " + fixes.last().data.value("missingLibrary").toString() + " waits until you answer the open question.");
+    asking = true;
+    const QString agent = fixes.first().agent;
+    const QJsonObject data = fixes.first().data;
+    const QString library = data.value("missingLibrary").toString(), key = failureKey(data);
+    QWidget *owner = parentWidget() ? parentWidget() : this;
     auto *box = new QDialog(this); box->setObjectName("fixConfirmDialog"); box->setWindowTitle("Start a sandboxed fix"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(720, 560);
     auto *layout = new QVBoxLayout(box);
     auto *notice = new QLabel(agent + " will work in a sandbox: it can write only a new folder holding a copy of the repository below, and reach only its model service. "
         "It receives exactly the troubleshooting data below, including local paths. Its patch is saved for you; it is not verified and no PR is offered. "
         "The run is stopped after " + QString::number(AgentRun::Limits{}.seconds / 60) + " minutes. The repository's submodules are not included."
-        + (AgentRun::memoryLimitAvailable() ? QString() : QString(" There is no memory limit: this session cannot set one."))
+        + (fixes.first().memoryLimit ? QString() : QString(" There is no memory limit: this session cannot set one."))
         + (library.isEmpty() ? QString() : " Missing library: " + library)); notice->setWordWrap(true); notice->setTextFormat(Qt::PlainText); layout->addWidget(notice);
     auto *repo = new QLineEdit(FixRun::proposedRepo(library)); repo->setObjectName("fixRepository"); layout->addWidget(new QLabel("Repository to fix:")); layout->addWidget(repo);
-    auto *shown = new QTextEdit; shown->setObjectName("fixData"); shown->setReadOnly(true); shown->setPlainText(PrSubmission::visible(QString::fromUtf8(QJsonDocument(diagnostic).toJson()))); layout->addWidget(shown);
+    auto *shown = new QTextEdit; shown->setObjectName("fixData"); shown->setReadOnly(true); shown->setPlainText(PrSubmission::visible(QString::fromUtf8(QJsonDocument(data).toJson()))); layout->addWidget(shown);
     auto *go = new QPushButton("Start the fix in this repository"); go->setObjectName("startSandboxedFix"); layout->addWidget(go);
     auto *stop = new QPushButton("Do not start"); stop->setObjectName("cancelSandboxedFix"); layout->addWidget(stop);
     connect(repo, &QLineEdit::textChanged, go, [go](const QString &text) { go->setEnabled(FixRun::validRepo(text)); });
     connect(stop, &QPushButton::clicked, box, &QDialog::reject);
-    connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data = diagnostic] {
+    connect(box, &QDialog::rejected, this, &TroubleshootingDialog::fixSettled);
+    connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data] {
+        if (searching) return showStatus("Still searching existing issues and PRs. Press Start again in a moment.");
         const BackgroundFix::Request request{agent, repo->text(), data};
         box->accept();
         searchExistingPrs(request.diagnostic, [this, owner, key, request] {
@@ -483,7 +533,8 @@ void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
             connect(job, &BackgroundFix::statusChanged, this, [this](const QString &message) { status->setText(message); });
             if (auto *window = qobject_cast<QMainWindow *>(owner)) connect(job, &BackgroundFix::statusChanged, window, [window](const QString &message) { window->statusBar()->showMessage(message); });
             job->start();
-        });
+            fixSettled();
+        }, [this] { fixSettled(); });
     });
     box->open();
 }

@@ -188,8 +188,13 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         cache.exec();
     });
     connect(volume, &QLineEdit::textChanged, this, [this] { for (const auto &key : recoveryDialogs.keys()) updateRecovery(key); });
-    if (BackgroundFix::unavailable().isEmpty())
-        add("Stop background agents", [this] { for (auto *job : findChildren<BackgroundFix *>()) job->stop(); });
+    auto *stopAgents = add("Stop background agents", [this] { for (auto *job : findChildren<BackgroundFix *>()) job->stop(); });
+    // Shown while a fix runs, whatever the system could do when the launcher started.
+    const auto showStopAgents = [this, stopAgents] {
+        const auto jobs = findChildren<BackgroundFix *>();
+        stopAgents->setVisible(std::any_of(jobs.begin(), jobs.end(), [](const BackgroundFix *job) { return job->isRunning(); }));
+    };
+    connect(BackgroundFix::jobs(), &BackgroundJobs::changed, this, showStopAgents); showStopAgents();
     add("Create prefix", [this] { openRuntimeBuilder(); });
     add("Initialize selected prefix", [this] {
         QString path = prefix->text();
@@ -1137,6 +1142,9 @@ void Window::showRecovery(const QString &key) {
             if (copy) recoveryActions[key].insert("import:" + pending.value(key).expectedIn);
             if (report) recoveryActions[key].insert("report");
             if (ai) recoveryActions[key].insert("ai:" + pending.value(key).expectedIn);
+        });
+        connect(dialog, &TroubleshootingDialog::fixDropped, this, [this, key](const QString &library) {
+            recoveryActions[key].remove("ai:" + library); if (library.isEmpty()) recoveryActions[key].remove("ai:launch");
         });
         connect(dialog, &TroubleshootingDialog::importRequested, this, [this, key, destination] { if (hasMountedSource()) importDependency(key, volume->text(), destination); });
         connect(dialog, &TroubleshootingDialog::mountRequested, this, [this] {

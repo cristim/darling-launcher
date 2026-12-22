@@ -2,6 +2,7 @@
 #pragma once
 #include <QDialog>
 #include <QJsonObject>
+#include <QMap>
 #include <QStringList>
 #include <QProcess>
 #include "backgroundfix.h"
@@ -72,13 +73,23 @@ signals:
     void importRequested();
     void mountRequested();
     void stopRequested();
+    // Sent when the popup closes, for each library whose fix was neither started nor declined.
+    void fixDropped(const QString &library);
 private:
-    // Asks the user to confirm the repository, searches it, then starts a sandboxed run.
+    // Asks the user to confirm the repository, searches it, then starts a sandboxed run. One question at a
+    // time: further libraries wait.
     void requestBackgroundFix(const QString &agent);
+    void askNextFix();
+    void fixSettled();
+    struct QueuedFix { QString agent; QJsonObject data; bool memoryLimit; };
+    QList<QueuedFix> fixes; // the first one is being asked about while asking is set
+    bool asking = false, closed = false;
+    QMap<QString, QString> checking; // failure -> library, while the login is checked
+    QStringList refused;             // libraries whose check failed: not asked for again while the popup is open
     void showStatus(const QString &message);
     // Searches for what data names. Runs then() at once when nothing was found, else after the user chose to
     // start anyway.
-    void searchExistingPrs(const QJsonObject &data, const std::function<void()> &then);
+    void searchExistingPrs(const QJsonObject &data, const std::function<void()> &then, const std::function<void()> &declined = {});
     bool searching = false;
     QString issueBody() const;
     void updateIssueDrafts();

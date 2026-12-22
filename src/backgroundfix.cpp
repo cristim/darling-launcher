@@ -27,6 +27,10 @@ QString listed(const QString &what, const QStringList &names) {
 }
 }
 QString BackgroundFix::unavailable() { return AgentRun::unavailable(); }
+BackgroundJobs *BackgroundFix::jobs() {
+    static BackgroundJobs notifier;
+    return &notifier;
+}
 QString BackgroundFix::instructions(const QString &repo) {
     return "Use TROUBLESHOOTING.json in the current folder (exit status, signal and loader output of a failed launch) to fix this Darling app failure. "
            "The source of " + repo + " is a git repository in ./source: make your changes there. Only the files in ./source are taken as your patch; "
@@ -47,6 +51,7 @@ BackgroundFix::~BackgroundFix() {
 void BackgroundFix::start() {
     if (running) return;
     running = true;
+    emit jobs()->changed();
     emit statusChanged("Preparing the source of " + request.repo + "…");
     auto *watcher = new QFutureWatcher<FixRun::Source>(this);
     connect(watcher, &QFutureWatcher<FixRun::Source>::finished, this, [this, watcher] {
@@ -144,6 +149,7 @@ void BackgroundFix::stop() {
 }
 void BackgroundFix::end(const QString &message) {
     running = false;
+    emit jobs()->changed();
     LauncherLog::writeChecked("agent", message);
     emit statusChanged(message);
     emit finished(message);

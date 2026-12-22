@@ -77,7 +77,7 @@
 
 - Agent patches are not scanned for secrets: the user's review of the diff is the only guard.
 
-## Sandboxed agent runs (src/agentrun.cpp, tools/agent-proxy.py; not wired into the launcher yet)
+## Sandboxed agent runs (src/agentrun.cpp, tools/agent-proxy.py)
 
 - An agent can upload anything it can read to the hosts listed for it. `www.googleapis.com` (agy) serves many
   Google APIs, Drive among them, and the agy binary names its `drive/v3`, `oauth2/v2/userinfo` and `tokeninfo`
@@ -87,7 +87,7 @@
 - Nothing is written back to the user's files. claude and codex get no refresh token, so a run is refused when
   the login ends within the run limit (the caller's; 30 minutes by default, 4 hours at most) and 5 minutes; a
   CLI may not renew a login that has not ended yet, so the user may have to sign in again. codex with only an API key is refused (no expiry to read).
-- Untested with the real CLIs, and to be checked before this is wired in: whether claude and codex accept a
+- Untested with the real CLIs, although background fixes now use this: whether claude and codex accept a
   credential without a refresh token (codex may also try to refresh an old `last_refresh`).
 - agy gets its refresh token, which the agent can read and send; if Google rotated it during a run, the user's
   copy would be stale.
