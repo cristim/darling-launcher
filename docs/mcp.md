@@ -41,6 +41,9 @@ recorded at its installation, as the launcher window does, and starts and record
 the comparison cannot be made. The message names the first difference and the way out. The result says
 `runtime_files`: `checked`, or `no_manifest` for a nightly installed before there were manifests.
 
+The server answers one call at a time, so during the comparison `launch_app` cannot be cancelled. A client that stops
+waiting for the answer does not stop it: the app can still start afterwards.
+
 Like the launcher window, `launch_app` and gated runs keep a start apart from a change to the
 prefix. A start holds `<prefix>/.darling-launcher/lock` shared until the prefix's Darling server
 is seen or the started process ends, not for `wait_seconds`. It is also released when the MCP
