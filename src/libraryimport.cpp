@@ -97,13 +97,14 @@ bool importImage(const QString &prefix, const QString &runtimeRoot, const QStrin
     if (!Libraries::serialize(updated, &json, error)) return false;
 
     const QString dir = storeDir(record.id);
-    if (!SafeFs::writeFile(prefix, dir + "/image.pending", bytes, 0600, 0700, true, error)) return false;
+    const auto stopped = [&] { return PrefixState::stillStopped(prefix, error, options.procFs); };
+    if (!stopped() || !SafeFs::writeFile(prefix, dir + "/image.pending", bytes, 0600, 0700, true, error)) return false;
     if (options.abortAfter && options.abortAfter("pending")) return fail(error, "Import aborted after the pending write");
     if (!(upper.exists && upper.sha == record.source.sha256)) {
-        if (!SafeFs::writeFile(prefix, installName.mid(1), bytes, 0644, 0755, upper.exists, error, options.upperWriteHooks)) return false;
+        if (!stopped() || !SafeFs::writeFile(prefix, installName.mid(1), bytes, 0644, 0755, upper.exists, error, options.upperWriteHooks)) return false;
     }
     if (options.abortAfter && options.abortAfter("upper")) return fail(error, "Import aborted after the upper write");
-    if (!SafeFs::writeFile(prefix, ".darling-launcher/libraries.json", json, 0644, 0755, true, error)) return false;
+    if (!stopped() || !SafeFs::writeFile(prefix, ".darling-launcher/libraries.json", json, 0644, 0755, true, error)) return false;
     if (options.abortAfter && options.abortAfter("record")) return fail(error, "Import aborted after the record write");
     return SafeFs::renameInDir(prefix, dir, "image.pending", "image", error);
 }

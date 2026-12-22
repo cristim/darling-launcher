@@ -356,11 +356,21 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         mountDialog->mountAllWhenReady();
     });
 }
+bool Window::waitForPrefixCheck() {
+    if (maintenanceRunning) statusBar()->showMessage("Wait for the prefix check to finish before importing.");
+    return maintenanceRunning;
+}
 void Window::runPrefixMaintenance(bool repair) {
     const QString label = repair ? "Repair prefix" : "Verify prefix", launcher = darling->text(), runtime = runtimeRoot->text(), path = prefix->text();
     if (!QFileInfo(launcher).isExecutable() || !QDir::isAbsolutePath(path) || !QFileInfo(path).isDir()) { QMessageBox::warning(this, label, "Select an executable Darling launcher and an existing prefix first."); return; }
-    if (maintenanceRunning) return;
+    // both run guests, and Repair stops them first: never in the middle of an import
+    const auto busy = [this] {
+        if (importRunning) statusBar()->showMessage("Wait for the import to finish before verifying or repairing the prefix.");
+        return importRunning || maintenanceRunning;
+    };
+    if (busy()) return;
     if (repair && (!runningApps.isEmpty() || activeProcesses > 0) && QMessageBox::question(this, label, "Repairing stops every process in this prefix, including running apps. Continue?") != QMessageBox::Yes) return;
+    if (busy()) return; // the question ran the event loop: a queued import may have started
     maintenanceRunning = true; setBusy(true, label + ": running checks inside the prefix…");
     auto *watcher = new QFutureWatcher<QList<LauncherCore::PrefixCheck>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, label, repair] {
@@ -450,8 +460,12 @@ void Window::notifyDesktop(const QString &title, const QString &body) {
 }
 void Window::importQueued() {
     if (queuedImports.isEmpty() || (prefixDialog && prefixDialog->isBusy())) return;
-    const QStringList names = queuedImports; queuedImports.clear();
-    QTimer::singleShot(0, this, [this, names] { importBundles(names); });
+    QTimer::singleShot(0, this, [this] {
+        // importBundles would refuse: keep the queue and try again
+        if (importRunning || maintenanceRunning) { QTimer::singleShot(500, this, &Window::importQueued); return; }
+        const QStringList names = queuedImports; queuedImports.clear();
+        importBundles(names);
+    });
 }
 Window::~Window() {
     for (auto *process : findChildren<QProcess *>(QString(), Qt::FindDirectChildrenOnly)) process->disconnect(this);
@@ -528,6 +542,7 @@ void Window::importDependency(const QString &key, const QString &source, const Q
     if (!pending.contains(key)) { QMessageBox::information(this, "Diagnosis", "Select an app with a missing loader dependency."); return; }
     if (runningApps.contains(key)) { QMessageBox::information(this, "Diagnosis", "The launch process is still running after the loader error. Choose Stop selected prefix processes, then retry. This stops all apps in this prefix."); return; }
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
+    if (waitForPrefixCheck()) return;
     if (stopFirst(destination, [this, key, source, destination] { importDependency(key, source, destination); },
                   [this, key](const QString &message) { updateRecovery(key, message); })) return;
     const auto missing = pending.value(key);
@@ -614,6 +629,7 @@ bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, s
 }
 void Window::importLangid() {
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
+    if (waitForPrefixCheck()) return;
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     const QString v = volume->text(), p = prefix->text();
@@ -690,6 +706,7 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
                                std::function<bool(const QString &, const QString &, FrameworkResources::Plan *, QString *)> planner,
                                std::function<QString(const FrameworkResources::Plan &)> summarize) {
     if (importRunning) { statusBar()->showMessage("An import is already in progress."); return; }
+    if (waitForPrefixCheck()) return;
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     const QString v = volume->text(), p = prefix->text();
@@ -752,6 +769,7 @@ void Window::importBundles(const QStringList &names) {
         return;
     }
     if (importRunning) { statusBar()->showMessage("An app import is already in progress."); return; }
+    if (waitForPrefixCheck()) return;
     QString error;
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     if (stopFirst(prefix->text(), [this, names] { importBundles(names); })) return;
@@ -836,6 +854,8 @@ bool Window::confirmLaunch(const QString &key, bool failed) {
 }
 void Window::launch(const QString &key, bool retry) {
     if (!entries.contains(key)) return;
+    // an import (or the stop before it) is writing the prefix, or about to
+    if (importRunning) { statusBar()->showMessage("Wait for the import to finish before launching."); return; }
     if (runningApps.contains(key)) { setBusy(true, "This app already has a running launch process."); return; }
     if (!retry && !confirmLaunch(key)) return;
     if (!retry) {
@@ -850,6 +870,7 @@ void Window::launch(const QString &key, bool retry) {
     runCommand(app.name, {"exec", "/" + app.relativeBundle + "/Contents/MacOS/" + app.executable}, key);
 }
 void Window::runCommand(const QString &label, const QStringList &args, const QString &key) {
+    if (importRunning && args != QStringList{"shutdown"}) { statusBar()->showMessage("Wait for the import to finish before running " + label + "."); return; }
     auto invalid = [this, label, key](const QString &error) {
         LauncherLog::write("launch", label + " not started: " + error);
         if (!key.isEmpty()) { outputs[key] = error; failedApps.insert(key); apps->setActivity(key, AppBrowser::State::Failed); apps->setStatus(key, "Failed to start"); updateContribution(); }

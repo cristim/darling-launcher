@@ -34,6 +34,7 @@
 #include <QThreadPool>
 #include <QtConcurrent>
 #include <QtTest>
+#include <QThread>
 #include "prefixstate.h"
 #include <QtEndian>
 
@@ -462,6 +463,14 @@ private slots:
             if (!box) return;
             if (box->windowTitle() != "Stop the prefix?") { box->accept(); return; }
             ++asked; QVERIFY(box->text().contains("everything running in this prefix"));
+            if (asked == 2) { // only the "no" row: a launch while the import is deciding starts nothing
+                launchSelected(window);
+                QVERIFY(window.statusBar()->currentMessage().contains("Wait for the import"));
+                for (const char *check : {"Verify prefix", "Repair prefix"}) {
+                    window.statusBar()->clearMessage(); window.findChild<QPushButton *>(check)->click();
+                    QVERIFY(window.statusBar()->currentMessage().contains("before verifying or repairing"));
+                }
+            }
             box->button(confirm ? QMessageBox::Yes : QMessageBox::No)->click();
         });
         answer.start(20);
@@ -798,6 +807,62 @@ private slots:
         QCOMPARE(box->icon(), healthy ? QMessageBox::Information : QMessageBox::Warning);
         QVERIFY(box->detailedText().contains(healthy ? "OK      System reports Darwin" : "FAILED  System reports Darwin"));
         QCOMPARE(QFileInfo::exists(prefix + "/stopped"), repair);
+        box->accept();
+    }
+    void anImportStartedWhileRepairAsksStopsTheRepair() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(source + "/usr/share/langid")); QVERIFY(QDir().mkpath(prefix));
+        auto put = [](const QString &path, const QByteArray &data) { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data); };
+        put(source + "/usr/share/langid/langid.inv", "inv");
+        put(runtime, "#!/bin/sh\nif [ \"$1\" = shutdown ]; then touch \"$DPREFIX/stopped\"; exit 0; fi\nsleep 2\n");
+        QVERIFY(QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        QSemaphore hold;
+        const auto real = PrefixState::systemProcFs();
+        PrefixState::systemProcFs().socketMayBeLive = [&](const QString &) { // the import's worker waits here
+            if (QThread::currentThread() != qApp->thread()) hold.tryAcquire(1, 10000);
+            return false;
+        };
+        const auto restore = qScopeGuard([&] { hold.release(10); QThreadPool::globalInstance()->waitForDone(); PrefixState::systemProcFs() = real; });
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
+        bool asked = false;
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box || asked || !box->button(QMessageBox::Yes)) return;
+            asked = true;
+            for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
+            box->button(QMessageBox::Yes)->click();
+        });
+        answer.start(20);
+        window.findChild<QPushButton *>("Repair prefix")->click();
+        QVERIFY(asked);
+        QVERIFY2(window.statusBar()->currentMessage().contains("before verifying or repairing"), qPrintable(window.statusBar()->currentMessage()));
+        QVERIFY(!QFileInfo::exists(prefix + "/stopped"));
+        hold.release(10);
+        QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 8000);
+    }
+    void noImportStartsDuringAPrefixCheck() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(source + "/usr/share/langid")); QVERIFY(QDir().mkpath(prefix));
+        auto put = [](const QString &path, const QByteArray &data) { QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data); };
+        put(source + "/usr/share/langid/langid.inv", "inv");
+        put(runtime, "#!/bin/sh\nsleep 0.3\n");
+        QVERIFY(QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
+        window.findChild<QPushButton *>("Verify prefix")->click();
+        for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
+        QVERIFY2(window.statusBar()->currentMessage().contains("Wait for the prefix check"), qPrintable(window.statusBar()->currentMessage()));
+        QVERIFY(!QFileInfo::exists(prefix + "/usr/share/langid"));
+        QMessageBox *box = nullptr; QTRY_VERIFY_WITH_TIMEOUT((box = window.findChild<QMessageBox *>("maintenanceResult")), 10000);
         box->accept();
     }
     void closeDuringLaunch() {

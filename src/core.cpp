@@ -61,8 +61,9 @@ using LauncherCore::confinedRelative;
 using LauncherCore::within;
 QString shellQuote(QString value) { value.replace("'", "'\\''"); return "'" + value + "'"; }
 
-bool copyTree(const QString &source, const QString &destination, const QString &sourceRoot, QString *error) {
+bool copyTree(const QString &source, const QString &destination, const QString &sourceRoot, const QString &prefix, QString *error) {
     QFileInfo info(source);
+    if (!info.isDir() && !PrefixState::stillStopped(prefix, error)) return false;
     if (info.isSymLink()) {
         const QString target = info.symLinkTarget();
         if (!within(QFileInfo(target).canonicalFilePath(), sourceRoot))
@@ -75,7 +76,7 @@ bool copyTree(const QString &source, const QString &destination, const QString &
         if (!QDir().mkpath(destination)) return fail(error, "Cannot create: " + destination);
         QDir dir(source);
         for (const QFileInfo &child : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
-            if (!copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), sourceRoot, error)) return false;
+            if (!copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), sourceRoot, prefix, error)) return false;
         return true;
     }
     if (!info.isFile() || !QFile::copy(source, destination)) return fail(error, "Cannot copy: " + source);
@@ -101,11 +102,18 @@ bool safeCopy(const QString &source, const QString &destination, const QString &
     }
     if (QFileInfo::exists(destination) || QFileInfo(destination).isSymLink())
         return fail(error, "Destination already exists: " + destination);
-    if (!copyTree(source, destination, sourceRoot, error)) {
-        QFileInfo(destination).isDir() ? QDir(destination).removeRecursively() : QFile::remove(destination);
-        return false;
+    // Copied under a name nothing looks at, then renamed: the destination is never partial and never replaced.
+    const QString part = ".dlpart-" + QUuid::createUuid().toString(QUuid::Id128), partPath = parent + '/' + part;
+    if (copyTree(source, partPath, sourceRoot, prefix, error) && PrefixState::stillStopped(prefix, error)
+        && SafeFs::renameInDir(prefix, relativeParent, part, QFileInfo(destination).fileName(), error, true))
+        return true;
+    const QFileInfo left(partPath);
+    if (!left.exists() && !left.isSymLink()) return false;
+    if (!PrefixState::prefixRunning(prefix)) { // only what this run made, and never under a guest
+        if (left.isDir() && !left.isSymLink() ? QDir(partPath).removeRecursively() : QFile::remove(partPath)) return false;
     }
-    return true;
+    if (error) *error += " An incomplete copy is left at " + partPath + "; it can be deleted once Darling is stopped.";
+    return false;
 }
 
 // Relative path -> kind and content digest, so two trees compare equal without following symlinks.
@@ -327,6 +335,8 @@ bool trashApp(const QString &prefix, const QString &bundle, QString *error, Tras
     auto catalog = loadCatalog(prefix); auto records = catalog.value("apps").toArray(); int selected = -1;
     for (int index = 0; index < records.size(); ++index) if (records[index].toObject().value("bundle").toString() == bundle) { selected = index; break; }
     if (selected < 0) return fail(error, "App is not in this prefix's import catalog");
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     const QString source = prefix + '/' + bundle;
     QFileInfo info(source);
     if (!info.isDir() || info.isSymLink() || !within(info.canonicalFilePath(), root)) return fail(error, "Imported app path is unsafe");
@@ -355,6 +365,8 @@ bool restoreApp(const TrashReceipt &receipt, QString *error) {
     const QString root = QFileInfo(receipt.prefix).canonicalFilePath();
     if (root.isEmpty() || root == "/" || root != receipt.prefix || !confinedRelative(receipt.bundle) || !receipt.bundle.startsWith("Applications/") || !receipt.bundle.endsWith(".app") || receipt.record.value("bundle").toString() != receipt.bundle)
         return fail(error, "Invalid trash receipt");
+    SafeFs::Fd lock(PrefixState::lockStopped(root, "the prefix", error));
+    if (lock.fd < 0) return false;
     const QString trashRoot = root + "/.darling-launcher/trash";
     const QFileInfo trashed(receipt.trashedPath);
     if (!trashed.isDir() || trashed.isSymLink() || !within(trashed.canonicalFilePath(), trashRoot)) return fail(error, "Trashed app is no longer safely available");
@@ -487,6 +499,8 @@ bool stageBrewfile(const QString &prefix, const QString &source, QString *guestP
     QByteArray data = input.readAll();
     if (QRegularExpression(R"((?m)^\s*mas(?:\s|\())").match(QString::fromUtf8(data)).hasMatch())
         return fail(error, "MAS entries need a separate Apple ID workflow");
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
     QString directory = prefix + "/.darling-launcher";
     if (QFileInfo(directory).isSymLink() || !QDir().mkpath(directory))
         return fail(error, "Cannot create a safe Brewfile staging directory");

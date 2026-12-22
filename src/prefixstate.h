@@ -26,6 +26,9 @@ bool prefixRunning(const QString &prefix, const ProcFs &procFs = systemProcFs(),
 // running. `what` completes "Refusing to change ...". Returns the descriptor (close it to unlock) or -1.
 int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs = systemProcFs());
 
+// For a writer that holds the lock, asked again before each file: nothing stops a guest from starting meanwhile.
+bool stillStopped(const QString &prefix, QString *error, const ProcFs &procFs = systemProcFs());
+
 // "pid command" for the prefix's darlingserver and everything below it, control characters removed; empty when that
 // cannot be told, also when the pid in the prefix now belongs to another program.
 QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs = systemProcFs());

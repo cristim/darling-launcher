@@ -143,6 +143,14 @@ private slots:
         QCOMPARE(e.records().libraries.size(), 1);
         QCOMPARE(e.records().libraries[0].source.sha256, ImageSources::sha256Hex("new"));
     }
+    void aGuestStartingMidImportStopsBeforeTheNextFile() {
+        Env e; QString err; bool guest = false;
+        e.opts.procFs.socketMayBeLive = [&](const QString &) { return guest; };
+        e.opts.abortAfter = [&](const QString &s) { if (s == "pending") guest = true; return false; };
+        QVERIFY(!e.import(kLib, "new", false, &err));
+        QVERIFY2(err.contains("started in the prefix"), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(e.upper()));
+    }
     void liveImageIsNeverReplacedBeforeTheRecordIsWritten() {
         Env e; QVERIFY(e.import(kLib, "old"));
         e.opts.abortAfter = [](const QString &s) { return s == "upper"; };

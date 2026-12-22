@@ -82,6 +82,13 @@ int lockStopped(const QString &prefix, const QString &what, QString *error, cons
     return lock.release();
 }
 
+bool stillStopped(const QString &prefix, QString *error, const ProcFs &procFs) {
+    QString why;
+    if (!prefixRunning(prefix, procFs, &why)) return true;
+    return LauncherCore::fail(error, "The import stopped because something started in the prefix while it was writing: " + why
+                                         + ". Stop the prefix and import again.");
+}
+
 QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs) {
     auto slurp = [](const QString &path) {
         QFile file(path);

@@ -49,3 +49,12 @@
   step, to be tried on a real guest first: stop our own server by pidfd instead of `darling shutdown`.
 - The same applies to a server that appears between the job's last check and `darling shell` looking
   at the prefix: the shell would join it.
+
+## Writing into a running prefix
+
+- The launcher checks that a prefix is stopped before it writes and before each imported file, but nothing
+  stops a guest from starting in between: MCP `launch_app` and a terminal take no lock. The GUI blocks its own
+  launches during an import. The shared start lock is the first task of the prefix update work.
+- Not checked at all: saving the app catalog (`.darling-launcher/catalog.json`; refusing it could lose the record
+  of files already copied) and the `deploy.sh` helper handed to a source-fix agent.
+- Repair prefix asks before stopping apps the window launched, but does not warn about guests started elsewhere.

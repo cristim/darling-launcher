@@ -370,6 +370,7 @@ bool applyPlan(const QString &volume, const QString &prefix, const QString &runt
     int done = 0;
     for (const Entry &entry : plan.entries) {
         if (cancelled && cancelled()) return fail(error, "Cancelled after " + QString::number(done) + " of " + QString::number(plan.entries.size()) + " items; run the import again to resume.");
+        if (!PrefixState::stillStopped(prefix, error)) return false;
         bool appeared = false;
         switch (entry.kind) {
         case Kind::Directory:

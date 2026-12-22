@@ -46,6 +46,7 @@ private:
     bool sourceChoicesInitialized = false;
     QString prefixBuilderScript;
     void runPrefixMaintenance(bool repair);
+    bool waitForPrefixCheck(); // true, with a status message, while Verify or Repair runs
     void openRuntimeBuilder(bool fresh = false, bool automatic = false);
     void offerExistingDarling();
     void importQueued();
