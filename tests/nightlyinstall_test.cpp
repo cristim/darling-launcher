@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "nightlybucket.h"
 #include "nightlyinstall.h"
 #include "discovery.h"
 #include "nightliescli.h"
@@ -281,6 +282,79 @@ private slots:
         const auto refusal = QJsonDocument::fromJson(output.toUtf8()).object().value("error").toObject();
         QCOMPARE(refusal.value("code").toString(), QString("refused"));
         QVERIFY(refusal.value("message").toString().contains("already exists"));
+    }
+    void installsAnIdFromTheBucket() {
+        Fixture f; f.request.arch = hostArchitecture();
+        if (f.request.arch != "x86_64") f.request.host.replace("x86_64", "arm64");
+        f.pack();
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        const QString floor = DiskFloor::error(f.root, 1 << 20);
+        if (!floor.isEmpty()) QSKIP(qPrintable(floor));
+        const QString data = LauncherDiscovery::dataRoot(), id = "nightly-" + build;
+        const QString macho = QFileInfo(f.request.macho).fileName(), sums = "darling-" + build + "-SHA256SUMS";
+        FakeBucket bucket;
+        const auto publish = [&](const QByteArray &sumsText) {
+            QJsonArray objects;
+            const auto add = [&](const QString &name, const QByteArray &bytes) {
+                bucket.files[name] = bytes;
+                objects << QJsonObject{{"name", "nightly/20261221/" + name}, {"size", bytes.size()}, {"timeModified", "2026-12-21T01:03:00.000Z"},
+                                       {"md5", QString::fromLatin1(QCryptographicHash::hash(bytes, QCryptographicHash::Md5).toBase64())}};
+            };
+            for (const QString &path : {f.request.macho, f.request.host}) {
+                QFile file(path);
+                QVERIFY(file.open(QIODevice::ReadOnly));
+                add(QFileInfo(path).fileName(), file.readAll());
+            }
+            add(sums, sumsText);
+            bucket.files["list"] = QJsonDocument(QJsonObject{{"objects", objects}}).toJson();
+        };
+        QFile file(f.request.sums);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray good = file.readAll();
+        QString output, errors;
+        QTextStream out(&output), err(&errors);
+        const auto install = [&](const QString &which) {
+            output.clear(); errors.clear();
+            const int code = nightliesMainAt(bucket.url(), {"install", which, "--json"}, out, err);
+            const auto reply = QJsonDocument::fromJson(output.toUtf8()).object(); // one object and nothing else
+            return qMakePair(code, code ? reply.value("error").toObject() : reply.value("data").toObject());
+        };
+        publish(QByteArray(64, '0') + good.mid(64)); // the digest of the macho archive is wrong
+        auto got = install(id);
+        QCOMPARE(got.first, 3);
+        QVERIFY2(got.second.value("message").toString().contains("SHA-256"), qPrintable(output));
+        QVERIFY(!QFileInfo::exists(data + "/downloads/" + macho) && !QFileInfo::exists(data + "/downloads/" + macho + ".part"));
+        QVERIFY(QFileInfo::exists(data + "/downloads/" + sums) && !QFileInfo::exists(data + "/runtimes/" + id));
+        // A host archive whose launcher is not executable downloads fine and is refused by the install.
+        const QString launcher = f.hostTree + "/opt/darling/bin/darling";
+        const auto repack = [&](mode_t mode) {
+            QFile::remove(launcher);
+            write(launcher, "host", mode);
+            f.pack();
+            QFile packed(f.request.sums);
+            QVERIFY(packed.open(QIODevice::ReadOnly));
+            publish(packed.readAll());
+        };
+        repack(0644);
+        got = install(id);
+        QVERIFY2(got.second.value("message").toString().contains("stay in " + data + "/downloads"), qPrintable(output));
+        repack(04755);
+        got = install(id);
+        QVERIFY2(got.first == 0, qPrintable(output + errors));
+        QCOMPARE(got.second.value("id").toString(), id);
+        QCOMPARE(got.second.value("signed"), QJsonValue(false));
+        QVERIFY(errors.contains("downloaded 100%"));
+        QVERIFY(QFileInfo::exists(data + "/runtimes/" + id + "/opt/darling/bin/darling"));
+        QCOMPARE(QDir(data + "/downloads").entryList(QDir::Files), QStringList{id + ".lock"});
+        const int before = bucket.count(macho);
+        QVERIFY(install(id).second.value("message").toString().contains("already exists"));
+        QVERIFY(install("nightly-20260101-0000000000").second.value("message").toString().contains("there is no nightly"));
+        QCOMPARE(bucket.count(macho), before);
+        const int requests = bucket.requests.size();
+        QCOMPARE(install("nightly-2026-x").first, 2);
+        QCOMPARE(bucket.requests.size(), requests);
     }
 };
 QTEST_GUILESS_MAIN(NightlyInstallTest)

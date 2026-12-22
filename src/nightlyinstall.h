@@ -21,7 +21,9 @@ using DiskCheck = std::function<QString(const QString &path, qint64 needed)>;
 // installed nightlies is reached. diskFloor is DiskFloor::error outside tests.
 Result install(const Request &request, const DiskCheck &diskFloor);
 }
-#define NIGHTLY_INSTALL_USAGE "usage: darling-launcher nightly install --macho FILE --host FILE --sums FILE [--json]\n" UNSIGNED_NOTICE
-// `darling-launcher nightly install`; args follow the verb. --json and exit codes follow `nightly list`: 0 installed,
-// 2 usage, 3 refused, failed or cancelled, 4 output not written.
-int nightlyInstallMain(const QStringList &args, QTextStream &out, QTextStream &err);
+#define NIGHTLY_INSTALL_USAGE "usage: darling-launcher nightly install <id> [--json]\n" \
+    "       darling-launcher nightly install --macho FILE --host FILE --sums FILE [--json]\n" UNSIGNED_NOTICE
+// `darling-launcher nightly install`; args follow the verb. An id from `nightly list` is downloaded into
+// <data root>/downloads first and removed from there once installed. Progress goes to err. --json and exit codes
+// follow `nightly list`: 0 installed, 2 usage, 3 refused, failed or cancelled, 4 output not written. bucket is for tests.
+int nightlyInstallMain(const QStringList &args, QTextStream &out, QTextStream &err, const QUrl &bucket = QUrl(Nightlies::kBucketUrl));

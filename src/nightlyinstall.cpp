@@ -2,6 +2,7 @@
 #include "nightlyinstall.h"
 #include "discovery.h"
 #include "diskfloor.h"
+#include "nightlydownload.h"
 #include "nightlystore.h"
 #include <QDateTime>
 #include <QDir>
@@ -13,6 +14,8 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryDir>
+#include <QTimer>
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <sys/stat.h>
@@ -142,19 +145,57 @@ Result install(const Request &request, const DiskCheck &diskFloor) {
 }
 }
 static std::atomic<bool> interrupted{false};
-int nightlyInstallMain(const QStringList &args, QTextStream &out, QTextStream &err) {
+// Downloads the files of nightly id and names them in request. Empty on success, else why, with the --json code.
+static QString download(const QString &id, const QUrl &bucket, LauncherNightly::Request *request, QString *code, QTextStream &err) {
+    QList<Nightly> builds;
+    QString error;
+    *code = "source-unavailable";
+    if (!Nightlies::list(request->arch == "aarch64" ? QString("arm64") : request->arch, &builds, &error, bucket)) return error;
+    *code = "refused";
+    const auto build = std::find_if(builds.cbegin(), builds.cend(), [&](const Nightly &n) { return n.id == id; });
+    if (build == builds.cend()) return "there is no nightly " + id + "; see `nightly list`";
+    // What install would refuse is refused before the download.
+    const QString target = request->dataRoot + "/runtimes/" + id;
+    if (QFileInfo::exists(target)) return target + " already exists";
+    error = NightlyStore::limitError(request->dataRoot);
+    if (!error.isEmpty()) return error;
+    NightlyDownloader::Options options;
+    options.baseUrl = bucket;
+    NightlyDownloader downloader(options);
+    int shown = -1;
+    QObject::connect(&downloader, &NightlyDownloader::note, [&](const QString &text) { err << text << Qt::endl; });
+    QObject::connect(&downloader, &NightlyDownloader::progress, [&](qint64 done, qint64 total) {
+        const int tenth = int(done * 10 / total);
+        if (tenth > shown) err << "downloaded " << (shown = tenth) * 10 << "%" << Qt::endl;
+    });
+    QTimer poll; // fires inside the downloader's event loops
+    QObject::connect(&poll, &QTimer::timeout, [&] { if (interrupted) downloader.cancel(); });
+    poll.start(100);
+    if (interrupted) downloader.cancel();
+    const auto got = downloader.run(*build, request->dataRoot + "/downloads");
+    *code = got.status == NightlyDownloader::Status::Cancelled ? "cancelled" : "download-failed";
+    request->macho = got.macho;
+    request->host = got.host;
+    request->sums = got.sums;
+    return got.error;
+}
+int nightlyInstallMain(const QStringList &args, QTextStream &out, QTextStream &err, const QUrl &bucket) {
     const bool json = args.contains("--json");
     QStringList pairs = args;
     pairs.removeOne("--json");
     LauncherNightly::Request request;
+    const QString id = pairs.size() == 1 && !pairs[0].startsWith('-') ? pairs[0] : QString();
     const QHash<QString, QString *> options{{"--macho", &request.macho}, {"--host", &request.host}, {"--sums", &request.sums}};
-    for (qsizetype i = 0; i < pairs.size(); i += 2) {
+    for (qsizetype i = 0; id.isEmpty() && i < pairs.size(); i += 2) {
         QString *value = options.value(pairs[i]);
         if (!value || !value->isEmpty() || i + 1 >= pairs.size()) break;
         *value = pairs[i + 1];
     }
-    if (pairs.size() != 6 || request.macho.isEmpty() || request.host.isEmpty() || request.sums.isEmpty())
+    if (id.isEmpty() && (pairs.size() != 6 || request.macho.isEmpty() || request.host.isEmpty() || request.sums.isEmpty()))
         return NightlyCli::finish(json, 2, "invalid-input", NIGHTLY_INSTALL_USAGE, {}, out, err);
+    static const QRegularExpression wellFormed(R"(\Anightly-\d{8}-[0-9a-f]{10}\z)");
+    if (!id.isEmpty() && !wellFormed.match(id).hasMatch())
+        return NightlyCli::finish(json, 2, "invalid-input", "not a nightly id: " + id + "\n" NIGHTLY_INSTALL_USAGE, {}, out, err);
     request.dataRoot = LauncherDiscovery::dataRoot();
     interrupted = false;
     request.cancelled = [] { return interrupted.load(); };
@@ -162,11 +203,21 @@ int nightlyInstallMain(const QStringList &args, QTextStream &out, QTextStream &e
     const auto previousInt = std::signal(SIGINT, [](int) { interrupted = true; });
     const auto previousTerm = std::signal(SIGTERM, [](int) { interrupted = true; });
     if (!json) err << UNSIGNED_NOTICE << Qt::endl;
-    const LauncherNightly::Result result = LauncherNightly::install(request, [](const QString &path, qint64 needed) { return DiskFloor::error(path, needed); });
+    QString code, error;
+    if (!id.isEmpty()) error = download(id, bucket, &request, &code, err);
+    LauncherNightly::Result result;
+    if (error.isEmpty()) {
+        result = LauncherNightly::install(request, [](const QString &path, qint64 needed) { return DiskFloor::error(path, needed); });
+        code = result.status == InstallStatus::Cancelled ? "cancelled" : "refused";
+        error = result.error;
+        if (!id.isEmpty() && !error.isEmpty()) error += "; the downloaded files stay in " + QFileInfo(request.macho).path();
+    }
     std::signal(SIGINT, previousInt);
     std::signal(SIGTERM, previousTerm);
-    if (result.status != InstallStatus::Installed)
-        return NightlyCli::finish(json, 3, result.status == InstallStatus::Cancelled ? "cancelled" : "refused", result.error, {}, out, err);
+    if (result.status != InstallStatus::Installed) return NightlyCli::finish(json, 3, code, error, {}, out, err);
+    if (!id.isEmpty())
+        for (const QString &file : {request.macho, request.host, request.sums})
+            if (!QFile::remove(file)) err << "note: cannot remove the downloaded " << file << Qt::endl;
     if (!json) out << "installed " << result.runtime << "\n";
     return NightlyCli::finish(json, 0, {}, {}, {{"id", result.id}, {"runtime", result.runtime}, {"signed", false}}, out, err);
 }

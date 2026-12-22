@@ -84,7 +84,7 @@ struct Verb {
 int nightliesMainAt(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTextStream &err) {
     const Verb verbs[] = {
         {"list", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return listVerb(baseUrl, a, o, e); }, kListUsage},
-        {"install", nightlyInstallMain, NIGHTLY_INSTALL_USAGE},
+        {"install", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return nightlyInstallMain(a, o, e, baseUrl); }, NIGHTLY_INSTALL_USAGE},
         {"installed", nightlyInstalledVerb, "usage: darling-launcher nightly installed [--json]"},
         {"remove", nightlyRemoveVerb, "usage: darling-launcher nightly remove <id> --yes [--json]"},
     };
