@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sys
 import tempfile
 import time
@@ -227,6 +228,131 @@ class ChangesTest(Fixture):
         os.symlink("/dev/null", self.receipt)
         self.differs("cannot be checked: nightly-receipt.json cannot be read")
         self.assertIsNone(nightly.check_files([self.data], "/usr/bin/darling"))
+
+    def reset(self):
+        for path in (self.tree, self.saved, self.data + "/aside"):
+            if os.path.isdir(path):
+                shutil.rmtree(path)
+            elif os.path.lexists(path):
+                os.unlink(path)
+        os.makedirs(self.tree)
+        build(self.tree)
+        manifest_fixture.record(self.data, NAME)
+        time.sleep(0.05)
+
+    def limit(self, seconds=5):
+        """A blocking open of a fifo would otherwise hang the test run."""
+        def late(*_):
+            raise AssertionError("the check blocked")
+
+        self.addCleanup(signal.signal, signal.SIGALRM, signal.signal(signal.SIGALRM, late))
+        self.addCleanup(signal.alarm, 0)
+        signal.alarm(seconds)
+
+    def before_open(self, name, swap):
+        """Runs swap between the walk's look at name and its open of it."""
+        real, done = manifest._mount_id, []
+
+        def look(fd, entry):
+            if entry == name and not done:
+                done.append(swap())
+            return real(fd, entry)
+
+        return patch.object(manifest, "_mount_id", look)
+
+    def replace(self, path, make):
+        os.rename(self.at(path), self.data + "/aside")
+        make(self.at(path))
+
+    def test_what_is_swapped_before_it_is_opened_is_not_read(self):
+        def other_file(path):
+            Path(os.fsdecode(path)).write_bytes(b"NEW")
+
+        def other_folder(path):
+            os.mkdir(path)
+            other_file(path + b"/extra")
+
+        link = lambda path: os.symlink(self.data + "/aside", path)
+        for label, name, make, expected in (
+                ("file", "top", other_file, "first: top: Changed during the scan"),
+                ("folder", "usr", other_folder, "first: usr: Changed during the scan"),
+                ("link", "top", link, "first: top: Cannot open"),
+                ("fifo", "top", os.mkfifo, "first: top: Changed during the scan")):
+            with self.subTest(label):
+                self.reset()
+                self.limit()
+                with self.before_open(os.fsencode(name), lambda: self.replace(name, make)):
+                    self.differs(expected)
+
+    def test_a_file_that_changes_while_it_is_hashed_is_not_trusted(self):
+        real = os.read
+        for label, after_end, change in (("rewritten", True, b"NEW"), ("growing", False, b"more")):
+            with self.subTest(label):
+                self.reset()
+                os.utime(self.at("top"), ns=(1, 1))  # so that it is hashed
+                reads = []
+
+                def read(fd, size):
+                    chunk = real(fd, size)
+                    reads.append(chunk)
+                    if after_end and not chunk:
+                        self.write("top", change)
+                    elif not after_end and len(reads) < 50:
+                        with open(self.at("top"), "ab") as handle:
+                            handle.write(change)
+                    return chunk
+
+                with patch.object(manifest.os, "read", read):
+                    self.differs("first: top: Changed while it was hashed")
+                self.assertLess(len(reads), 4)  # a growing file is not chased
+        # A filesystem may give less than the size it reports.
+        self.reset()
+        os.utime(self.at("top"), ns=(1, 1))
+        with patch.object(manifest.os, "read", lambda fd, size: b""):
+            self.differs("first: top: Changed while it was hashed")
+
+    def test_a_file_added_to_a_folder_after_it_was_listed_is_noticed(self):
+        with self.before_open(b"z", lambda: self.write("a/new", b"")):
+            self.differs("first: a: Changed during the scan")
+
+    def test_a_fifo_in_place_of_the_manifest_or_receipt_does_not_block(self):
+        for label, path, expected in (("manifest", self.saved, "cannot be read: Cannot open"),
+                                      ("receipt", self.receipt, "nightly-receipt.json cannot be read")):
+            with self.subTest(label):
+                self.reset()
+                os.unlink(path)
+                os.mkfifo(path)
+                self.limit()
+                self.differs(expected)
+
+    def test_a_file_is_hashed_when_any_of_size_times_or_inode_differs(self):
+        saved = Path(self.saved).read_bytes().splitlines(keepends=True)
+        for key in ("size", "mtime", "ctime", "inode"):
+            with self.subTest(key):
+                body = list(saved[:-1])
+                at = next(i for i, line in enumerate(body) if b'"path":"top"' in line)
+                entry = json.loads(body[at])
+                entry[key] += 1
+                body[at] = (json.dumps(entry) + "\n").encode()
+                trailer = {"entries": len(body) - 1, "sha256": hashlib.sha256(b"".join(body)).hexdigest()}
+                Path(self.saved).write_bytes(b"".join(body) + (json.dumps(trailer) + "\n").encode())
+                self.assertEqual(self.hashed(), 1)
+
+    def test_a_folder_that_cannot_be_listed_or_is_too_deep_refuses(self):
+        real, listed = os.listdir, []
+
+        def fail(fd):
+            listed.append(fd)
+            if len(listed) == 2:  # the first folder below the tree
+                raise PermissionError(13, "Permission denied")
+            return real(fd)
+
+        with patch.object(manifest.os, "listdir", fail):
+            self.differs("could not be scanned, first: a: Cannot list: Permission denied")
+        with patch.object(manifest, "MAX_DEPTH", 2):
+            self.differs("2 entries could not be scanned, first: private/etc: Too deeply nested")
+        with patch.object(manifest, "MAX_DEPTH", 3):
+            self.assertEqual(self.check(), "checked")
 
     def test_stopping_ends_the_comparison_inside_a_file(self):
         self.write("top", b"x" * (1 << 20))
