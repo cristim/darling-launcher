@@ -184,9 +184,10 @@ class Job:
         arm = self.req["arms"][index]
         spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
         results = {result["id"]: result for result in self.state["arms"][index]["apps"]}
+        roots = request.file_roots(self.config, self.req["dprefix"])
         runnable = []
         for app in apps:
-            reason = outcome.blocked(app)
+            reason = outcome.blocked(app) or outcome.changed_files(app, roots)
             if reason:
                 results[app["id"]]["invalid_reason"] = reason
             else:
@@ -273,7 +274,8 @@ class Job:
                 self.end = self.end or "partial"
             else:
                 result.update(outcome.app_result(outcome.effective(arm, app), app, record, f"{directory}/apps/{app['id']}",
-                                                 watches.get(app["id"]), self.req["collect_missing"]))
+                                                 watches.get(app["id"]), self.req["collect_missing"],
+                                                 outcome.changed_files(app, roots)))
         if timed_out:
             self._abandon(index, "not reached: overall timeout", "partial")
         return not timed_out

@@ -11,6 +11,7 @@ from .fields import RequestError
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 64, 8, 64, 64, 16, 16
 MAX_REQUIRE, MAX_COUNT = 8, 100_000
+MAX_FILES = 16
 SIZE_RE = re.compile(r"[1-9]\d{2,3}x[1-9]\d{2,3}")
 SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -112,6 +113,27 @@ def _loaded(value, label):
     return loaded
 
 
+def file_roots(config, dprefix):
+    """Where an app's files may be."""
+    return config.app_roots + config.override_roots + config.install_roots + (config.mount_root, dprefix)
+
+
+def _files(value, label, roots):
+    """The paths stay as given: the job resolves them again, so a link that is pointed elsewhere is noticed."""
+    files = []
+    for item in fields.items(value, label, MAX_FILES):
+        fields.mapping(item, label, ("path", "sha256"), ("path", "sha256"))
+        _path(item["path"], f"{label}.path", roots, os.path.isfile)
+        files.append({"path": item["path"], "sha256": _sha256(item["sha256"], f"{label}.sha256")})
+    return files
+
+
+def _sha256(value, label):
+    if not isinstance(value, str) or not SHA256_RE.fullmatch(value):
+        raise RequestError(f"{label} must be 64 hex digits")
+    return value.lower()
+
+
 def _prepend(value, label, config):
     """The resolved directories and files, the frameworks they override and why they must not be used, or None."""
     fields.mapping(value, label, ("framework", "library", "insert"))
@@ -130,17 +152,15 @@ def _prepend(value, label, config):
 
 def _app(value, label, config, dprefix, taken):
     fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr",
-                           "fail_on_child_crash", "sha256", "env", "prepend"),
+                           "fail_on_child_crash", "sha256", "env", "prepend",
+                           "files"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
         raise RequestError(f"{label}.exe is not executable: {exe}")
     sha256 = None
     if "sha256" in value:
-        sha256 = value["sha256"]
-        if not isinstance(sha256, str) or not SHA256_RE.fullmatch(sha256):
-            raise RequestError(f"{label}.sha256 must be 64 hex digits")
-        sha256 = sha256.lower()
+        sha256 = _sha256(value["sha256"], f"{label}.sha256")
         changed = evidence.changed_file(exe, sha256)
         if changed:
             raise RequestError(f"{label}.exe: {changed}")
@@ -152,6 +172,8 @@ def _app(value, label, config, dprefix, taken):
         own["prepend"], own["overrides"], invalid = _prepend(value["prepend"], f"{label}.prepend", config)
         if invalid:
             own["invalid_reason"] = invalid
+    if "files" in value:
+        own["files"] = _files(value["files"], f"{label}.files", file_roots(config, dprefix))
     return {**own, "id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
             "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),

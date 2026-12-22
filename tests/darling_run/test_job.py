@@ -178,6 +178,40 @@ class PerAppTest(Fixture):
         self.assertEqual([a["status"] for a in state["arms"][0]["apps"]], ["INVALID", "exited"])
         self.assertEqual(self.called().count(" shell ") + self.called().count("\tshell "), 1)
 
+    def pin(self, name, content="x", sha256=None):
+        path = Path(self.top, "over", name)
+        path.write_text(content)
+        return {"path": str(path), "sha256": sha256 or hashlib.sha256(content.encode()).hexdigest()}
+
+    def test_a_wrong_file_hash_costs_only_that_app(self):
+        _, state, apps = self.run_job([("one", "true", {"files": [self.pin("a")]}),
+                                       ("two", "true", {"files": [self.pin("b"), self.pin("c", sha256="0" * 64)]}),
+                                       ("three", "true", {"files": []})])
+        self.assertEqual([a["status"] for a in apps.values()], ["exited", "INVALID", "exited"])
+        self.assertRegex(apps["two"]["invalid_reason"], f"^files: {self.top}/over/c has sha256 ")
+        self.assertNotIn("rc", apps["two"])
+        self.assertEqual(state["state"], "invalid")
+
+    def test_a_file_that_changes_during_the_session_invalidates_its_app(self):
+        pinned = self.pin("staged")
+        _, state, apps = self.run_job([("writer", f"echo y > {pinned['path']}", {"expect": {"regex": "x", "want": "x"}}),
+                                       ("user", "true", {"files": [pinned]})])
+        self.assertEqual((apps["writer"]["status"], apps["user"]["status"], state["state"]), ("unmet", "INVALID", "invalid"))
+        self.assertRegex(apps["user"]["invalid_reason"], "^after the session, files: .* has sha256 ")
+        self.assertEqual(apps["user"]["rc"], 0)
+
+    def test_a_pinned_link_that_leaves_the_roots_is_refused(self):
+        link = Path(self.top, "over/link")
+        link.symlink_to(self.pin("target")["path"])
+        raw = self.raw([("say", "true", {"files": [{"path": str(link), "sha256": hashlib.sha256(b"x").hexdigest()}]})])
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        Path(self.top, "outside").write_text("x")  # the same content
+        link.unlink()
+        link.symlink_to(self.top + "/outside")
+        app = job.Job(self.config, run, os.environ).run()["arms"][0]["apps"][0]
+        self.assertIn("leads outside the allowed roots", app["invalid_reason"])
+
     def test_a_request_without_per_app_settings_writes_the_same_spec(self):
         run, _, _ = self.run_job([("say", "true", {"args": ["x"]})], env={"MY_VAR": "1", "DARLING_OSLOG_STDERR": "1"})
         guest = lambda name: paths.GUEST_ROOT + run.path + "/arms/default/apps/say/" + name

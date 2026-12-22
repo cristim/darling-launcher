@@ -62,8 +62,19 @@ def blocked(app):
     return app.get("invalid_reason") or next(filter(None, found), None)
 
 
-def app_result(arm, app, record, directory, watch, collect_missing):
-    """record is the guest's END line; directory holds this app's log."""
+def changed_files(app, roots):
+    """Why one of the app's files is not the pinned one, or None."""
+    for item in app.get("files", ()):
+        real = paths.resolve_within(item["path"], roots)
+        changed = (evidence.changed_file(real, item["sha256"]) if real
+                   else f"{item['path']} is gone or leads outside the allowed roots")
+        if changed:
+            return f"files: {changed}"
+    return None
+
+
+def app_result(arm, app, record, directory, watch, collect_missing, changed=None):
+    """record is the guest's END line; directory holds this app's log; changed is changed_files() after the session."""
     log = f"{directory}/log"
     stderr = f"{directory}/stderr" if app["separate_stderr"] else None
     expect = arm["expect"].get(app["id"])
@@ -82,6 +93,8 @@ def app_result(arm, app, record, directory, watch, collect_missing):
 
     if app["sha256"] not in (None, result["sha256"]):
         return outcome("INVALID", "the exe changed while the run used it")
+    if changed:
+        return outcome("INVALID", f"after the session, {changed}")
     if record.noexec:
         return outcome("INVALID", "not executable in the guest")
     expected_loaded = arm["expect_loaded"][app["id"]]

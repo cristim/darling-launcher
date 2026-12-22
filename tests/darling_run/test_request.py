@@ -64,6 +64,15 @@ class RequestTest(unittest.TestCase):
         self.assertNotIn("MY_VAR", self.check(env={"MY_VAR": "1"}, arm={"env": {"MY_VAR": None}})["arms"][0]["env"])
         self.assertEqual({"env", "prepend", "overrides"} & set(self.check()["apps"][0]), set())
 
+    def test_files_are_checked_for_form_and_place_only(self):
+        item = {"path": self.top + "/over/lib/a.dylib", "sha256": "A" * 64}
+        self.assertEqual(self.check(app={"files": [item] * 16})["apps"][0]["files"][0], {**item, "sha256": "a" * 64})
+        self.refused("0 to 16", app={"files": [item] * 17})
+        self.refused("64 hex", app={"files": [{**item, "sha256": "a" * 63}]})
+        self.refused("missing sha256", app={"files": [{"path": item["path"]}]})
+        for path in (self.top + "/out/tool", self.top + "/over/lib/absent", self.top + "/over/lib", "relative"):
+            self.refused("files.path must be an existing file", app={"files": [{**item, "path": path}]})
+
     def test_defaults(self):
         result = self.check()
         self.assertEqual((result["dprefix"], result["max_wait_s"], result["collect_missing"]),

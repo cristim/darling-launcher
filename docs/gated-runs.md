@@ -162,6 +162,14 @@ is refused. All apps are checked again right before each session starts, since t
 waited at the gate: on a difference nothing more is started and the apps not yet run are `INVALID`
 with the reason. An app whose file differs after its session is `INVALID` too.
 
+`"files": [{"path": ..., "sha256": ...}]` pins up to 16 more files of an app, such as a test binary that `exe` only
+starts or a staged library. `path` must be an existing file under `app_roots`, `override_roots`, `install_roots`, the
+mounts or the slot's prefix, when the request is made; its hash is not looked at then. It is checked right before each
+session and again after it. Unlike `sha256`, which concerns `exe` and refuses the request or stops the run, a
+difference here makes only that app `INVALID`, with the path in the reason: before the session it is not started, the
+other apps run, and the run ends `invalid`. A file that an app replaces and restores between the two checks is not
+noticed.
+
 The install is identified by the path and SHA-256 of its `bin/darling`, and for an installed nightly by the
 `version` (its id) and `commit` of its receipt. The run never asks the binary: anything but `status` sets up or
 changes `DPREFIX`, or `~/.darling` without one, and older builds do not know `status`.
