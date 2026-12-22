@@ -10,6 +10,11 @@
 #include <QtTest>
 #include <unistd.h>
 
+// Trusted trees go beside the test binary: HOME and TMPDIR may lie below a folder that others can write to.
+static QString trustedTemplate(const QString &name) {
+    return QCoreApplication::applicationDirPath() + '/' + name + "-XXXXXX";
+}
+
 class MountTest : public QObject {
     Q_OBJECT
 private slots:
@@ -47,13 +52,13 @@ private slots:
     }
     // Every component of the resolved path must be root-owned (or extraOwner) and not group/other writable.
     void writeBitsOnAnyComponentRefuseTheHelper() {
-        QTemporaryDir temporary(QDir::homePath() + "/launcher-mount-test-XXXXXX"); QVERIFY(temporary.isValid());
+        QTemporaryDir temporary(trustedTemplate("launcher-mount-test")); QVERIFY(temporary.isValid());
         const unsigned me = getuid(); QString error;
         const QString dir = temporary.path() + "/libexec", tool = dir + "/helper"; QVERIFY(QDir().mkpath(dir));
         QFile file(tool); QVERIFY(file.open(QIODevice::WriteOnly)); file.write("#!/bin/sh\n"); file.close();
         const auto mode = [](const QString &path, QFile::Permissions extra) { return QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner | QFile::ReadGroup | QFile::ExeGroup | QFile::ReadOther | QFile::ExeOther | extra); };
         QVERIFY(mode(tool, {})); QVERIFY(mode(dir, {}));
-        if (LauncherMount::trustedExecutable(tool, me, &error).isEmpty()) QSKIP(qPrintable("home directory is not usable as a trusted tree: " + error));
+        QVERIFY2(!LauncherMount::trustedExecutable(tool, me, &error).isEmpty(), qPrintable("build in a folder only you and root can write: " + error));
         for (const auto bit : {QFile::WriteGroup, QFile::WriteOther}) {
             QVERIFY(mode(tool, bit)); QVERIFY2(LauncherMount::trustedExecutable(tool, me, &error).isEmpty(), "file"); QVERIFY(mode(tool, {}));
             QVERIFY(mode(dir, bit)); QVERIFY2(LauncherMount::trustedExecutable(tool, me, &error).isEmpty(), "directory"); QVERIFY(mode(dir, {}));
@@ -63,12 +68,12 @@ private slots:
     }
     // Root unmounts only a direct child of a parent only root (here: the test user) can change.
     void helperMountNeedsADirectChildOfATrustedParent() {
-        QTemporaryDir temporary(QDir::homePath() + "/launcher-mount-test-XXXXXX"); QVERIFY(temporary.isValid());
+        QTemporaryDir temporary(trustedTemplate("launcher-mount-test")); QVERIFY(temporary.isValid());
         const unsigned me = getuid(); const QString parent = temporary.path() + "/parent", child = parent + "/sda1-volume-0";
         QVERIFY(QDir().mkpath(child)); QVERIFY(QDir().mkpath(parent + "/other/deep"));
         QVERIFY(QFile::setPermissions(temporary.path(), QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         QVERIFY(QFile::setPermissions(parent, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
-        if (!LauncherMount::isHelperMount(child, parent, me)) QSKIP("home directory is not usable as a trusted tree");
+        QVERIFY2(LauncherMount::isHelperMount(child, parent, me), "build in a folder only you and root can write");
         QVERIFY(!LauncherMount::isHelperMount(parent + "/other/deep", parent, me));  // not a direct child
         QVERIFY(!LauncherMount::isHelperMount(parent, parent, me));
         QVERIFY(QFile::link(child, parent + "/link")); QVERIFY(!LauncherMount::isHelperMount(parent + "/link", parent, me));
@@ -178,8 +183,8 @@ private slots:
         // As root the test tree is root-owned and not writable by others, so the "untrusted" assertions cannot hold
         // (container CI); the same checks run for real when the suite runs as a normal user.
         if (::getuid() == 0) QSKIP("The ownership refusals cannot be shown when running as root");
-        // Production accepts only root (extraOwner 0); the tests use a tree under HOME owned by the test user as the stand-in root.
-        QTemporaryDir temporary(QDir::homePath() + "/.launcher-trust-XXXXXX"); QVERIFY(temporary.isValid());
+        // Production accepts only root (extraOwner 0); the tests use a tree owned by the test user as the stand-in root.
+        QTemporaryDir temporary(trustedTemplate(".launcher-trust")); QVERIFY(temporary.isValid());
         const QString directory = QFileInfo(temporary.path()).canonicalFilePath() + "/libexec", script = directory + "/mount-cryptex.py", helper = directory + "/mount-macos.py";
         QVERIFY(QDir().mkpath(directory));
         for (const QString &path : {script, helper}) { QFile file(path); QVERIFY(file.open(QIODevice::WriteOnly)); file.close(); }

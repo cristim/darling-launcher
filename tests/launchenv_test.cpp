@@ -4,6 +4,7 @@
 #include "launchenv.h"
 #include "macho_fixture.h"
 #include "core.h"
+#include <QDir>
 #include <QProcessEnvironment>
 #include <QSettings>
 #include <sys/stat.h>
@@ -33,6 +34,11 @@ struct Fx {
 class LaunchEnvTest : public QObject {
     Q_OBJECT
 private slots:
+    // isolate_home.cpp replaces what the caller passed in, also a HOME that is not the account's.
+    void theCallersHomeAndSettingsAreNotUsed() {
+        QVERIFY(QDir::homePath().startsWith(QDir::tempPath() + '/'));
+        QVERIFY(!qEnvironmentVariableIsSet("XDG_CONFIG_HOME"));
+    }
     void withoutAConfigEveryDyldVariableIsStripped() {
         Fx fx; QProcessEnvironment e; QString err;
         QVERIFY2(fx.env(&e, &err), qPrintable(err));

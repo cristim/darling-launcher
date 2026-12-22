@@ -24,6 +24,10 @@ class Fixture(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.addCleanup(self.stop_adopting)
         self.top = os.path.realpath(temporary.name)
+        # A run also looks for nightlies under HOME: never the user's own.
+        home = patch.dict(os.environ, {"HOME": self.top})
+        home.start()
+        self.addCleanup(home.stop)
         for name in ("slots/one", "install/bin", "apps", "over/lib", "over/fw"):
             os.makedirs(f"{self.top}/{name}")
         self.calls = Path(self.top, "calls")
