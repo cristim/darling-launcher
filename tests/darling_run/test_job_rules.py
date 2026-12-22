@@ -2,6 +2,7 @@
 """When the job must not start something, and where it puts its files."""
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -115,6 +116,45 @@ class JobRulesTest(test_job.Fixture):
                     newcomers[0].kill()
                     newcomers[0].wait()
                     newcomers.clear()
+
+    def test_cancel_or_sigterm_before_the_start_starts_no_session(self):
+        class Display:
+            runtime_dir, wayland_display = self.top, "wayland-1"
+
+            def __init__(display, directory, size):
+                pass
+
+            def __enter__(display):
+                if when == "display":
+                    stop()
+                return display
+
+            def __exit__(display, *args):
+                pass
+
+        write = job.spec.write_spec
+
+        def write_then_stop(*args):
+            write(*args)
+            if when == "spec":
+                stop()
+
+        for when in ("display", "spec"):
+            for how in ("cancel", "sigterm"):
+                with self.subTest(when=when, how=how), patch.object(job, "HeadlessDisplay", Display), \
+                        patch.object(job.spec, "write_spec", write_then_stop):
+                    run, _ = self.create([("a", "true", {})], display={"mode": "headless", "screenshots": False})
+                    running = job.Job(self.config, run, os.environ)
+                    stop = run.request_cancel if how == "cancel" else lambda: running.on_signal(signal.SIGTERM, None)
+                    state = running.run()
+                    self.assertNotIn("shell", self.calls.read_text())
+                    self.assertEqual((state["state"], state["teardown"]), ("cancelled", []))
+
+    def test_an_adopted_server_is_reaped_after_the_session(self):
+        run, _ = self.create([("a", "true", {})])
+        self.assertEqual(job.Job(self.config, run, os.environ).run()["state"], "done")
+        server = Path(self.top, "slots/one/dprefix/.fake-server.pid").read_text()
+        self.assertFalse(Path("/proc", server).exists())  # not left as a zombie for the next session
 
     def test_names_cannot_collide_with_engine_files(self):
         run, _ = self.create([("state.json", "true", {}), ("sessions", "true", {})],
