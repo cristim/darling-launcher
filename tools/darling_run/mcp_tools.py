@@ -109,7 +109,7 @@ def tools(tool_type, error_type, require_actions, confirm_property, read_only_no
     return [
         tool_type("run_apps_start", "Run apps under Darling",
                   disabled_note + "Starts apps on an existing slot through the user's gate command and returns a run id at once. request: "
-                  "{slot, install, apps:[{id, exe, bound_s, args?, expect?:{regex,want}, expect_loaded?}], arms?:[{name, env?, prepend?, "
+                  "{slot, install, apps:[{id, exe, bound_s, args?, expect?:{regex,want}, expect_loaded?, separate_stderr?}], arms?:[{name, env?, prepend?, "
                   "expect?, expect_loaded?, session?}], env?, max_wait_s?, collect_missing?, display?}; see docs/gated-runs.md in the launcher's repository.",
                   {"request": {"type": "object", "description": "The run request. Paths are host paths."}, "confirm": confirm_property},
                   ["request", "confirm"], start, False, {"run_id": {"type": "string"}, "state": {"type": "string"}}),

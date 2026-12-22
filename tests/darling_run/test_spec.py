@@ -5,6 +5,7 @@ import sys
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -103,7 +104,7 @@ class SpecTest(unittest.TestCase):
         good = self.app("a", "/bin/true")
         for apps in ([good, good], [self.app("..", "/bin/true")], [self.app("a b", "/bin/true")],
                      [self.app("a", "/bin/true", env={"A B": "1"})], [self.app("a", "/bin/true", ["\0"])],
-                     [self.app("a", "/bin/true", bound=0)]):
+                     [self.app("a", "/bin/true", bound=0)], [replace(good, errlog="rel")], [replace(good, errlog=good.log)]):
             with self.assertRaises(ValueError):
                 write_spec(self.dir / "bad", apps)
         self.assertFalse((self.dir / "bad").exists())

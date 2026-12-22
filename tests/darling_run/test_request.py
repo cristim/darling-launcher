@@ -61,6 +61,11 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(arm["expect_loaded"], {"a": []})
         self.assertFalse(self.check(display={"mode": "none"})["display"]["screenshots"])
 
+    def test_separate_stderr_is_a_flag_per_app(self):
+        self.assertFalse(self.check()["apps"][0]["separate_stderr"])
+        self.assertTrue(self.check(app={"separate_stderr": True})["apps"][0]["separate_stderr"])
+        self.refused("separate_stderr must be true or false", app={"separate_stderr": "yes"})
+
     def test_env_expect_prepend_per_arm(self):
         lib, over = self.top + "/over/lib", self.top + "/over"
         regex = r"RESULT (\w+)"

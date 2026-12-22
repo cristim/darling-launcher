@@ -80,13 +80,15 @@ def _loaded(value, label):
 
 
 def _app(value, label, config, dprefix, taken):
-    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded"), ("id", "exe", "bound_s"))
+    fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr"),
+                   ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
         raise RequestError(f"{label}.exe is not executable: {exe}")
     return {"id": fields.name(value["id"], f"{label}.id", taken), "exe": exe,
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
-            "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600)}
+            "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),
+            "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr")}
 
 
 def _per_app(value, label, base, parse):

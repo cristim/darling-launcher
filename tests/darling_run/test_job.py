@@ -182,6 +182,33 @@ class JobTest(Fixture):
         self.assertIn("_x", self.apps_of(state)["a"]["reason"])
 
 
+    def test_separate_stderr_keeps_stdout_clean_and_both_files_are_evidence(self):
+        expect = {"regex": r"RESULT (\w+)", "want": "PASS"}
+        body = 'echo RESULT PASS; echo RESULT FAIL >&2; echo tail'
+        apps = [("apart", body, {"expect": expect, "separate_stderr": True}), ("mixed", body, {"expect": expect}),
+                ("broke", 'echo "dyld[1]: Symbol not found: _x" >&2; exit 134', {"separate_stderr": True}),
+                ("said", 'echo "dyld[1]: Symbol not found: _y"; exit 134', {"separate_stderr": True})]
+        got = self.apps_of(self.job(apps).run())
+        self.assertEqual((got["apart"]["status"], got["apart"]["context"]), ("passed", ["RESULT PASS"]))
+        self.assertEqual(Path(got["apart"]["log"]).read_text(), "RESULT PASS\ntail\n")
+        self.assertEqual(Path(got["apart"]["stderr"]).read_text(), "RESULT FAIL\n")
+        self.assertEqual(Path(got["apart"]["stderr"]).parent, Path(got["apart"]["log"]).parent)
+        self.assertEqual((got["mixed"]["status"], "stderr" in got["mixed"]), ("unmet", False))
+        self.assertEqual(Path(got["mixed"]["log"]).read_text(), "RESULT PASS\nRESULT FAIL\ntail\n")
+        self.assertEqual([got[name]["status"] for name in ("broke", "said")], ["load_failed"] * 2)
+
+
+    def test_a_run_queued_by_an_older_version_still_runs(self):
+        queued = self.job([("a", "true", {})])
+        request_file = Path(queued.run_dir.path, "request.json")
+        stored = json.loads(request_file.read_text())
+        for key in ("separate_stderr",):
+            del stored["apps"][0][key]
+        request_file.write_text(json.dumps(stored))
+        state = job.Job(self.config, queued.run_dir, os.environ).run()
+        self.assertEqual(self.apps_of(state)["a"]["status"], "exited", state)
+
+
 class PrefixGateRunTest(Fixture):
     """Gated runs keep the same start lock as launch_app and the launcher."""
 

@@ -62,6 +62,22 @@ class EvidenceTest(unittest.TestCase):
         got = self.log("RESULT FAIL\x07\n", {"regex": r"RESULT (\w+)$", "want": "FAIL"}).verdict
         self.assertEqual((got["verdict"], got["expectation_met"], got["context"]), ("FAIL", True, ["RESULT FAIL"]))
 
+    def test_a_separate_stderr_is_read_for_everything_but_the_verdict(self):
+        errors = self.dir / "stderr"
+        errors.write_text(RAISE + CRASH + LOAD + f"dyld: loaded: {UUID} /usr/lib/e.dylib\nRESULT FAIL\n")
+        out = self.dir / "log"
+        out.write_text("RESULT PASS\n")
+        got = evidence.parse_log(out, {"regex": r"RESULT (\w+)", "want": "PASS"}, errors)
+        self.assertEqual((got.verdict["verdict"], got.loaded, got.crash.signal, len(got.raises), len(got.load_failures)),
+                         ("PASS", ("/usr/lib/e.dylib",), "SIGABRT", 1, 1))
+        out.write_text("x\n")
+        errors.write_text("y\n" * (evidence.MAX_LOG // 2 + 1))
+        self.assertTrue(evidence.parse_log(out, None, errors).truncated)
+        errors.unlink()
+        os.symlink(out, errors)
+        with self.assertRaises(OSError):
+            evidence.parse_log(out, None, errors)
+
     def test_load_failure_status(self):
         expect = {"regex": "RESULT (PASS|FAIL)", "want": "FAIL"}
         got = self.log(LOAD)

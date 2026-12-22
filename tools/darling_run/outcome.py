@@ -39,11 +39,14 @@ def describe_arm(arm):
 def app_result(arm, app, record, directory, watch, collect_missing):
     """record is the guest's END line; directory holds this app's log."""
     log = f"{directory}/log"
+    stderr = f"{directory}/stderr" if app["separate_stderr"] else None
     expect = arm["expect"].get(app["id"])
     result = {"sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
               "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
               "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
               "screenshots": watch.screenshots if watch else {"first": None, "late": None}}
+    if stderr:
+        result["stderr"] = stderr
 
     def outcome(status, reason=None):
         # Only a run that reached a verdict can have met or missed an expectation.
@@ -54,7 +57,7 @@ def app_result(arm, app, record, directory, watch, collect_missing):
     if record.noexec:
         return outcome("INVALID", "not executable in the guest")
     try:
-        found = evidence.parse_log(log, expect)
+        found = evidence.parse_log(log, expect, stderr)
         missing = evidence.parse_collect(f"{directory}/missing") if collect_missing else None
     except (OSError, verdict.PatternTooSlow) as error:
         return outcome("INVALID", str(error))

@@ -71,6 +71,11 @@ counts, default 0), `expect_loaded`
 `display` (`{"mode": "headless" | "none", "size": "1280x720", "screenshots": true}`; headless
 needs `sway`, `swaymsg` and `grim`).
 
+An app's stdout and stderr share one log. With `"separate_stderr": true` on the app, stderr goes to
+a second file, `stderr`, beside it, so that output which is compared byte for byte is not interleaved
+with dyld's messages. `expect` then reads stdout only (`context` too); crash, missing-library and
+loaded-image evidence reads both files, and `log_truncated` says that either was cut.
+
 Results:
 
 - Run state: `waiting` (with the reason), `running`, `done`, `invalid` (finished,
@@ -85,7 +90,7 @@ Results:
   `passed` needs the wanted verdict and the wanted exit code; `expectation_met` is `null` for
   any status other than `passed` and `unmet`.
 - Per app: exit code, times, `verdict` and `context`, crash and `raises`, missing-symbol
-  counts, `loaded`, windows, screenshots, leftover processes, log path and SHA-256. Per arm:
+  counts, `loaded`, windows, screenshots, leftover processes, log path (and `stderr` path with `separate_stderr`) and SHA-256. Per arm:
   effective environment in host and guest form, override and policy hashes. Teardown signals
   only processes this run started (the job is a child subreaper, so they stay below it when
   orphaned); a `DPREFIX` or working directory in the slot proves nothing, and such processes are

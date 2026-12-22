@@ -24,6 +24,7 @@ while next; [ "$tok" != end ]; do
 	next; exe=$tok
 	next; bound=$tok
 	next; log=$tok
+	next; errlog=$tok
 	next; n=$tok; vars=()
 	while [ "$n" -gt 0 ]; do next; vars[${#vars[@]}]=$tok; n=$((n - 1)); done
 	next; n=$tok; args=()
@@ -38,6 +39,7 @@ while next; [ "$tok" != end ]; do
 	fi
 	before=$(processes | awk '{ printf "%s ", $1 }')
 	(
+		[ -z "$errlog" ] || exec 2> "$errlog"
 		unset DISPLAY
 		for v in ${vars[@]+"${vars[@]}"}; do export "$v"; done
 		exec "$exe" ${args[@]+"${args[@]}"}

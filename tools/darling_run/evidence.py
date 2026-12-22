@@ -186,12 +186,18 @@ def _load_failures(lines):
     return tuple(found)
 
 
-def parse_log(path, expect=None):
-    """expect is None or {"regex": str, "want": str}. A missing log raises."""
+def parse_log(path, expect=None, stderr=None):
+    """expect is None or {"regex": str, "want": str}. A missing log raises. stderr is the file of an app that keeps it
+    apart from path: expect does not see it, everything else reads both."""
     lines, truncated = read_lines(path)
+    printed = "\n".join(lines)
+    if stderr:
+        more, cut = read_lines(stderr)
+        # The empty line keeps a report at the end of one file from running on into the other.
+        lines, truncated = lines + [""] + more, truncated or cut
     raises, uncaught = _raises(lines)
     loaded = tuple(dict.fromkeys(m.group(1) for m in map(_LOADED.match, lines) if m))[:MAX_LOADED]  # each process prints its own
-    verdict = evaluate(expect, "\n".join(lines)) if expect else None
+    verdict = evaluate(expect, printed) if expect else None
     return LogEvidence(parse_crash(lines, uncaught), raises, _load_failures(lines), loaded or None,
                        verdict, truncated)
 

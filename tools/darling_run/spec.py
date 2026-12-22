@@ -19,6 +19,7 @@ class GuestApp:
     env: dict
     bound_s: int
     log: str
+    errlog: str = ""  # empty: stderr goes into log
 
 
 @dataclass
@@ -42,10 +43,12 @@ def write_spec(path, apps):
             raise ValueError(f"bad bound_s: {app.bound_s!r}")
         if not (app.exe.startswith("/") and app.log.startswith("/")):
             raise ValueError(f"exe and log must be absolute: {app.id}")
+        if app.errlog and (not app.errlog.startswith("/") or app.errlog == app.log):
+            raise ValueError(f"errlog must be an absolute path other than log: {app.id}")
         bad = [n for n in app.env if not _NAME.fullmatch(n)]
         if bad:
             raise ValueError(f"bad env name: {bad[0]!r}")
-        tokens += ["app", app.id, app.exe, str(app.bound_s), app.log, str(len(app.env))]
+        tokens += ["app", app.id, app.exe, str(app.bound_s), app.log, app.errlog, str(len(app.env))]
         tokens += [f"{n}={v}" for n, v in app.env.items()]
         tokens += [str(len(app.args)), *app.args]
     tokens.append("end")

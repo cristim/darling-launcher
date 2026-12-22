@@ -61,6 +61,8 @@ class Job:
     def __init__(self, config, run, environ, gate=None):
         self.config, self.run_dir, self.env, self.gate = config, run, host_env(environ), gate
         self.req = run.read_request()
+        for app in self.req["apps"]:  # a run queued by an older version lacks the newer keys
+            app.setdefault("separate_stderr", False)
         self.darling = self.req["install"] + "/bin/darling"
         self.data_dirs = nightly.data_dirs(config.data_dir, self.env.get("HOME"))
         self.signal = None
@@ -173,9 +175,10 @@ class Job:
     def _guest(self, index, number, apps, directory, display):
         arm = self.req["arms"][index]
         spec_path, out, errors = (f"{directory}/sessions/{number}.{kind}" for kind in ("spec", "out", "err"))
-        spec.write_spec(spec_path, [spec.GuestApp(app["id"], paths.guest_path(app["exe"]), tuple(app["args"]),
-                                                  self._app_env(arm, app, directory, display), app["bound_s"],
-                                                  paths.guest_path(f"{directory}/apps/{app['id']}/log")) for app in apps])
+        spec.write_spec(spec_path, [spec.GuestApp(
+            app["id"], paths.guest_path(app["exe"]), tuple(app["args"]), self._app_env(arm, app, directory, display),
+            app["bound_s"], paths.guest_path(f"{directory}/apps/{app['id']}/log"),
+            paths.guest_path(f"{directory}/apps/{app['id']}/stderr") if app["separate_stderr"] else "") for app in apps])
         # Rootless for every runtime: it only chooses between the unprivileged modes (a setuid darling ignores it), and
         # the engine can only stop processes it may signal.
         env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"], "DARLING_ROOTLESS": "1"}
