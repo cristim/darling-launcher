@@ -145,7 +145,21 @@ static QString copyAndHash(const QString &archive, const QString &copy, QString 
     if (!out.flush()) { *error = "cannot write " + copy + ": " + out.errorString(); return {}; }
     return hash.result().toHex();
 }
-static bool insideInstallRoot(const QString &path) { return path == "usr" || path == installRoot || path.startsWith(QString(installRoot) + '/'); }
+const Layout &runtimeLayout() {
+    static const Layout layout{installRoot, launcherPath, runtimeMarker, symlinkTargetError};
+    return layout;
+}
+const Layout &nightlyLayout() {
+    static const Layout layout{"opt/darling", "opt/darling/bin/darling", "opt/darling/libexec/darling/private/etc", nightlySymlinkError, true,
+                               {{"opt/darling/bin/darling", S_ISUID}, {"opt/darling/libexec/darling/usr/bin/write", S_ISGID},
+                                {"opt/darling/libexec/darling/private/tmp", S_ISVTX}, {"opt/darling/libexec/darling/private/var/tmp", S_ISVTX}}};
+    return layout;
+}
+// The root itself, anything below it, and the folders leading to it.
+static bool insideRoot(const Layout &layout, const QString &path) {
+    const QString root = layout.root;
+    return path == root || path.startsWith(root + '/') || root.startsWith(path + '/') || (layout.merged && path == ".");
+}
 // The only absolute symlinks a runtime may contain: exactly the 15 in the R1 pilot image
 // (ci-binaries/local-pkg/darling-runtime-v0.test-linux-aarch64.tar.zst, `tar --zstd -tvf`). They resolve inside
 // the guest root at run time. A new one in a future image must be reviewed and added here.
@@ -166,12 +180,7 @@ static const struct { const char *link, *target; } absoluteSymlinks[] = {
     {"usr/local/libexec/darling/usr/lib/libkrb524.dylib", "/System/Library/Frameworks/Kerberos.framework/Kerberos"},
     {"usr/local/libexec/darling/usr/lib/libkrb5support.dylib", "/System/Library/Frameworks/Kerberos.framework/Kerberos"},
 };
-QString symlinkTargetError(const QString &link, const QString &target) {
-    if (target.startsWith('/')) {
-        for (const auto &allowed : absoluteSymlinks)
-            if (link == allowed.link && target == allowed.target) return {};
-        return "symlink " + link + " has an absolute target that is not on the allow-list: " + target;
-    }
+static QString relativeTargetError(const QString &root, const QString &link, const QString &target) {
     // Only leading ".." may climb, and only from the link's own folder, whose parents are real folders because
     // nothing is extracted below a symlink. A ".." after a name could climb out of a symlinked folder instead.
     const QStringList parts = target.split('/');
@@ -180,24 +189,49 @@ QString symlinkTargetError(const QString &link, const QString &target) {
     for (qsizetype i = climb; i < parts.size(); ++i)
         if (parts[i].isEmpty() || parts[i] == "." || parts[i] == ".." || parts[i].contains('\\')) return "symlink " + link + " has an unsupported target: " + target;
     const QString resolved = QDir::cleanPath(link.section('/', 0, -2) + '/' + target);
-    if (resolved != installRoot && !resolved.startsWith(QString(installRoot) + '/')) return "symlink " + link + " points outside usr/local: " + target;
+    if (resolved != root && !resolved.startsWith(root + '/')) return "symlink " + link + " points outside " + root + ": " + target;
     return {};
 }
+static QString notAllowed(const QString &link, const QString &target) { return "symlink " + link + " has an absolute target that is not on the allow-list: " + target; }
+QString symlinkTargetError(const QString &link, const QString &target) {
+    if (!target.startsWith('/')) return relativeTargetError(installRoot, link, target);
+    for (const auto &allowed : absoluteSymlinks)
+        if (link == allowed.link && target == allowed.target) return {};
+    return notAllowed(link, target);
+}
+QString nightlySymlinkError(const QString &link, const QString &target) {
+    if (!target.startsWith('/')) return relativeTargetError("opt/darling", link, target);
+    const QString guest = "opt/darling/libexec/darling/";
+    if (!link.startsWith(guest)) return notAllowed(link, target);
+    if (target == "/") return link == guest + "Volumes/DarlingEmulatedDrive" ? QString() : notAllowed(link, target);
+    // cleanPath resolves "..", so this also refuses a target that climbs out of an allowed folder.
+    if (target != QDir::cleanPath(target)) return notAllowed(link, target);
+    for (const char *folder : {"/Volumes/SystemRoot/", "/System/Library/Frameworks/"})
+        if (target.startsWith(folder)) return {};
+    for (const char *exact : {"/usr/share/zoneinfo", "/proc/self/mounts", "/dev/log"})
+        if (target == exact) return {};
+    return notAllowed(link, target);
+}
 QString vetMembers(const QStringList &listing, qint64 *regularBytes, Cancelled cancelled) {
+    return vetArchives(runtimeLayout(), {listing}, regularBytes, cancelled);
+}
+QString vetArchives(const Layout &layout, const QList<QStringList> &listings, qint64 *regularBytes, Cancelled cancelled) {
     // Owners must be numeric: tar prints uname/gname unescaped, so a name with spaces could shift the path column.
     // Devices list "major,minor" in the size column; they must parse so they are refused as devices below.
-    static const QRegularExpression row(R"(^(\S)\S{9}\s+\d+/\d+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d\d-\d\d\s\d\d:\d\d\s(.+)$)");
-    QSet<QString> symlinks;
+    static const QRegularExpression row(R"(^(\S)(\S{9})\s+\d+/\d+\s+(\d+|\d+,\s*\d+)\s+\d{4}-\d\d-\d\d\s\d\d:\d\d\s(.+)$)");
+    QSet<QString> symlinks, created;  // created: members and the folders tar makes on the way to them
+    QHash<QString, bool> seen;  // merged only: member path -> is a folder
+    QHash<QString, QString> folded;  // merged only: case-folded member or folder path -> as listed
     QString error;
     qint64 total = 0, members = 0;
-    for (const QString &line : listing) {
+    for (const QStringList &listing : listings) for (const QString &line : listing) {
         if (cancelled && cancelled()) return "Cancelled";
         if (line.isEmpty()) continue;
         if (++members > maxArchiveMembers) return "archive has more than " + QString::number(maxArchiveMembers) + " members";
         const auto match = row.match(line);
         if (!match.hasMatch()) return "unparsable archive member: " + line;
         const QChar type = match.captured(1).at(0);
-        QString path = match.captured(3);
+        QString path = match.captured(4);
         QString target;
         if (type == QLatin1Char('l')) {
             if (path.count(" -> ") != 1) return "archive symlink name or target contains ' -> ': " + path;
@@ -209,33 +243,58 @@ QString vetMembers(const QStringList &listing, qint64 *regularBytes, Cancelled c
             return "archive contains a hard link or device member: " + path;
         if (type != QLatin1Char('-') && type != QLatin1Char('d') && type != QLatin1Char('l')) return "unsupported archive member type: " + line;
         if (type == QLatin1Char('-')) {
-            bool ok = false; const qint64 size = match.captured(2).toLongLong(&ok);
+            bool ok = false; const qint64 size = match.captured(3).toLongLong(&ok);
             if (!ok || size > std::numeric_limits<qint64>::max() - total) return "archive member size is out of range: " + line;
             total += size;
         }
         if (path.startsWith('/') || path.split('/').contains("..")) return "archive member escapes the runtime folder: " + path;
         path = QDir::cleanPath(path);
-        if (!insideInstallRoot(path)) return "archive member is outside usr/local: " + path;
+        if (path.toUtf8().size() > maxMemberPathBytes) return "archive member path is longer than " + QString::number(maxMemberPathBytes) + " bytes: " + path.left(200);
+        if (!insideRoot(layout, path)) return "archive member is outside " + QString(layout.root) + ": " + path;
+        if (layout.merged) {
+            const bool folder = type == QLatin1Char('d');
+            if (!folder && (path == "." || QString(layout.root).startsWith(path + '/'))) return "archive member replaces a parent of the runtime folder: " + path;
+            const auto earlier = seen.constFind(path);
+            if (earlier != seen.constEnd() && !(folder && *earlier)) return "archive member is listed twice: " + path;
+            seen.insert(path, folder);
+            const QString perm = match.captured(2);
+            const unsigned bits = (QString("sS").contains(perm[2]) ? S_ISUID : 0) | (QString("sS").contains(perm[5]) ? S_ISGID : 0) | (QString("tT").contains(perm[8]) ? S_ISVTX : 0);
+            if (bits && layout.specialBits.value(path) != bits) return "archive member has an unexpected setuid, setgid or sticky bit: " + path;
+        }
         // The path itself and each of its ancestors, so the check stays linear in the number of members.
         for (qsizetype end = path.size(); end > 0; end = path.lastIndexOf('/', end - 1)) {
             const QString prefix = path.left(end);
             if (symlinks.contains(prefix)) return "archive writes through the symlink " + prefix + ": " + path;
+            // On a case-folding filesystem such names are one file, so the second could write through the first's link.
+            if (layout.merged && !created.contains(prefix)) {
+                const QString fold = prefix.toCaseFolded();
+                const auto other = folded.constFind(fold);
+                if (other != folded.constEnd()) return "archive names differ only by case: " + *other + " and " + prefix;
+                folded.insert(fold, prefix);
+            }
+            created.insert(prefix);
         }
+        if (created.size() > maxArchiveMembers) return "archive creates more than " + QString::number(maxArchiveMembers) + " files and folders";
         if (type == QLatin1Char('l')) {
-            for (const QString protectedPath : {QString(launcherPath), QString(runtimeMarker)})
+            for (const QString protectedPath : {QString(layout.launcher), QString(layout.marker)})
                 if (protectedPath == path || protectedPath.startsWith(path + '/')) return "archive symlink replaces part of the runtime layout: " + path;
-            error = symlinkTargetError(path, target);
+            error = layout.linkError(path, target);
             if (!error.isEmpty()) return "archive " + error;
             symlinks.insert(path);
         }
     }
+    // Also catches a symlink listed, or in a later archive, after what lies below it.
+    for (auto member = seen.keyBegin(); member != seen.keyEnd(); ++member)
+        for (qsizetype end = member->lastIndexOf('/'); end > 0; end = member->lastIndexOf('/', end - 1))
+            if (symlinks.contains(member->left(end))) return "archive writes through the symlink " + member->left(end) + ": " + *member;
     if (regularBytes) *regularBytes = total;
     return {};
 }
-QString runtimeLayoutError(const QString &dir) {
+QString runtimeLayoutError(const QString &dir, const Layout &layout) {
     const QString root = QFileInfo(dir).canonicalFilePath();
     if (root.isEmpty()) return dir + " does not exist";
-    for (const char *relative : {installRoot, runtimeMarker, launcherPath})
+    const char *launcherPath = layout.launcher;
+    for (const char *relative : {layout.root, layout.marker, layout.launcher})
         if (QFileInfo(dir + "/" + relative).canonicalFilePath() != root + "/" + relative) return QString(relative) + " is missing or leaves the runtime folder through a symlink";
     struct stat launcher;
     if (lstat(QFile::encodeName(dir + "/" + launcherPath).constData(), &launcher) != 0 || !S_ISREG(launcher.st_mode)) return QString(launcherPath) + " is not a regular file";
@@ -245,13 +304,13 @@ QString runtimeLayoutError(const QString &dir) {
     if (!QFileInfo(dir + "/" + launcherPath).isExecutable()) return QString(launcherPath) + " is not an executable regular file";
     return {};
 }
-QString extractedTreeError(const QString &dir, Cancelled cancelled) {
+QString extractedTreeError(const QString &dir, Cancelled cancelled, const Layout &layout) {
     const QDir base(dir);
     QDirIterator entries(dir, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     while (entries.hasNext()) {
         if (cancelled && cancelled()) return "Cancelled";
         const QString path = entries.next(), relative = base.relativeFilePath(path);
-        if (!insideInstallRoot(relative)) return "extracted entry is outside usr/local: " + relative;
+        if (!insideRoot(layout, relative)) return "extracted entry is outside " + QString(layout.root) + ": " + relative;
         struct stat info;
         if (lstat(QFile::encodeName(path).constData(), &info) != 0) return "cannot inspect extracted entry " + relative;
         // QDirIterator silently skips a folder it cannot open, so such a folder would hide its contents from this walk.
@@ -261,16 +320,17 @@ QString extractedTreeError(const QString &dir, Cancelled cancelled) {
             const ssize_t length = readlink(QFile::encodeName(path).constData(), target.data(), target.size());
             if (length < 0 || length >= target.size()) return "cannot read extracted symlink " + relative;
             target.truncate(length);
-            const QString error = symlinkTargetError(relative, QFile::decodeName(target));
+            const QString error = layout.linkError(relative, QFile::decodeName(target));
             if (!error.isEmpty()) return "extracted " + error;
             continue;
         }
+        if (layout.merged && (info.st_mode & S_ISVTX)) return "extracted entry is sticky: " + relative;
         if (S_ISDIR(info.st_mode)) continue;
         if (!S_ISREG(info.st_mode)) return "extracted entry is not a file, folder or symlink: " + relative;
         if (info.st_nlink != 1) return "extracted file has another hard link: " + relative;
         if (info.st_mode & (S_ISUID | S_ISGID)) return "extracted file is setuid or setgid: " + relative;
     }
-    return runtimeLayoutError(dir);
+    return runtimeLayoutError(dir, layout);
 }
 // Bytes in regular files below dir; symlinks are not followed. No value means cancellation.
 static std::optional<qint64> regularFileBytes(const QString &dir, const Cancelled &cancelled) {
@@ -345,6 +405,7 @@ static QString install(const QString &archive, const QString &sha256, const QStr
     if (listedBytes > unpackedSize) return "archive unpacks to " + QString::number(listedBytes) + " bytes, more than the " + QString::number(unpackedSize) + " in manifest.json";
     const qint64 extractionLimit = unpackedSize + extractionSlack;
     const QString staging = target + ".partial";
+    if (QFile::encodeName(staging).size() + 1 + maxMemberPathBytes >= PATH_MAX) return "the folder path is too long to extract into: " + staging;
     // mkdir fails when the folder exists, so creating staging is the exclusive claim on this tag.
     if (!QDir().mkdir(staging)) return "cannot create " + staging + ": another install of " + tag + " is running, or an earlier one left it behind";
     // Staging is ours from here on; removing it on failure lets a retry claim it again. Symlinks are removed, not followed.

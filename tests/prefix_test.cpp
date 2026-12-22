@@ -361,6 +361,85 @@ private slots:
     }
     // Review F2: a symlinked parent of usr/local/bin/darling passed vetting (no member below the link) and
     // the launcher then resolved to a host file, e.g. the setuid /usr/local/bin/darling.
+    void foldersAndPathLengthsAreBounded() {
+        using namespace LauncherReleases;
+        const QString file = "-rw-r--r-- 0/0 1 2026-12-21 01:03 usr/local/";
+        const QString longest(maxMemberPathBytes - 10, 'a');
+        QCOMPARE(vetMembers({file + longest}), QString());
+        QVERIFY(vetMembers({file + longest + "a"}).contains("longer than 1024 bytes"));
+        // Few members, but each makes some 500 folders that the listing never names.
+        QStringList deep;
+        for (int i = 0; i < 401; ++i) deep << file + QString::number(i) + QString("/a").repeated(500);
+        QVERIFY(vetMembers(deep).contains("creates more than 200000 files and folders"));
+        QCOMPARE(vetMembers(deep.mid(0, 390)), QString());
+    }
+    void nightlyMembersAreVetted() {
+        using namespace LauncherReleases;
+        const auto row = [](const QString &mode, const QString &path) { return mode + " 0/0 1 2026-12-21 01:03 " + path; };
+        const auto vet = [](const QList<QStringList> &listings) { return vetArchives(nightlyLayout(), listings); };
+        const QString file = "-rwxr-xr-x", dir = "drwxr-xr-x", link = "lrwxrwxrwx", guest = "./opt/darling/libexec/darling/";
+        const QStringList top{row(dir, "./"), row(dir, "./opt/"), row(dir, "./opt/darling/")};
+        qint64 bytes = 0;
+        QCOMPARE(vetArchives(nightlyLayout(), {top + QStringList{row("-rwsr-xr-x", "./opt/darling/bin/darling"), row("-rwxr-sr-x", guest + "usr/bin/write")},
+                                               top + QStringList{row("drwxrwxrwt", guest + "private/tmp/"), row("drwxrwxrwt", guest + "private/var/tmp/")}}, &bytes), QString());
+        QCOMPARE(bytes, qint64(2));
+        QVERIFY(!vetMembers({row(dir, "./")}).isEmpty());  // the release format has no "./" entry
+        for (const char *path : {"./etc/passwd", "./opt/other", "./usr/local/x"}) QVERIFY2(vet({{row(file, path)}}).contains("outside opt/darling"), path);
+        for (const char *path : {"./opt", "./."}) QVERIFY2(vet({{row(file, path)}}).contains("parent of the runtime folder"), path);
+        QVERIFY(vet({{row(file, "./opt/darling/a")}, {row(file, "./opt/darling/a")}}).contains("listed twice"));
+        QVERIFY(vet({{row(dir, "./opt/darling/a/")}, {row(file, "./opt/darling/a")}}).contains("listed twice"));
+        QVERIFY(vet({{row(file, "./opt/darling/a")}, {row(dir, "./opt/darling/a/")}}).contains("listed twice"));
+        const QStringList alias{row(link, "./opt/darling/alias -> bin")}, below{row(file, "./opt/darling/alias/deep/payload")};
+        QVERIFY(vet({alias, below}).contains("writes through the symlink"));
+        QVERIFY(vet({below, alias}).contains("writes through the symlink"));
+        QVERIFY(vet({{row(link, "./opt/darling/bin -> libexec")}}).contains("runtime layout"));
+        for (const auto &special : {row("-rwsr-xr-x", "./opt/darling/bin/darlingserver"), row("-rwxr-sr-x", "./opt/darling/bin/darling"),
+                                    row("-rwSr--r--", "./opt/darling/a"), row("-rwxr-Sr--", "./opt/darling/a"), row("-rwxr-xr-T", "./opt/darling/a"),
+                                    row("-rwsr-sr-x", "./opt/darling/bin/darling"), row("drwxrwxrwt", "./opt/darling/a/")})
+            QVERIFY2(vet({{special}}).contains("unexpected setuid"), qPrintable(special));
+        const QString inside = "opt/darling/libexec/darling/x";
+        for (const char *target : {"/Volumes/SystemRoot/dev", "/System/Library/Frameworks/Kerberos.framework/Kerberos", "/usr/share/zoneinfo", "/proc/self/mounts", "/dev/log", "../../bin/darling"})
+            QCOMPARE(nightlySymlinkError(inside, target), QString());
+        QCOMPARE(nightlySymlinkError("opt/darling/libexec/darling/Volumes/DarlingEmulatedDrive", "/"), QString());
+        for (const char *target : {"/", "/etc/passwd", "/dev/logx", "/dev", "/Volumes/SystemRoot", "/Volumes/SystemRootX/a", "/Volumes/SystemRoot/../home", "/System/Library/Frameworks/../x", "/usr/share/zoneinfo/x", "../../../other", "../../../../etc", "../../../../usr/local"})
+            QVERIFY2(!nightlySymlinkError(inside, target).isEmpty(), target);
+        QVERIFY(nightlySymlinkError("opt/darling/bin/x", "/dev/log").contains("allow-list"));
+        QVERIFY(vet({{row(link, "./opt/darling/x -> /dev/log")}}).contains("allow-list"));
+    }
+    void nightlyNamesDifferingOnlyByCaseAreRefused() {
+        using namespace LauncherReleases;
+        const auto row = [](const QString &mode, const QString &path) { return mode + " 0/0 1 2026-12-21 01:03 ./opt/darling/" + path; };
+        const QString file = "-rwxr-xr-x";
+        QStringList many;
+        for (int i = 0; i < 44000; ++i) many << row(file, "lib/File" + QString::number(i));
+        QCOMPARE(vetArchives(nightlyLayout(), {many, {row(file, "lib/other")}}), QString());
+        const auto refused = [&](const QStringList &first, const QStringList &second) { return vetArchives(nightlyLayout(), {first, second}).contains("differ only by case"); };
+        QVERIFY(refused(many, {row(file, "lib/file43999")}));
+        QVERIFY(refused(many, {row(file, "LIB/new")}));
+        QVERIFY(refused({row("lrwxrwxrwx", "Alias -> bin")}, {row(file, "alias/payload")}));
+        QVERIFY(refused({row(file, QString::fromUtf8("\xc3\x89"))}, {row(file, QString::fromUtf8("\xc3\xa9"))}));
+        QCOMPARE(vetMembers({"-rw-r--r-- 0/0 1 2026-12-21 01:03 usr/local/A", "-rw-r--r-- 0/0 1 2026-12-21 01:03 usr/local/a"}), QString());
+    }
+    void nightlyTreeIsVerified() {
+        using namespace LauncherReleases;
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); const QString root = temporary.path();
+        const Layout &layout = nightlyLayout();
+        QVERIFY(QDir().mkpath(root + "/" + layout.marker) && QDir().mkpath(root + "/opt/darling/bin"));
+        QFile launcher(root + "/" + layout.launcher); QVERIFY(launcher.open(QIODevice::WriteOnly)); launcher.close();
+        const QByteArray binary = QFile::encodeName(launcher.fileName()), marker = QFile::encodeName(root + "/" + layout.marker);
+        QCOMPARE(chmod(binary.constData(), 0755), 0);
+        QVERIFY(QFile::link("/Volumes/SystemRoot/dev", root + "/opt/darling/libexec/darling/dev"));
+        QCOMPARE(extractedTreeError(root, {}, layout), QString());
+        QVERIFY(extractedTreeError(root).contains("outside usr/local"));
+        QCOMPARE(chmod(marker.constData(), 01755), 0);
+        QVERIFY(extractedTreeError(root, {}, layout).contains("sticky"));
+        QCOMPARE(chmod(marker.constData(), 0755), 0);
+        QCOMPARE(chmod(binary.constData(), 04755), 0);
+        QVERIFY(extractedTreeError(root, {}, layout).contains("setuid"));
+        QCOMPARE(chmod(binary.constData(), 0755), 0);
+        QVERIFY(QFile::link("/etc/passwd", root + "/opt/darling/libexec/darling/bad"));
+        QVERIFY(extractedTreeError(root, {}, layout).contains("allow-list"));
+    }
     void symlinkedRuntimeParentsAreRefused() {
         using namespace LauncherReleases;
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); const QString root = temporary.path(), runtimes = root + "/runtimes";
@@ -690,10 +769,12 @@ private slots:
     void memberCountIsCapped() {
         using namespace LauncherReleases;
         QStringList listing{"drwxr-xr-x 0/0 0 2026-10-09 14:32 usr/local/d"};
-        for (qint64 i = 1; i < maxArchiveMembers; ++i) listing << "-rw-r--r-- 0/0 0 2026-10-09 14:32 usr/local/d/" + QString::number(i);
+        // usr, usr/local and usr/local/d count too: they are created as well.
+        for (qint64 i = 3; i < maxArchiveMembers; ++i) listing << "-rw-r--r-- 0/0 0 2026-10-09 14:32 usr/local/d/" + QString::number(i);
         QCOMPARE(vetMembers(listing), QString());
         listing << "-rw-r--r-- 0/0 0 2026-10-09 14:32 usr/local/d/one-more";
-        QVERIFY(vetMembers(listing).contains("more than 200000 members"));
+        QVERIFY(vetMembers(listing).contains("creates more than 200000 files and folders"));
+        QVERIFY(vetMembers(QStringList(maxArchiveMembers + 1, listing.first())).contains("more than 200000 members"));
     }
     // QA delta D1: a killed install left its .archive-XXXXXX copy (about the archive's size) behind for good.
     void staleArchiveCopiesAreRemovedOnlyWhenNoInstallRuns() {

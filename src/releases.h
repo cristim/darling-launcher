@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <QHash>
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -15,6 +16,18 @@ constexpr const char *launcherPath = "usr/local/bin/darling";
 constexpr const char *runtimeMarker = "usr/local/libexec/darling/private/etc";
 // Also guards runtime directory names: only tags pass.
 bool validTag(const QString &tag);
+// How a runtime is laid out in its archives and which members and links it may hold.
+struct Layout {
+    const char *root, *launcher, *marker;
+    QString (*linkError)(const QString &link, const QString &target);
+    // Several archives merge into one tree: "./" entries are allowed, only folders may repeat, no symlink may be an
+    // ancestor of any member, and a setuid, setgid or sticky bit is refused unless listed in specialBits.
+    bool merged = false;
+    QHash<QString, unsigned> specialBits = {};
+};
+const Layout &runtimeLayout();
+// darlinghq nightly archives (opt/darling). specialBits are what the 20261221 build carries; the installer clears them.
+const Layout &nightlyLayout();
 // `uname -m` (aarch64, x86_64); the manifest keys are never aliased.
 QString hostArchitecture();
 // Selects this architecture's artifact from a releases/latest document and its manifest.json. Drafts,
@@ -58,20 +71,27 @@ constexpr qint64 extractionSlack = 1 << 20;
 // Why <dir> is not a self-contained runtime, or "": usr/local, the launcher and the private/etc marker must
 // resolve to themselves inside <dir>, so no symlinked component can point elsewhere, and the launcher must be a
 // regular file with one link and no setuid/setgid bit.
-QString runtimeLayoutError(const QString &dir);
+QString runtimeLayoutError(const QString &dir, const Layout &layout = runtimeLayout());
 // Re-checks what tar actually wrote, independent of the listing: only usr/local/**, only regular files with
 // one link and no setuid/setgid bit, folders with u+rwx, and symlinks passing symlinkTargetError, then
 // runtimeLayoutError.
-QString extractedTreeError(const QString &dir, Cancelled cancelled = {});
+QString extractedTreeError(const QString &dir, Cancelled cancelled = {}, const Layout &layout = runtimeLayout());
 // Why a symlink at <link> (relative to the runtime folder) must not point at <target>, or "". Absolute targets
 // must match the allow-list of the released image exactly; relative ones may only climb with leading ".." and
 // must stay in usr/local.
 QString symlinkTargetError(const QString &link, const QString &target);
+// nightlyLayout's link policy: relative links as above within opt/darling; absolute ones only below
+// libexec/darling and only to the guest paths the real archive uses. Host code must never follow them.
+QString nightlySymlinkError(const QString &link, const QString &target);
 // Takes `tar --zstd --quoting-style=escape --numeric-owner -tv` lines; returns why the archive is unsafe, or "".
 // A line that does not parse (including a non-numeric owner) is refused.
 // Members (files, folders, symlinks) an archive may list: the pilot image has 41200, so this
 // leaves room to grow while bounding the work and inodes a hostile archive can cost.
 constexpr qint64 maxArchiveMembers = 200000;
+// The longest path in the real nightly is 206 bytes.
+constexpr qint64 maxMemberPathBytes = 1024;
 // regularBytes, when given, receives the sum of the listed regular-file sizes.
 QString vetMembers(const QStringList &verboseListing, qint64 *regularBytes = nullptr, Cancelled cancelled = {});
+// vetMembers over the listings of every archive that is extracted into one tree.
+QString vetArchives(const Layout &layout, const QList<QStringList> &listings, qint64 *regularBytes = nullptr, Cancelled cancelled = {});
 }
