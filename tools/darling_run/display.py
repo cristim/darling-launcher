@@ -3,7 +3,9 @@ import contextlib
 import json
 import os
 import re
+import secrets
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
@@ -144,6 +146,13 @@ def _unescape(text, escapes):
     return re.sub(rf"\\({escapes})", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else m[1], text)
 
 
+def _write_cookie(path):
+    """An Xauthority file with a new cookie for any display of any host: family "wild", no address, no number."""
+    fields = (b"", b"", b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16))
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+        f.write(struct.pack(">H", 0xFFFF) + b"".join(struct.pack(">H", len(x)) + x for x in fields))
+
+
 def _x_files(number):
     """The lock and socket of display :number, and the name a server may hold while making the socket."""
     socket = f"{X_TMP}/.X11-unix/X{number}"
@@ -160,17 +169,20 @@ def _owner(lock):
 
 
 class XvfbDisplay(_Display):
-    """Context manager for a private Xvfb on the first free display from :200. It takes no cookie, so any user of
-    this computer can connect."""
+    """Context manager for a private Xvfb on the first free display from :200. Clients need the cookie in the
+    file authority, which only this user can read: other users of the computer can reach the socket."""
 
     def __init__(self, log_dir, size):
         super().__init__(log_dir, size)
-        self.display = self._number = None
+        self.display = self.authority = self._number = self._auth_dir = None
         self._earlier = set()  # the running watch's
 
     def __enter__(self):
         log_path = self.log_dir / "xvfb.log"
         try:
+            self._auth_dir = tempfile.mkdtemp(prefix="dr-x-", dir=os.environ.get("XDG_RUNTIME_DIR"))
+            self.authority = os.path.join(self._auth_dir, "Xauthority")
+            _write_cookie(self.authority)
             with open(log_path, "wb") as log:
                 for number in range(FIRST_NUMBER, FIRST_NUMBER + NUMBERS):
                     # Whatever is there may be another server's: it is left alone.
@@ -185,8 +197,8 @@ class XvfbDisplay(_Display):
         """False when Xvfb exited, so that the next number may be tried."""
         # Never -displayfd: with it Xvfb ignores a live lock and replaces the socket of a running server.
         self._number = number
-        self._proc = subprocess.Popen(["Xvfb", f":{number}", "-screen", "0", f"{self.size}x24", "-nolisten", "tcp"],
-                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        argv = ["Xvfb", f":{number}", "-screen", "0", f"{self.size}x24", "-nolisten", "tcp", "-auth", self.authority]
+        self._proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         lock, socket, _ = _x_files(number)
         deadline = time.monotonic() + START_TIMEOUT
         while self._proc.poll() is None:
@@ -199,7 +211,8 @@ class XvfbDisplay(_Display):
         return False
 
     def _x(self, tool, *args):
-        return _call([tool, "-display", self.display, *args], dict(os.environ, LC_ALL="C.UTF-8"))
+        env = dict(os.environ, LC_ALL="C.UTF-8", XAUTHORITY=self.authority)
+        return _call([tool, "-display", self.display, *args], env)
 
     def windows(self):
         """{X id: {"title", "app_id"}} of the root's viewable children, menus too, or None when a query failed. No
@@ -258,6 +271,8 @@ class XvfbDisplay(_Display):
                 for path in (socket, lock):
                     with contextlib.suppress(FileNotFoundError):
                         os.unlink(path)
+        if self._auth_dir:
+            shutil.rmtree(self._auth_dir, ignore_errors=True)
 
 
 class AppWatch:

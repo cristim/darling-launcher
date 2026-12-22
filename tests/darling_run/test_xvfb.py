@@ -58,6 +58,7 @@ print('WM_CLASS(STRING) = "inst", "Cl\\\\"ass"')
 """
 IMPORT = """#!/bin/sh
 echo "$@" >> "$FAKE_X_TMP/imports"
+echo "$XAUTHORITY" >> "$FAKE_X_TMP/authorities"
 for last; do :; done
 echo png > "$last"
 """
@@ -77,7 +78,8 @@ class Stands(unittest.TestCase):
             (self.dir / "bin" / name).write_text(body)
             (self.dir / "bin" / name).chmod(0o755)
         for patch in (mock.patch.dict(os.environ, {"PATH": f"{self.dir}/bin:{os.environ['PATH']}",
-                                                   "FAKE_X_TMP": str(self.x)}),
+                                                   "FAKE_X_TMP": str(self.x),
+                                                   "XDG_RUNTIME_DIR": str(self.dir)}),
                       mock.patch.object(display, "X_TMP", str(self.x))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -94,7 +96,9 @@ class ServerTest(Stands):
         with self.server() as server:
             proc = server._proc
             self.assertEqual((server.display, server.alive()), (":200", True))
-        self.assertEqual((self.x / "argv").read_text(), ":200 -screen 0 800x600x24 -nolisten tcp\n")
+        self.assertEqual((self.x / "argv").read_text(),
+                         f":200 -screen 0 800x600x24 -nolisten tcp -auth {server.authority}\n")
+        self.assertFalse(os.path.exists(os.path.dirname(server.authority)))
         self.assertEqual((proc.returncode, self.files()), (0, []))
 
     def test_a_taken_number_is_skipped_and_nothing_of_another_server_removed(self):
@@ -117,6 +121,23 @@ class ServerTest(Stands):
             with self.assertRaisesRegex(display.DisplayError, "Xvfb :200 did not get ready"):
                 self.server().__enter__()
         self.assertFalse(os.path.exists(f"/proc/{(self.x / 'pid').read_text()}"))
+
+    def test_each_server_has_a_cookie_of_its_own_gone_after_a_failed_start_too(self):
+        files = []
+        for _ in range(2):
+            with self.server() as server:
+                self.assertEqual(os.stat(server.authority).st_mode & 0o777, 0o600)
+                self.assertEqual(os.stat(os.path.dirname(server.authority)).st_mode & 0o777, 0o700)
+                data = Path(server.authority).read_bytes()
+                self.assertEqual(data[:-16], b"\xff\xff\0\0\0\0\0\x12MIT-MAGIC-COOKIE-1\0\x10")
+                files.append(data[-16:])
+        self.assertNotEqual(*files)
+        failed = self.server()
+        with mock.patch.object(display, "NUMBERS", 1), mock.patch.dict(os.environ, {"FAKE_XVFB": "exit:200"}):
+            with self.assertRaises(display.DisplayError):
+                failed.__enter__()
+        self.assertFalse(os.path.exists(os.path.dirname(failed.authority)))
+        self.assertNotIn(files[0].hex(), (self.dir / "xvfb.log").read_text())
 
     def test_a_killed_server_has_its_files_removed_only_while_the_lock_names_it(self):
         with mock.patch.dict(os.environ, {"FAKE_XVFB": "stubborn"}):
@@ -147,6 +168,7 @@ class WindowTest(Stands):
             shot = server.screenshot(self.dir / "s.png")
         self.assertEqual(shot, str(self.dir / "s.png"))
         self.assertEqual((self.x / "imports").read_text(), f"-display :200 -window root {shot}\n")
+        self.assertEqual((self.x / "authorities").read_text(), f"{server.authority}\n")
 
     def test_an_id_that_is_gone_is_new_again_but_a_failed_query_drops_nothing(self):
         one, two = ["IsViewable", 5, 5, "one"], ["IsViewable", 5, 5, "two"]

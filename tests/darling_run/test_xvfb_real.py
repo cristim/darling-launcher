@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from darling_run import display  # noqa: E402
@@ -24,12 +25,17 @@ def padded(data):
 class Client:
     """A minimal X client, enough to map a named window. The window goes when the client closes."""
 
-    def __init__(self, number):
+    def __init__(self, number, authority=None):
+        """authority: an Xauthority file with one entry; without it no cookie is offered."""
+        name, cookie = (b"MIT-MAGIC-COOKIE-1", Path(authority).read_bytes()[-16:]) if authority else (b"", b"")
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.connect(f"/tmp/.X11-unix/X{number}")
-        self.socket.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, 0, 0))
+        self.socket.sendall(struct.pack("<BxHHHHxx", ord("l"), 11, 0, len(name), len(cookie)) + padded(name) + padded(cookie))
         head = self.read(8)
         data = self.read(struct.unpack_from("<H", head, 6)[0] * 4)
+        if head[0] != 1:
+            self.socket.close()
+            raise PermissionError(data[:head[1]].decode("latin-1"))
         vendor, formats = struct.unpack_from("<H", data, 16)[0], data[21]
         self.root = struct.unpack_from("<I", data, 32 + len(padded(b"x" * vendor)) + 8 * formats)[0]
         self.next = struct.unpack_from("<I", data, 4)[0] + 1
@@ -66,6 +72,9 @@ class InsideTest(unittest.TestCase):
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(dir="/tmp"))
+        runtime = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(self.dir)})
+        runtime.start()
+        self.addCleanup(runtime.stop)
 
     def test_a_server_with_a_socket_and_a_live_lock_keeps_both(self):
         with display.XvfbDisplay(self.dir, "320x240") as first:
@@ -74,18 +83,33 @@ class InsideTest(unittest.TestCase):
             with display.XvfbDisplay(self.dir, "320x240") as second:
                 self.assertEqual((first.display, second.display), (":200", ":201"))
             self.assertEqual([(p.stat().st_ino, p.stat().st_mtime_ns) for p in paths], before)
-            client = Client(200)  # still reachable by its socket
+            client = Client(200, first.authority)  # still reachable by its socket
             client.window(b"mine", b"a\0A\0")
             self.assertEqual([w["title"] for w in first.windows().values()], ["mine"])
             client.socket.close()
         self.assertEqual([p.exists() for p in paths], [False, False])
+
+    def test_only_a_client_with_the_cookie_connects(self):
+        with display.XvfbDisplay(self.dir, "320x240") as server:
+            authority = Path(server.authority)
+            self.assertEqual(authority.stat().st_mode & 0o777, 0o600)
+            Client(200, authority).socket.close()
+            with self.assertRaises(PermissionError):
+                Client(200)
+            argv = ["xwininfo", "-display", ":200", "-root"]
+            env = {k: v for k, v in os.environ.items() if k != "XAUTHORITY"} | {"HOME": str(self.dir)}
+            self.assertNotEqual(subprocess.run(argv, env=env, capture_output=True, timeout=15).returncode, 0)
+            self.assertEqual(subprocess.run(argv, env=env | {"XAUTHORITY": str(authority)}, capture_output=True,
+                                            timeout=15).returncode, 0)
+        self.assertFalse(authority.exists())
+        print("real tools: a client without the cookie was refused, one with it connected", file=sys.stderr)
 
     def test_two_clients_in_a_row_reuse_the_id_and_are_both_seen(self):
         with display.XvfbDisplay(self.dir, "320x240") as server:
             seen, ids = [], []
             for title, wm_class in ((b'a "q" \\ b\n  0x999 forged\xe9', b'i\0Cla"ss\\x\0'), (b"second", b"i\0B\0")):
                 watch = server.watch_app(self.dir / f"app{len(ids)}", late_after=60)
-                client = Client(200)
+                client = Client(200, server.authority)
                 ids.append(client.window(title, wm_class))
                 watch.tick()
                 seen.append((watch.first_window or {}).get("title"))
@@ -109,7 +133,7 @@ class RealToolsTest(unittest.TestCase):
                               timeout=120, env=dict(os.environ, **{INSIDE: "1", "PYTHONDONTWRITEBYTECODE": "1"}))
         sys.stderr.write(done.stderr)
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn("Ran 2 tests", done.stderr)
+        self.assertIn("Ran 3 tests", done.stderr)
         self.assertNotIn("skipped", done.stderr)
 
 
