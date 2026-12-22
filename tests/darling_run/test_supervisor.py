@@ -3,6 +3,8 @@
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import threading
 import time
@@ -191,6 +193,35 @@ class SupervisorTest(test_job.Fixture):
         with patch.object(supervisor.subprocess, "Popen") as popen:
             supervisor.start(self.config, self.environ, self.raw([("a", "true", {})]))
         self.assertGreaterEqual(popen.call_args.kwargs["pass_fds"][0], 100)
+
+    def server_pid(self):
+        return int(Path(self.top, "slots/one/dprefix/.fake-server.pid").read_text())
+
+    def test_our_server_is_shut_down_although_its_launcher_is_gone(self):
+        state = self.ended(self.start("run"))
+        entry = state["teardown"][0]
+        self.assertEqual((entry["shutdown_rc"], entry["left_alone"]), (0, None), entry)
+        self.assertFalse(Path(f"/proc/{self.server_pid()}").exists())
+
+    def test_a_newcomer_on_the_slot_is_left_alone(self):
+        marker = Path(self.top, "started")
+        Path(self.top, "mode").write_text("run")
+        run = rundir.open_run(self.config.data_dir, supervisor.start(
+            self.config, self.environ, self.raw([("a", f"touch {marker}; sleep 4", {})])))
+        self.until(run, lambda _: marker.exists())
+        os.kill(self.server_pid(), signal.SIGKILL)  # ours, started by this run
+        # Not below the run's job: somebody else's server on the same slot.
+        newcomer = subprocess.Popen(["darlingserver", "-c", "import time; print(flush=True); time.sleep(60)"],
+                                    executable=sys.executable, stdout=subprocess.PIPE,
+                                    env=dict(os.environ, DPREFIX=self.top + "/slots/one/dprefix"))
+        self.addCleanup(newcomer.stdout.close)
+        self.addCleanup(newcomer.wait)
+        self.addCleanup(newcomer.kill)
+        newcomer.stdout.readline()
+        state = self.ended(run)
+        self.assertIsNone(newcomer.poll(), state["teardown"])
+        self.assertNotIn("shutdown", self.calls.read_text())
+        self.assertIn("another run's darlingserver", state["teardown"][0]["left_alone"])
 
     def test_no_gate_means_nothing_starts(self):
         bare = config.RunConfig(**{**vars(self.config), "gate_argv": None})

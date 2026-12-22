@@ -1,4 +1,7 @@
-"""Find and stop what runs on one dprefix, and nothing else."""
+"""Find and stop what this run started on its dprefix, and nothing else. Whose run a process belongs to is told by
+ancestry alone: the job is a subreaper, so what it started stays below it, orphaned or not. A prefix, DPREFIX or
+working directory says which slot, never whose run."""
+import ctypes
 import os
 import signal
 import subprocess
@@ -7,6 +10,7 @@ from dataclasses import dataclass
 
 DARLING_PROGRAMS = ("darling", "darlingserver", "mldr", "mldr32")
 SHUTDOWN_TIMEOUT = 90.0
+PR_SET_CHILD_SUBREAPER = 36
 
 
 @dataclass(frozen=True)
@@ -75,26 +79,36 @@ def _server_prefix(pid, argv):
     return _env_prefix(pid)
 
 
-def _owner(pid):
-    """The prefix of the darlingserver above pid, else an orphan's own DPREFIX; None when that cannot be told."""
-    chain, current = [], pid
-    while current != 1:
-        parent = parent_of(current)
-        # An ancestor that left takes with it what we could have known.
-        if not parent or current in chain:
-            return None
-        argv = _argv(current)
-        if argv and _program(current, argv, ("darlingserver",)):
-            prefix = _server_prefix(current, argv)
+def adopt_orphans():
+    """Before the first start: what outlives its parent (the darlingserver does) is re-parented here, not to init."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0):
+        raise OSError(ctypes.get_errno(), "cannot become a child subreaper")
+
+
+def reap_orphans():
+    """Zombies of adopted processes. Only between sessions, when no Popen child is left to wait for."""
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        fields = _read(pid, "stat").rpartition(b")")[2].split()
+        if len(fields) > 1 and fields[0] == b"Z" and int(fields[1]) == os.getpid():
+            try:
+                os.waitpid(int(pid), os.WNOHANG)
+            except ChildProcessError:
+                pass
+
+
+def descends(pid, root):
+    """True when pid is below root."""
+    chain = [pid]
+    while True:
+        parent = parent_of(chain[-1])
+        if parent == root:
             break
-        chain.append(current)
-        current = parent
-    else:
-        prefix = _env_prefix(pid)
-    # A link that changed while climbing: the child was adopted by someone else.
-    if any(parent_of(child) != parent for child, parent in zip(chain, chain[1:] + [current])):
-        return None
-    return prefix
+        if not parent or parent <= 1 or parent in chain:
+            return False
+        chain.append(parent)
+    # Read again: a link that changed may have led through a reused pid.
+    return all(parent_of(child) == parent for child, parent in zip(chain, chain[1:] + [root]))
 
 
 def _paths(pid):
@@ -145,30 +159,29 @@ def find_servers(dprefix):
     return found
 
 
-def find_processes(dprefix, ours=frozenset()):
-    """(owned, unclear) Darling programs. Owned: by its darlingserver ancestor, by an orphan's DPREFIX, or listed in
-    ours as (pid, start) proven earlier. A working directory or mapping inside dprefix proves nothing: such a process,
-    or one that lost an ancestor, is unclear; it is reported and never signalled. A user's shell is never either."""
+def find_processes(dprefix, root):
+    """(owned, unclear) Darling programs. Owned: below root. Unclear: not below it although its DPREFIX, server argument,
+    working directory or a mapping points into dprefix; reported, never signalled. A user's shell is never either."""
     dprefix = os.path.realpath(dprefix)
     owned, unclear = [], []
     for proc in _scan(DARLING_PROGRAMS):
-        prefix = _owner(proc.pid)
-        if prefix == dprefix or (prefix is None and (proc.pid, proc.start) in ours):
+        if descends(proc.pid, root):
             owned.append(proc)
-        elif prefix is None and (_env_prefix(proc.pid) == dprefix
-                                 or any(p == dprefix or _below(p, dprefix) for p in _paths(proc.pid))):
+        elif (_env_prefix(proc.pid) == dprefix
+              or proc.program == "darlingserver" and _server_prefix(proc.pid, proc.argv) == dprefix
+              or any(p == dprefix or _below(p, dprefix) for p in _paths(proc.pid))):
             unclear.append(proc)
     return owned, unclear
 
 
-def _signal(proc, sig):
+def _signal(proc, sig, root):
     try:
         fd = os.pidfd_open(proc.pid)
     except ProcessLookupError:
         return
     try:
-        # The pidfd pins the process; the start time proves it is still the one we listed.
-        if _start_time(proc.pid) == proc.start:
+        # The pidfd pins the process; checked now that it is still the one we listed, and still ours.
+        if _start_time(proc.pid) == proc.start and descends(proc.pid, root):
             signal.pidfd_send_signal(fd, sig)
     except (ProcessLookupError, PermissionError):
         pass
@@ -176,12 +189,12 @@ def _signal(proc, sig):
         os.close(fd)
 
 
-def stop_processes(procs, grace=5.0):
+def stop_processes(procs, root, grace=5.0):
     """TERM, then KILL. Returns those still alive."""
     alive = list(procs)
     for sig in (signal.SIGTERM, signal.SIGKILL):
         for proc in alive:
-            _signal(proc, sig)
+            _signal(proc, sig, root)
         deadline = time.monotonic() + grace
         while alive and time.monotonic() < deadline:
             alive = [p for p in alive if _start_time(p.pid) == p.start]
@@ -201,13 +214,18 @@ def shutdown(darling, env, timeout=SHUTDOWN_TIMEOUT):
     return done.returncode, done.stdout[-4096:].decode("utf-8", "replace")
 
 
-def teardown(darling, env, grace=5.0):
-    """Only for a dprefix this run started: shut it down, then stop what is left."""
-    # Proven while the server still runs: once it is gone its descendants are orphans with no history.
-    ours = {(p.pid, p.start) for p in find_processes(env["DPREFIX"])[0]}
-    rc, output = shutdown(darling, env)
-    leftovers, unclear = find_processes(env["DPREFIX"], ours)
-    survivors = stop_processes(leftovers, grace)
-    return {"shutdown_rc": rc, "shutdown_output": output,
+def teardown(darling, env, root, grace=5.0):
+    """Stops what root started on env's DPREFIX. Another run may hold the slot by now (our gate's locks are gone, or
+    our server never came up): then nothing is asked or signalled and left_alone says so."""
+    dprefix = env["DPREFIX"]
+    servers = find_servers(dprefix)
+    foreign = [server.pid for server in servers if not descends(server.pid, root)]
+    left_alone = f"another run's darlingserver is on the slot (pid {foreign[0]}): nothing was touched" if foreign else None
+    rc, output = None, "not requested: no darlingserver of this run on the slot"
+    if servers and not foreign:
+        rc, output = shutdown(darling, env)
+    leftovers, unclear = find_processes(dprefix, root)
+    survivors = leftovers if foreign else stop_processes(leftovers, root, grace)
+    return {"shutdown_rc": rc, "shutdown_output": output, "left_alone": left_alone,
             "leftovers": [p.pid for p in leftovers], "survivors": [p.pid for p in survivors],
             "unclear": [p.pid for p in unclear]}

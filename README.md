@@ -490,8 +490,9 @@ writable only by you, as must be its directory:
 
 `{slot}` and `{wait}` are replaced only as whole arguments. The job's command line is appended
 to `gate.argv`, so for `guest-run.sh` it must end with `--`. `gate.status_argv` (optional) is
-asked why a run is waiting when the gate prints no `gate-wait: ...` line; `guest-run.sh` prints
-none, so without it the reason is a memory reading. `extra_env_names` adds environment
+asked why a run is waiting when the gate prints no `gate-wait: ...` line on stderr
+(`guest-run.sh` prints one itself); with neither, the reason is a memory reading. Without a
+`gate` the settings still load, but starting a run is refused. `extra_env_names` adds environment
 variables a request may set. Without the two root lists for slots and installs, only
 `<data dir>/prefixes` and `<data dir>/runtimes` are accepted. The job and the gate get a fixed
 environment (`PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_HOME`,
@@ -547,9 +548,10 @@ Results:
 - Per app: exit code, times, `verdict` and `context`, crash and `raises`, missing-symbol
   counts, `loaded`, windows, screenshots, leftover processes, log path and SHA-256. Per arm:
   effective environment in host and guest form, override and policy hashes. Teardown signals
-  only processes proven to be of the slot's prefix: by their `darlingserver`, by their `DPREFIX`,
-  or seen as such before the shutdown. A working directory in the slot proves nothing; such
-  processes are listed as `unclear` and left alone. A run is refused while a
+  only processes this run started (the job is a child subreaper, so they stay below it when
+  orphaned); a `DPREFIX` or working directory in the slot proves nothing, and such processes are
+  listed as `unclear`. `darling shutdown` is requested only when every `darlingserver` on the slot
+  is this run's. If another one is there, nothing is touched and `left_alone` says so. A run is refused while a
   `darlingserver` uses the slot or a prefix inside it.
 
 The install's `darling shutdown` must be scoped to one container; older ones may stop every

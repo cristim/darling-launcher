@@ -2,6 +2,7 @@
 """When the job must not start something, and where it puts its files."""
 import os
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -50,11 +51,21 @@ class JobRulesTest(test_job.Fixture):
     def test_a_job_whose_gate_is_already_gone_starts_nothing(self):
         run, fd = self.create([("a", "true", {})])
         with patch.object(job.configuration, "load", return_value=self.config):
-            job.main([run.path, str(fd), "999999999"])  # no ancestor of ours, as after the gate chain broke
+            job.main([run.path, str(fd), str(os.getpid())])  # alive, but no ancestor of ours: the chain broke
         state = run.read_state()
         self.assertEqual((state["state"], state["teardown"]), ("failed", []))
         self.assertIn("gate is gone", state["error"])
         self.assertFalse(job.Gate(os.getppid()).gone())
+
+    def test_a_gate_chain_that_changes_while_being_pinned_is_lost(self):
+        with patch.object(job, "_gate_chain", side_effect=[[os.getppid()], None]):
+            self.assertTrue(job.Gate(os.getppid()).gone())
+
+    def test_a_supervisor_that_died_first_is_not_blamed_on_the_gate(self):
+        dead = subprocess.Popen(["true"])
+        dead.wait()
+        self.assertIn("supervisor died", job.Gate(dead.pid).why)
+        self.assertIn("gate is gone", job.Gate(os.getpid()).why)
 
     def test_names_cannot_collide_with_engine_files(self):
         run, _ = self.create([("state.json", "true", {}), ("sessions", "true", {})],

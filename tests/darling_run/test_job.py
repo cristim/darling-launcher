@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """job.py against fake_darling.py: guest.sh runs on the host, no guest."""
+import ctypes
 import os
 from pathlib import Path
 import sys
@@ -18,6 +19,7 @@ class Fixture(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        self.addCleanup(self.stop_adopting)
         self.top = os.path.realpath(temporary.name)
         for name in ("slots/one", "install/bin", "apps", "over/lib", "over/fw"):
             os.makedirs(f"{self.top}/{name}")
@@ -29,6 +31,12 @@ class Fixture(unittest.TestCase):
             data_dir=self.top + "/data", gate_argv=None, gate_status_argv=None, slot_roots=(self.top + "/slots",),
             install_roots=(self.top + "/install",), app_roots=(self.top + "/apps",), override_roots=(self.top + "/over",),
             extra_env_names=("MY_VAR",), disk_floor_mb=None, btrfs_metadata_max_pct=None, max_run_s=5400)
+
+    @staticmethod
+    def stop_adopting():
+        """A Job run in this process made it a subreaper: later tests' detached runs must not leave zombies here."""
+        ctypes.CDLL(None).prctl(teardown.PR_SET_CHILD_SUBREAPER, 0, 0, 0, 0)
+        teardown.reap_orphans()
 
     def script(self, name, body):
         path = Path(self.top, name)

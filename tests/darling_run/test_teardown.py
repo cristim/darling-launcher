@@ -12,6 +12,27 @@ sys.path.insert(0, str(HERE.parents[1] / "tools"))
 from darling_run import teardown  # noqa: E402
 
 SLEEP = "import sys, time; print(flush=True); time.sleep(60)"
+# Stands for one run's job: starts "name prefix" children (orphan: one whose own parent exits), then reaps on request.
+HOLDER = r"""
+import os, subprocess, sys
+sys.path.insert(0, sys.argv[1])
+from darling_run import teardown
+quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+child = "import time; time.sleep(60)"
+for kind, prefix in zip(sys.argv[2::2], sys.argv[3::2]):
+    env = dict(os.environ, DPREFIX=prefix)
+    if kind == "orphan":
+        teardown.adopt_orphans()
+        launcher = ("import subprocess, sys; print(subprocess.Popen(['mldr', '-c', sys.argv[1]], executable=sys.executable,"
+                    " stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)")
+        print(int(subprocess.run([sys.executable, "-c", launcher, child], env=env, capture_output=True).stdout))
+    else:
+        print(subprocess.Popen([kind, "-c", child], executable=sys.executable, env=env, **quiet).pid)
+print(flush=True)
+for line in sys.stdin:
+    teardown.reap_orphans()
+    print("reaped", flush=True)
+"""
 
 
 class TeardownTest(unittest.TestCase):
@@ -33,6 +54,8 @@ class TeardownTest(unittest.TestCase):
             p.kill()
             p.wait()
             p.stdout.close()
+            if p.stdin:
+                p.stdin.close()
 
     def start(self, name, *args, code=SLEEP, **kwargs):
         p = subprocess.Popen([name, "-c", code, *map(str, args)], executable=sys.executable,
@@ -44,23 +67,31 @@ class TeardownTest(unittest.TestCase):
     def pids(self, procs):
         return sorted(p.pid for p in procs)
 
-    def family(self, server_prefix, child_cwd, claims):
-        """A fake darlingserver on server_prefix with one mldr child working in child_cwd whose DPREFIX says claims."""
-        parent = ("import os, subprocess, sys, time; "
-                  "os.environ.pop('DPREFIX', None); sys.argv[3] != 'None' and os.environ.update(DPREFIX=sys.argv[3]); "
-                  "c = subprocess.Popen(['mldr', '-c', 'import time; print(1, flush=True); time.sleep(60)'], "
-                  f"executable={sys.executable!r}, cwd=sys.argv[2], stdout=subprocess.PIPE); c.stdout.readline(); "
-                  "print(c.pid, flush=True); time.sleep(60)")
-        server = subprocess.Popen(["darlingserver", "-c", parent, "unused", str(child_cwd), str(claims)], executable=sys.executable,
-                                  stdout=subprocess.PIPE, env=dict(os.environ, DPREFIX=str(server_prefix)))
-        self.procs.append(server)
-        child = int(server.stdout.readline())
-        self.addCleanup(self.kill_child, child)
-        return server, child
+    def hold(self, *kids):
+        """(job, child pids) for children given as (name, prefix)."""
+        job = subprocess.Popen([sys.executable, "-c", HOLDER, str(HERE.parents[1] / "tools"), *map(str, sum(kids, ()))],
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.procs.append(job)
+        children = []
+        while line := job.stdout.readline().strip():
+            children.append(int(line))
+            self.addCleanup(self.kill_child, int(line))
+        return job, children
 
     def kill_child(self, pid):
-        if str(self.root) in teardown._link(pid, "cwd"):
+        if teardown._argv(pid)[:1] in (("mldr",), ("darlingserver",)):
             os.kill(pid, 9)
+
+    def fake(self, job=None, server=None):
+        """The environment of the fake darling, its call log, and the pid its shutdown kills."""
+        log = self.root / "calls"
+        log.write_text("")
+        if server:
+            (self.slot / ".fake-server.pid").write_text(str(server))
+        return dict(os.environ, DPREFIX=str(self.slot), FAKE_DARLING_LOG=str(log)), log
+
+    def teardown(self, env, job):
+        return teardown.teardown(str(HERE / "fake_darling.py"), env, job.pid, grace=1.0)
 
     def test_server_match_is_exact_or_nested(self):
         by_argv = self.start("darlingserver", env=dict(os.environ, DPREFIX=str(self.slot)))
@@ -72,44 +103,35 @@ class TeardownTest(unittest.TestCase):
         self.assertEqual(len(teardown.find_servers(self.root / "link")), 2)
         self.assertEqual(teardown._server_prefix(by_argv.pid, ("darlingserver", str(self.other))), str(self.other))
 
-    def test_ownership_comes_from_the_server_then_dprefix_then_paths(self):
-        # The server a process descends from outweighs what its environment claims.
-        _, theirs = self.family(self.other, self.slot, claims=self.slot)
-        _, nested = self.family(self.slot / "sub", self.slot / "sub", claims=self.slot)
-        _, mine = self.family(self.slot, self.other, claims=self.other)
-        self.start("mldr", cwd=self.slot, env=dict(os.environ, DPREFIX=str(self.other)))
+    def test_only_what_the_job_started_is_owned_whatever_it_claims(self):
+        job, mine = self.hold(("darlingserver", self.slot), ("mldr", self.other), ("orphan", self.other))
+        claims = self.start("mldr", env=dict(os.environ, DPREFIX=str(self.slot)))
+        inside = self.start("mldr", cwd=self.slot)
+        self.start("mldr", env=dict(os.environ, DPREFIX=str(self.other)))
         self.start("bash", cwd=self.slot)
-        claimed = self.start("mldr", env=dict(os.environ, DPREFIX=str(self.slot)))
-        orphan = self.start("mldr", cwd=self.slot)  # nothing says whose it is
-        owned, unclear = teardown.find_processes(self.slot)
-        self.assertEqual({p.pid for p in owned if p.program == "mldr"}, {mine, claimed.pid})
-        self.assertEqual(self.pids(unclear), [orphan.pid])
-        seen = {(p.pid, p.start) for p in unclear}
-        self.assertIn(orphan.pid, self.pids(teardown.find_processes(self.slot, seen)[0]))
-        with mock.patch.object(teardown, "_env_prefix", return_value=None):  # an environment we may not read
-            owned, unclear = teardown.find_processes(self.slot)
-        self.assertEqual(owned, [])
-        self.assertIn(orphan.pid, self.pids(unclear))
+        owned, unclear = teardown.find_processes(self.slot, job.pid)
+        self.assertEqual(self.pids(owned), sorted(mine))
+        self.assertEqual(self.pids(unclear), sorted([claims.pid, inside.pid]))
+        with mock.patch("builtins.open", side_effect=PermissionError):  # an environment we may not read
+            self.assertIsNone(teardown._env_prefix(claims.pid))
 
-    def test_a_lost_or_changed_ancestor_is_never_owned(self):
-        server, child = self.family(self.other, self.slot, claims=self.slot)
-        real = teardown.parent_of
-        with mock.patch.object(teardown, "parent_of", lambda pid: None if pid == server.pid else real(pid)):
-            owned, unclear = teardown.find_processes(self.slot)
-        self.assertEqual((owned, self.pids(unclear)), ([], [child]))
-        answers = iter([server.pid, 1])  # adopted by init between the climb and the check
-        _, mine = self.family(self.slot, self.slot, claims=self.slot)
-        adopted = lambda pid: next(answers, 1) if pid == mine else real(pid)
-        with mock.patch.object(teardown, "parent_of", adopted):
-            self.assertIsNone(teardown._owner(mine))
+    def test_an_adopted_zombie_is_reaped(self):
+        job, (orphan,) = self.hold(("orphan", self.slot))
+        self.assertEqual(teardown.parent_of(orphan), job.pid)
+        os.kill(orphan, 9)
+        time.sleep(0.2)
+        job.stdin.write(b"\n")
+        job.stdin.flush()
+        self.assertEqual(job.stdout.readline(), b"reaped\n")
+        self.assertFalse(Path(f"/proc/{orphan}").exists())
 
-    def test_teardown_keeps_what_it_proved_before_the_server_went(self):
-        server, child = self.family(self.slot, self.other, claims=None)
-        darling = self.root / "darling"
-        darling.write_text(f"#!/bin/sh\nkill -9 {server.pid}\nsleep 0.3\n")
-        darling.chmod(0o755)
-        got = teardown.teardown(str(darling), dict(os.environ, DPREFIX=str(self.slot)), grace=1.0)
-        self.assertEqual((got["leftovers"], got["survivors"]), ([child], []))
+    def test_a_link_that_changes_while_climbing_is_not_ours(self):
+        job, (child,) = self.hold(("mldr", self.slot))
+        self.assertTrue(teardown.descends(child, job.pid))
+        real, answers = teardown.parent_of, iter([job.pid, 1])
+        with mock.patch.object(teardown, "parent_of", lambda pid: next(answers) if pid == child else real(pid)):
+            self.assertFalse(teardown.descends(child, job.pid))
+        self.assertFalse(teardown.descends(job.pid, child))
 
     def test_own_ancestors_are_never_listed(self):
         look = ("import subprocess, sys; print(flush=True); "
@@ -123,29 +145,48 @@ class TeardownTest(unittest.TestCase):
         server.stdout.readline()
         self.assertEqual(server.stdout.readline(), b"0\n")
 
-    def test_stop_escalates_and_rechecks_start_time(self):
-        env = dict(os.environ, DPREFIX=str(self.slot))
-        stubborn = self.start("mldr", env=env, code="import signal, time; "
+    def test_stop_escalates_and_rechecks_identity(self):
+        job = self.start(sys.executable)
+        job_pid = os.getpid()
+        stubborn = self.start("mldr", code="import signal, time; "
                               "signal.signal(signal.SIGTERM, signal.SIG_IGN); print(flush=True); time.sleep(60)")
-        polite = self.start("mldr", env=env)
-        found = teardown.find_processes(self.slot)[0]
+        polite = self.start("mldr")
+        found = [teardown.Proc(p.pid, teardown._start_time(p.pid), "mldr", ()) for p in (stubborn, polite)]
         stale = [teardown.Proc(p.pid, p.start - 1, p.program, p.argv) for p in found]
-        self.assertEqual(teardown.stop_processes(stale, grace=0.2), [])
+        self.assertEqual(teardown.stop_processes(stale, job_pid, grace=0.2), [])
+        teardown.stop_processes(found, job.pid, grace=0.2)  # not below that job
         time.sleep(0.2)
         self.assertEqual((stubborn.poll(), polite.poll()), (None, None))
-        self.assertEqual(teardown.stop_processes(found, grace=0.5), [])
+        self.assertEqual(teardown.stop_processes(found, job_pid, grace=0.5), [])
         self.assertEqual((stubborn.wait(5), polite.wait(5)), (-9, -15))
 
-    def test_teardown_shuts_down_then_stops_leftovers(self):
-        mine = self.start("mldr", env=dict(os.environ, DPREFIX=str(self.slot)))
+    def test_teardown_shuts_down_our_server_then_stops_leftovers(self):
+        job, (server, child) = self.hold(("darlingserver", self.slot), ("mldr", self.slot))
         neighbour = self.start("mldr", env=dict(os.environ, DPREFIX=str(self.other)))
-        log = self.root / "calls"
-        env = dict(os.environ, DPREFIX=str(self.slot), FAKE_DARLING_LOG=str(log))
-        got = teardown.teardown(str(HERE / "fake_darling.py"), env, grace=1.0)
+        env, log = self.fake(server=server)
+        got = self.teardown(env, job)
         self.assertEqual(log.read_text(), "shutdown\n")
-        self.assertEqual(got, {"shutdown_rc": 0, "shutdown_output": "", "leftovers": [mine.pid], "survivors": [], "unclear": []})
-        self.assertIsNotNone(mine.wait(5))
+        self.assertEqual((got["shutdown_rc"], got["left_alone"], got["survivors"], got["unclear"]), (0, None, [], []))
+        self.assertIn(child, got["leftovers"])
         self.assertIsNone(neighbour.poll())
+
+    def test_teardown_leaves_a_slot_with_a_foreign_server_alone(self):
+        job, (mine,) = self.hold(("mldr", self.slot))  # no server of ours was ever seen
+        newcomer = self.start("darlingserver", env=dict(os.environ, DPREFIX=str(self.slot)))
+        env, log = self.fake(server=newcomer.pid)
+        got = self.teardown(env, job)
+        self.assertEqual((log.read_text(), got["shutdown_rc"], got["leftovers"]), ("", None, [mine]))
+        self.assertIn(f"pid {newcomer.pid}", got["left_alone"])
+        self.assertEqual((got["survivors"], got["unclear"]), ([mine], [newcomer.pid]))
+        time.sleep(0.2)
+        self.assertIsNone(newcomer.poll())
+        self.assertTrue(teardown._argv(mine))
+
+    def test_without_any_server_no_shutdown_is_asked(self):
+        job, (mine,) = self.hold(("mldr", self.slot))
+        env, log = self.fake()
+        got = self.teardown(env, job)
+        self.assertEqual((log.read_text(), got["left_alone"], got["leftovers"], got["survivors"]), ("", None, [mine], []))
 
     def test_shutdown_timeout(self):
         slow = self.root / "slow"

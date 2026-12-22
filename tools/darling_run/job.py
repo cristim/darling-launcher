@@ -36,10 +36,14 @@ def _gate_chain(supervisor):
 
 
 class Gate:
-    """The gate holds the slot's locks: once any process of it is gone, another job may take the slot."""
+    """The gate holds the slot's locks: once any process of it is gone, another job may take the slot. why is what to
+    report then; a supervisor that died first breaks the chain too, and that is not the gate's doing."""
 
     def __init__(self, supervisor):
         chain = _gate_chain(supervisor)
+        self.why = "the gate is gone and its locks with it"
+        if chain is None and teardown.parent_of(supervisor) is None:
+            self.why = "the supervisor died before the job started"
         self.lost, self.fds = chain is None, []
         for pid in chain or ():
             try:
@@ -67,7 +71,7 @@ class Job:
     def _stop(self):
         """(reason, the state the run ends in), or None to go on."""
         if self.gate and self.gate.gone():
-            return "the gate is gone and its locks with it", "failed"
+            return self.gate.why, "failed"
         if self.signal:
             return f"stopped by signal {self.signal}", "cancelled"
         return ("cancelled", "cancelled") if self.run_dir.cancelled() else None
@@ -86,6 +90,7 @@ class Job:
     def run(self):
         self._save()
         try:
+            teardown.adopt_orphans()
             self._arms()
         except Exception as error:
             traceback.print_exc()
@@ -203,7 +208,8 @@ class Job:
             if guest.poll() is None:
                 os.killpg(guest.pid, signal.SIGKILL)
             guest.wait()
-            self.state["teardown"].append({"arm": arm["name"], **teardown.teardown(self.darling, env)})
+            self.state["teardown"].append({"arm": arm["name"], **teardown.teardown(self.darling, env, os.getpid())})
+            teardown.reap_orphans()
         records = spec.read_records(out, [app["id"] for app in apps])
         stop = self._stop()
         why = stop[0] if stop else ("overall timeout" if timed_out else "headless compositor died" if broken

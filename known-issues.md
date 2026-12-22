@@ -27,5 +27,6 @@
   partial or failed and does not tear down outside the gate, and the next run refuses that dprefix until `darling shutdown` has been
   run for it.
 - An `expect` time limit uses SIGALRM, so `verdict.evaluate` works only in a main thread.
-- If a slot's `darlingserver` dies before teardown, its orphaned processes without `DPREFIX` cannot
-  be proven ours: teardown lists them as `unclear` and leaves them running.
+- A run can lose its slot (gate killed) between teardown checking the server and `darling shutdown`
+  acting on the prefix; a server another run starts in that instant would be shut down. A run
+  whose own server is gone may likewise have joined a newcomer's with `darling shell`.
