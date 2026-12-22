@@ -11,6 +11,8 @@ import re
 import stat
 import tempfile
 
+from . import manifest
+
 PARTS = ("libexec/darling/private/etc", "bin/darling", "bin/darlingserver")
 # Only a launcher that has `darling status` holds this string. An older one must not be run: it takes `status` for a
 # guest command.
@@ -76,6 +78,48 @@ def check(dirs, launcher):
                       "without running it. Use a nightly dated 2026-12-18 or later.")
 
 
+def manifest_digest(data, nightly):
+    """The manifest digest in the receipt of nightly; empty for one installed before there were manifests."""
+    try:
+        with manifest.open_regular(os.path.join(data, "runtimes", nightly, "nightly-receipt.json")) as handle:
+            content = handle.read((1 << 20) + 1)
+    except FileNotFoundError:
+        return ""
+    except OSError as error:
+        raise Refused(f"nightly-receipt.json cannot be read: {error.strerror}")
+    try:
+        receipt = json.loads(content) if len(content) <= 1 << 20 else None
+    except (ValueError, RecursionError):
+        receipt = None
+    if not isinstance(receipt, dict):
+        raise Refused("nightly-receipt.json is damaged")
+    digest = receipt.get("manifest_sha256")
+    return digest if isinstance(digest, str) else ""
+
+
+def check_files(dirs, launcher, stop=lambda: False):
+    """Compares a nightly's files with its manifest before a start, as changedFiles does. None for another runtime, else
+    "checked" or "no_manifest"; raises Refused when they differ, cannot be told, or stop() ended the comparison."""
+    nightly, data = locate(dirs, launcher)
+    if not nightly:
+        return None
+    runtimes = os.path.join(data, "runtimes")
+    refused = f"Nothing was started: the files of the Darling nightly {nightly}"
+    way_out = (f"move {runtimes}/{nightly} out of {runtimes} and install {nightly} again. "
+               "Your prefix and its record stay valid.")
+    try:
+        digest = manifest_digest(data, nightly)
+    except Refused as error:
+        raise Refused(f"{refused} cannot be checked: {error}. To go on, {way_out}")
+    if not digest:
+        return "no_manifest"
+    difference = manifest.changes(os.path.join(runtimes, nightly, "opt/darling/libexec/darling"),
+                                  os.path.join(runtimes, nightly + ".manifest"), digest, stop)
+    if difference:
+        raise Refused(f"{refused} are not those that were installed: {difference}. Undo the change, or {way_out}")
+    return "checked"
+
+
 def _record_path(data, prefix):
     return Path(data) / "prefix-records" / (hashlib.sha256(os.fsencode(os.path.realpath(prefix))).hexdigest() + ".json")
 
@@ -127,17 +171,10 @@ def _record_content(path, data, nightly, prefix, launcher):
         content = {}
     if not isinstance(content, dict):
         content = {}
-    digest = ""
-    if nightly:
-        try:
-            receipt = json.loads(Path(data, "runtimes", nightly, "nightly-receipt.json").read_bytes()[:1 << 20])
-        except FileNotFoundError:
-            receipt = {}
-        except (ValueError, RecursionError):
-            receipt = None
-        if not isinstance(receipt, dict):
-            raise Refused(f"cannot record the file manifest of {nightly}: nightly-receipt.json is damaged")
-        digest = receipt.get("manifest_sha256")
+    try:
+        digest = manifest_digest(data, nightly) if nightly else ""
+    except Refused as error:
+        raise Refused(f"cannot record the file manifest of {nightly}: {error}")
     if digest:
         content["runtime_manifest"] = digest
     elif content.get("launcher") != launcher:
