@@ -91,6 +91,7 @@ QJsonObject record(const QString &prefix) {
     return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
 }
 QString recordedLauncher(const QString &prefix) { return record(prefix).value("launcher").toString(); }
+bool hasRecord(const QString &prefix) { return QFileInfo::exists(recordPath(prefix)); }
 
 bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error) {
     QByteArray data;
@@ -109,7 +110,7 @@ PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
     // A missing, empty or never initialized prefix has nothing to update, whatever is recorded.
     if (!PrefixState::initialized(prefix)) return {};
     const auto version = [](const QString &runtime) { return id(runtime).isEmpty() ? runtime : id(runtime); };
-    const bool recorded = QFileInfo::exists(recordPath(prefix));
+    const bool recorded = hasRecord(prefix);
     const QString last = recordedLauncher(prefix);
     if (!last.isEmpty())
         return last == launcher || (id(last).isEmpty() && id(launcher).isEmpty()) ? PrefixUpdate{} : PrefixUpdate{version(last), version(launcher)};

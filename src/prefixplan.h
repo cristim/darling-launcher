@@ -5,6 +5,7 @@
 #include <QHash>
 #include <unistd.h>
 #include <array>
+#include <functional>
 
 // The dry run of a prefix update: what of a prefix would be moved away as an old copy of Darling's own files, what
 // stays and what blocks the update. Nothing here writes.
@@ -30,6 +31,7 @@ struct Imports {
 };
 struct Result {
     QVector<Item> blocking, moves, kept;
+    // In entries, a whole tree with all of its own, as are counts: scanned = moved + blocking + kept.
     qint64 scanned = 0, keptCount = 0, held = 0;
     qint64 keptOmitted = 0; // kept entries that would be listed and are beyond the limit
     std::array<qint64, kRules + 1> counts{}; // by rule
@@ -65,9 +67,11 @@ struct Request {
     qint64 minFreeBytes = qint64(256) << 20;
     uint uid = ::getuid();
     PrefixState::ProcFs *procFs = nullptr;
+    std::function<void(bool scanned)> atScan; // before and after the prefix is scanned
 };
 struct Plan {
     QString from, to;
+    QString record; // what the record holds when that is no nightly; empty when it names one or there is none
     bool markersReadable = false;
     Result result;
 };
