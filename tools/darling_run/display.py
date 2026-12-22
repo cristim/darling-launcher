@@ -1,4 +1,5 @@
-"""A private headless sway for one run: window list and screenshots."""
+"""A private headless sway, and for X11 apps a private Xvfb, for one run: window list and screenshots."""
+import contextlib
 import json
 import os
 import shutil
@@ -7,9 +8,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from .evidence import clean
+from .evidence import _open_guest, clean
 
 TOOLS = ("sway", "swaymsg", "grim")
+X11_TOOLS = ("Xvfb", "xwininfo", "xprop", "import")
+X_TMP = "/tmp"  # where X servers keep their locks and sockets
+FIRST_NUMBER, NUMBERS = 200, 50
 START_TIMEOUT = 10.0
 CALL_TIMEOUT = 15.0
 
@@ -18,22 +22,63 @@ class DisplayError(Exception):
     pass
 
 
-class HeadlessDisplay:
-    """Context manager. size is "WxH"; sway's config and log go to log_dir."""
+def require_tools(tools):
+    missing = [t for t in tools if not shutil.which(t)]
+    if missing:
+        raise DisplayError(f"missing tool: {', '.join(missing)}")
+
+
+def _call(argv, env):
+    try:
+        return subprocess.run(argv, env=env, capture_output=True, timeout=CALL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _end(proc, *steps):
+    """Takes each step and gives proc 2 s to end; True when it took the last one."""
+    for step in steps:
+        step()
+        try:
+            proc.wait(2)
+            return step == steps[-1]
+        except subprocess.TimeoutExpired:
+            pass
+    return True
+
+
+class _Display:
+    """What a watched display has in common. size is "WxH"; the server's files go to log_dir."""
 
     def __init__(self, log_dir, size):
         width, _, height = size.partition("x")
         if not (width.isdigit() and height.isdigit()):
             raise DisplayError(f"bad display size: {size!r}")
         self.log_dir, self.size = Path(log_dir), size
-        self.runtime_dir = self.wayland_display = None
-        self._sock = self._proc = None
+        self._proc = None
         self._seen = set()
 
+    def __exit__(self, *exc):
+        self.stop()
+
+    def alive(self):
+        return self._proc is not None and self._proc.poll() is None
+
+    def watch_app(self, shot_prefix, late_after):
+        """Call when an app starts; windows seen for earlier apps are not its own."""
+        return AppWatch(self, str(shot_prefix), late_after, set(self._seen))
+
+
+class HeadlessDisplay(_Display):
+    """Context manager for sway."""
+
+    def __init__(self, log_dir, size):
+        super().__init__(log_dir, size)
+        self.runtime_dir = self.wayland_display = None
+        self._sock = None
+
     def __enter__(self):
-        missing = [t for t in TOOLS if not shutil.which(t)]
-        if missing:
-            raise DisplayError(f"missing tool: {', '.join(missing)}")
+        require_tools(TOOLS)
         conf = self.log_dir / "sway.conf"
         conf.write_text(f"output HEADLESS-1 resolution {self.size}\n")
         # Short on purpose: unix socket paths are limited to about 100 bytes.
@@ -51,12 +96,6 @@ class HeadlessDisplay:
             raise
         return self
 
-    def __exit__(self, *exc):
-        self.stop()
-
-    def alive(self):
-        return self._proc is not None and self._proc.poll() is None
-
     def _wait_for_sockets(self):
         deadline = time.monotonic() + START_TIMEOUT
         run = Path(self.runtime_dir)
@@ -70,11 +109,7 @@ class HeadlessDisplay:
         raise DisplayError(f"headless sway did not start, see {self.log_dir / 'sway.log'}")
 
     def _run(self, argv):
-        env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime_dir, WAYLAND_DISPLAY=self.wayland_display)
-        try:
-            return subprocess.run(argv, env=env, capture_output=True, timeout=CALL_TIMEOUT)
-        except subprocess.TimeoutExpired:
-            return None
+        return _call(argv, dict(os.environ, XDG_RUNTIME_DIR=self.runtime_dir, WAYLAND_DISPLAY=self.wayland_display))
 
     def windows(self):
         """{sway id: {"title", "app_id"}}, or None when the query failed."""
@@ -94,24 +129,77 @@ class HeadlessDisplay:
         done = self._run(["grim", str(path)])
         return str(path) if done is not None and done.returncode == 0 else None
 
-    def watch_app(self, shot_prefix, late_after):
-        """Call when an app starts; windows seen for earlier apps are not its own."""
-        return AppWatch(self, str(shot_prefix), late_after, set(self._seen))
-
     def stop(self):
         if self._proc:
-            if self._sock and self._proc.poll() is None:
-                self._run(["swaymsg", "-s", self._sock, "exit"])
-            for end in (lambda: None, self._proc.terminate, self._proc.kill):
-                end()
-                try:
-                    self._proc.wait(2)
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
+            ask = lambda: self._sock and self._proc.poll() is None and self._run(["swaymsg", "-s", self._sock, "exit"])
+            _end(self._proc, ask, self._proc.terminate, self._proc.kill)
             self._proc = self._sock = None
         if self.runtime_dir:
             shutil.rmtree(self.runtime_dir, ignore_errors=True)
+
+
+def _x_files(number):
+    """The lock and socket of display :number, and the name a server may hold while making the socket."""
+    socket = f"{X_TMP}/.X11-unix/X{number}"
+    return f"{X_TMP}/.X{number}-lock", socket, socket + "_"
+
+
+def _owner(lock):
+    """The pid an X lock names, or None."""
+    try:
+        with _open_guest(lock) as f:
+            return int(f.read(32))
+    except (OSError, ValueError):
+        return None
+
+
+class XvfbDisplay(_Display):
+    """Context manager for a private Xvfb on the first free display from :200. It takes no cookie, so any user of
+    this computer can connect."""
+
+    def __init__(self, log_dir, size):
+        super().__init__(log_dir, size)
+        self.display = self._number = None
+
+    def __enter__(self):
+        log_path = self.log_dir / "xvfb.log"
+        try:
+            with open(log_path, "wb") as log:
+                for number in range(FIRST_NUMBER, FIRST_NUMBER + NUMBERS):
+                    # Whatever is there may be another server's: it is left alone.
+                    if not any(map(os.path.lexists, _x_files(number))) and self._start(number, log):
+                        return self
+            raise DisplayError(f"no private X server started, see {log_path}")
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self, number, log):
+        """False when Xvfb exited, so that the next number may be tried."""
+        # Never -displayfd: with it Xvfb ignores a live lock and replaces the socket of a running server.
+        self._number = number
+        self._proc = subprocess.Popen(["Xvfb", f":{number}", "-screen", "0", f"{self.size}x24", "-nolisten", "tcp"],
+                                      stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+        lock, socket, _ = _x_files(number)
+        deadline = time.monotonic() + START_TIMEOUT
+        while self._proc.poll() is None:
+            if _owner(lock) == self._proc.pid and os.path.exists(socket):
+                self.display = f":{number}"
+                return True
+            if time.monotonic() > deadline:
+                raise DisplayError(f"Xvfb :{number} did not get ready, see {self.log_dir / 'xvfb.log'}")
+            time.sleep(0.05)
+        return False
+
+    def stop(self):
+        proc, self._proc = self._proc, None
+        # A killed server leaves its files behind. They are ours only while the lock still names our reaped process.
+        if proc and _end(proc, proc.terminate, proc.kill) and proc.returncode is not None:
+            lock, socket, _ = _x_files(self._number)
+            if _owner(lock) == proc.pid:
+                for path in (socket, lock):
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(path)
 
 
 class AppWatch:
