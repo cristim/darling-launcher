@@ -117,6 +117,10 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
         return outcome("crashed", f"{found.child_crashes.count} child process(es) crashed")
     if any(arm["prepend"].values()) and not any("path" in entry for entry in expected_loaded):
         return outcome("unverified", "prepend without an expect_loaded path: nothing shows the override was loaded")
+    # classify() saw every expected path loaded; one of them has to be the app's own, or the arm's copy may stand in.
+    own = [path for paths_ in app.get("prepend", {}).values() for path in paths_]
+    if own and not any(paths.resolve_within(e["path"], own) for e in expected_loaded if "path" in e):
+        return outcome("unverified", "the app's own prepend: no loaded expect_loaded path lies in it")
     if not expect:
         return outcome("exited")
     if found.verdict.get("require_undecided"):

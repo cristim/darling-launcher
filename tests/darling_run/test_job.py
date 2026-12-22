@@ -167,6 +167,28 @@ class PerAppTest(Fixture):
         self.assertNotIn("rc", apps["bad"])
         self.assertEqual(state["state"], "invalid")
 
+    def test_an_apps_own_prepend_needs_a_loaded_path_of_its_own(self):
+        over = self.top + "/over/"
+        # "stage2" starts with "stage" as a string only.
+        for name in ("stage", "stage2"):
+            os.makedirs(over + name)
+            Path(over + name + "/Foo.dylib").write_text(name)
+        os.symlink(over + "stage2/Foo.dylib", over + "stage/Link.dylib")
+
+        def app(name, prepend, expected, loaded):
+            return (name, f'echo "dyld: loaded: {paths.GUEST_ROOT}{loaded}"',
+                    {"prepend": prepend, "expect_loaded": [{"name": os.path.basename(expected), "path": expected}]})
+
+        mine, theirs = over + "stage/Foo.dylib", over + "stage2/Foo.dylib"
+        own = {"library": [over + "stage"]}
+        _, _, apps = self.run_job([app("arms", own, theirs, theirs), app("mine", own, mine, mine),
+                                   app("insert", {"insert": [mine]}, mine, mine),
+                                   app("link", own, over + "stage/Link.dylib", theirs)],
+                                  arms=[{"name": "a", "prepend": {"library": [over + "stage2"]}}])
+        self.assertEqual({k: v["status"] for k, v in apps.items()},
+                         {"arms": "unverified", "mine": "exited", "insert": "exited", "link": "unverified"})
+        self.assertIn("own prepend", apps["arms"]["reason"])
+
     def test_a_session_with_no_app_left_is_not_started(self):
         os.makedirs(self.top + "/over/fw/d")
         raw = self.raw([("gone", "true", {"prepend": {"framework": [self.top + "/over/fw"]}}), ("ok", "true", {})],
