@@ -182,15 +182,26 @@ QString PipelineWorkspace::close(QString *closedPath) const {
     // A finished run is renamed to a random name in the unlistable base and set to mode 000, so a path an agent
     // saw earlier (its brief, the launcher log) no longer leads to it. Same-uid agents can still chmod a path they know.
     const QString target = root + ".closed-" + QUuid::createUuid().toString(QUuid::Id128);
-    if (::rename(local(root).constData(), local(target).constData()) != 0) return "cannot close " + root + ": " + sysError();
+    // Held before the rename, so the mode change reaches the run folder and nothing a link names.
+    const int fd = openPath(root);
+    if (fd < 0 || ::rename(local(root).constData(), local(target).constData()) != 0) {
+        const QString error = "cannot close " + root + ": " + sysError();
+        if (fd >= 0) ::close(fd);
+        return error;
+    }
     if (closedPath) *closedPath = target;
-    return ::chmod(local(target).constData(), 0) == 0 ? QString() : "cannot close " + target + ": " + sysError();
+    const QString error = chmodFd(fd, 0) ? QString() : "cannot close " + target + ": " + sysError();
+    ::close(fd);
+    return error;
 }
 QString PipelineWorkspace::defaultBase() { return LauncherDiscovery::dataRoot() + "/missing-symbol"; }
 PipelineWorkspace PipelineWorkspace::create(const QString &base, QString *error) {
     PipelineWorkspace ws;
     // The base folder is never listable (0300), so a stage agent cannot find other runs' folders.
-    if (!QDir().mkpath(base) || ::chmod(local(base).constData(), BaseMode) != 0) { *error = "cannot create " + base; return ws; }
+    const int baseFd = QDir().mkpath(base) ? openPath(base) : -1;
+    const bool unlisted = baseFd >= 0 && chmodFd(baseFd, BaseMode);
+    if (baseFd >= 0) ::close(baseFd);
+    if (!unlisted) { *error = "cannot create " + base; return ws; }
     const QString id = QUuid::createUuid().toString(QUuid::WithoutBraces), root = base + '/' + id;
     if (::mkdir(local(root).constData(), 0700) != 0) { *error = "cannot create " + root + ": " + sysError(); return ws; }
     const int fd = openDir(root);

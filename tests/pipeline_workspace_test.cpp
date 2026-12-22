@@ -205,6 +205,23 @@ private slots:
         put(ws.stageDir("impl") + "/a", brief); put(ws.stageDir("impl") + "/b", rejected); put(ws.stageDir("impl") + "/.tmp/c", library);
         QVERIFY(!ws.firewall("impl", {}).join('\n').contains("copy of research material"));
     }
+    void createAndCloseNeverChmodThroughALink_data() { QTest::addColumn<bool>("closing"); QTest::newRow("create") << false; QTest::newRow("close") << true; }
+    void createAndCloseNeverChmodThroughALink() {
+        QFETCH(bool, closing);
+        const QByteArray outside = QFile::encodeName(temp->path() + "/outside");
+        QCOMPARE(::mkdir(outside.constData(), 0500), 0);
+        QString error, closed;
+        if (closing) {
+            const auto ws = make(); const QByteArray root = QFile::encodeName(ws.root);
+            QCOMPARE(::rename(root.constData(), (root + ".old").constData()), 0); QCOMPARE(::symlink(outside.constData(), root.constData()), 0);
+            QVERIFY(!ws.close(&closed).isEmpty());
+        } else {
+            QCOMPARE(::symlink(outside.constData(), QFile::encodeName(base).constData()), 0);
+            QVERIFY(!PipelineWorkspace::create(base, &error).valid());
+        }
+        QCOMPARE(mode(QFile::decodeName(outside)), 0500u);
+        ::chmod(outside.constData(), 0700);
+    }
     void binaryCopiedFromResearchScratchIsCaught_data() {
         QTest::addColumn<QByteArray>("data"); QTest::addColumn<QString>("copy");
         const QByteArray macho("\xcf\xfa\xed\xfe\x0c\x00\x00\x01", 8), elf("\x7f" "ELF\0\0", 6);
