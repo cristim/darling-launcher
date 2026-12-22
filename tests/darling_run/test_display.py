@@ -119,6 +119,25 @@ class DisplayTest(unittest.TestCase):
             self.assertFalse(LogText(str(log), "néedle").look())
             self.assertTrue(LogText(str(log), "néedle").search())
 
+    def test_at_most_64_mib_of_a_log_are_read_over_all_looks_and_the_last_read(self):
+        log = self.dir / "log"
+        log.write_bytes(b"")
+        os.truncate(log, 1 << 30)  # sparse
+        with open(log, "r+b") as f:
+            f.seek((64 << 20) - 6)
+            f.write(b"inside")
+            f.write(b"beyond")
+        inside, beyond = LogText(str(log), "inside"), LogText(str(log), "beyond")
+        for text in (inside, beyond):
+            self.assertFalse(text.look())  # a look reads 1 MiB
+        self.assertIs(inside.search(), True)
+        self.assertIsNone(beyond.search())
+        self.assertEqual((beyond._read, beyond._offset), (64 << 20, 64 << 20))
+        self.assertIsNone(beyond.search())
+        self.assertFalse(beyond.look())
+        os.truncate(log, 64 << 20)  # all of it read: known again
+        self.assertIs(beyond.search(), False)
+
     def test_windows_late_are_the_ones_open_then(self):
         with HeadlessDisplay(self.dir, "8x8") as display:
             self.tree.write_text(tree((10, "old")))

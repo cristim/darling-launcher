@@ -96,8 +96,10 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
         result["stderr"] = stderr
     if "screenshot_on" in app:
         # Read once more now that the app has ended, so that "not said" differs from "said too late for a screenshot".
-        result["screenshot_on_seen"] = bool(watch and watch.marker_seen) or any(
-            display.LogText(path, app["screenshot_on"]).search() for path in (log, stderr) if path)
+        # The watch's readers go on where they were, so that the read limit counts everything.
+        logs = watch.logs if watch else [display.LogText(path, app["screenshot_on"]) for path in (log, stderr) if path]
+        found = [True] if watch and watch.marker_seen else [reader.search() for reader in logs]
+        result["screenshot_on_seen"] = True if True in found else None if None in found else False
 
     def outcome(status, reason=None):
         # Only a run that reached a verdict can have met or missed an expectation.

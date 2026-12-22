@@ -143,6 +143,16 @@ class JobX11Test(test_job.Fixture):
         self.assertEqual([apps[k]["first_window"] and apps[k]["first_window"]["title"] for k in ("first", "later")],
                          ["one", "one"], state)
 
+    def test_a_text_not_found_within_the_read_limit_is_not_known(self):
+        say = {"screenshot_on": "now then", "display": "x11"}
+        with patch.object(display, "MAX_READ", 16):
+            state, apps = self.run_job([
+                ("far", "printf '%040d now then' 0; sleep 2", say),
+                ("quick", "printf '%040d now then' 0", say),
+                ("near", "echo 'now then'; sleep 2", say)])
+        self.assertEqual([apps[k]["screenshot_on_seen"] for k in ("far", "quick", "near")], [None, None, True], state)
+        self.assertIsNone(apps["far"]["screenshots"]["marker"])
+
     def test_a_window_a_left_behind_process_opens_between_two_apps_is_not_the_next_apps(self):
         windows, one = f"{self.x}/windows", json.dumps({"0x10": ["IsViewable", 5, 5, "left behind"]})
         # The guest script waits 2 s between two apps: the child opens its window then.

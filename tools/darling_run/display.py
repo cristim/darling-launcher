@@ -24,6 +24,7 @@ MAX_WINDOWS = 256
 # What xwininfo and xprop say of a window that is not there (any more).
 GONE = re.compile(rb"No such window|Bad ?Window|Bad ?Drawable")
 MAX_LOOK = 1 << 20  # of a log, per look for an app's text
+MAX_READ = 64 << 20  # of a log, over all looks for an app's text
 
 
 class DisplayError(Exception):
@@ -331,6 +332,7 @@ class LogText:
     def __init__(self, path, text):
         self._path, self._needle = path, text.encode("utf-8", "surrogatepass")
         self._offset, self._tail = 0, b""
+        self._read = 0
 
     def look(self):
         try:
@@ -338,21 +340,24 @@ class LogText:
                 if os.fstat(f.fileno()).st_size < self._offset:  # truncated or replaced: from the start again
                     self._offset, self._tail = 0, b""
                 f.seek(self._offset)
-                data = f.read(MAX_LOOK)
+                data = f.read(min(MAX_LOOK, MAX_READ - self._read))
         except OSError:
             return False
         self._offset += len(data)
+        self._read += len(data)
         window = self._tail + data
         self._tail = window[max(len(window) - len(self._needle) + 1, 0):]  # the text may be split over two looks
         return self._needle in window
 
     def search(self):
-        """Looks on to the end of the file as long as it is now."""
+        """Looks on to the end of the file as long as it is now. None: MAX_READ came first, so it is not known."""
         try:
             size = os.lstat(self._path).st_size
         except OSError:
             return False
-        return any(self.look() for _ in range(size // MAX_LOOK + 1))
+        if any(self.look() for _ in range(min(size, MAX_READ) // MAX_LOOK + 1)):
+            return True
+        return None if self._read >= MAX_READ and self._offset < size else False
 
 
 class AppWatch:
@@ -364,7 +369,7 @@ class AppWatch:
         self.windows = []
         self.windows_late = None  # all open when the late screenshot was due
         self.screenshots = {"first": None, "late": None, "marker": None}
-        self._logs, self.marker_seen = logs, False
+        self.logs, self.marker_seen = logs, False
         self._tried_late = self.skip_tick = False
 
     def tick(self):
@@ -387,6 +392,6 @@ class AppWatch:
             self._tried_late = True
             self.windows_late = None if current is None else list(current.values())[:MAX_WINDOWS]
             self.screenshots["late"] = self._display.screenshot(self._prefix + ".late.png")
-        if not self.marker_seen and any(log.look() for log in self._logs):
+        if not self.marker_seen and any(log.look() for log in self.logs):
             self.marker_seen = True
             self.screenshots["marker"] = self._display.screenshot(self._prefix + ".marker.png")
