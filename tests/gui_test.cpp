@@ -20,6 +20,8 @@
 #include <QUrl>
 #include <QImage>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QMap>
 #include <QLineEdit>
 #include <QLabel>
 #include <QListWidget>
@@ -811,6 +813,12 @@ private slots:
         QVERIFY(popup->findChild<QLabel *>("dependencySummary")->text().contains("libExample.dylib"));
         QVERIFY(!popup->findChild<QTextEdit *>("troubleshootingData")->isVisible()); popup->findChild<QPushButton *>("showDependencyDetails")->click();
         QVERIFY(popup->findChild<QTextEdit *>("troubleshootingData")->isVisible()); QVERIFY(popup->findChild<QTextEdit *>("troubleshootingData")->toPlainText().contains("Example"));
+        // BackgroundFix reads the report by these names; its own test starts from a copy written by hand.
+        const QJsonObject told = QJsonDocument::fromJson(popup->findChild<QTextEdit *>("troubleshootingData")->toPlainText().toUtf8()).object();
+        const QMap<QString, QString> wanted{{"bundle", "Applications/Test.app"}, {"executable", "Test"}, {"prefix", prefix}, {"launcher", fakePath},
+            {"missingLibrary", "/usr/lib/libExample.dylib"}, {"missingSymbol", missingLibrary ? QString() : QString("_Example")}};
+        for (auto it = wanted.begin(); it != wanted.end(); ++it)
+            QVERIFY2(told.value(it.key()).toString() == it.value() && told.contains(it.key()), qPrintable(it.key() + ": " + told.value(it.key()).toString()));
         QVERIFY(!popup->findChild<QCheckBox *>("importDependencyOption")->isChecked()); QVERIFY(!popup->findChild<QCheckBox *>("reportIssueOption")->isChecked()); QVERIFY(!popup->findChild<QCheckBox *>("aiFixOption")->isChecked());
         auto requestImport = [&] { if (auto *current = window.findChild<TroubleshootingDialog *>("troubleshootingDialog")) { current->findChild<QCheckBox *>("importDependencyOption")->setChecked(true); current->findChild<QPushButton *>("runDependencyActions")->click(); } };
         if (wrapperStaysRunning) {

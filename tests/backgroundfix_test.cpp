@@ -1,13 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "fixverify_fixture.h"
 #include "fixverifypanel.h"
-#include "nightlyruntime.h"
+#include "nightly_fixture.h"
+#include "prefixstate.h"
 #include "troubleshooting.h"
 #include <QCheckBox>
 #include <QDir>
+#include <QJsonArray>
+#include <QJsonDocument>
 #include <QLabel>
+#include <QLibraryInfo>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QProcess>
 #include <QPushButton>
+#include <QRegularExpression>
+#include <QResource>
 #include <QTextEdit>
 #include <QThreadPool>
 #include <QTemporaryDir>
@@ -26,7 +34,7 @@ def put(path, text, mode=0o644):
     with open(path, "w") as f: f.write(text)
     os.chmod(path, mode)
 if mode in ("done", "config", "pointer", "attributes"):
-    put("source/a.txt", "changed\n")
+    put("source/a.txt", json.load(open("TROUBLESHOOTING.json")).get("content", "changed\n"))
     put("proposal.json", json.dumps({"title": "fixture: repair\nNot verified\u202e", "body": "unproven"}))
 # Settings that would run a command of the agent's if git ran in this folder outside the sandbox.
 if mode in ("config", "pointer", "attributes"):
@@ -58,6 +66,16 @@ bool git(const QString &dir, const QStringList &args) {
     p.start("git", QStringList{"-c", "user.name=t", "-c", "user.email=t@example.invalid"} + args);
     return p.waitForFinished() && p.exitCode() == 0;
 }
+QByteArray gitSays(const QString &dir, const QStringList &args) {
+    QProcess p;
+    p.start("git", QStringList{"-C", dir} + args);
+    return p.waitForFinished() && p.exitCode() == 0 ? p.readAllStandardOutput().trimmed() : QByteArray();
+}
+}
+// Outside the namespace, as the resource macros require.
+static void embeddedBuildTool(bool registered) {
+    if (registered) { Q_INIT_RESOURCE(fixverify_tools); }
+    else { Q_CLEANUP_RESOURCE(fixverify_tools); }
 }
 
 class BackgroundFixTest : public QObject {
@@ -65,6 +83,35 @@ class BackgroundFixTest : public QObject {
     std::unique_ptr<QTemporaryDir> root;
     QString base, data;
     QByteArray path = qgetenv("PATH");
+    QString standIn; // the resource file that stands in for the embedded build tool while set
+    const QString procRoot = PrefixState::systemProcFs().procRoot;
+
+    // A component tree of the nightly <id> that pins darlinghq/fixture one commit behind the newest.
+    bool pin(const QString &id, QString *pinned) {
+        *pinned = QString::fromLatin1(gitSays(base + "/upstream", {"rev-parse", "HEAD"}));
+        const QString tree = data + "/component-trees/" + id;
+        return pinned->size() == 40 && put(base + "/upstream/later.txt", "two\n")
+            && git(base + "/upstream", {"add", "."}) && git(base + "/upstream", {"commit", "-qm", "later"})
+            && QDir().mkpath(tree + "/source") && QDir().mkpath(tree + "/build")
+            && put(tree + "/component-tree.json", "{\"commit\":\"0123456789" + QByteArray(30, 'a')
+                   + "\",\"repos\":{\"darlinghq/fixture\":{\"path\":\".\",\"sha\":\"" + pinned->toLatin1() + "\"}}}");
+    }
+    // BackgroundFix names no build tool, so the embedded one is replaced: of two resources at one path the one
+    // registered first wins. The tool deletes its own folder, so the fake records below the test's folder.
+    bool replaceBuildTool(const QString &folder) {
+        const QByteArray tool = "__file__ = '" + (folder + "/build.py").toUtf8() + "'\n" + kBuildTool;
+        if (!put(folder + "/tool.py", tool) || !put(folder + "/tool.qrc",
+                "<RCC><qresource prefix='/launcher/verify'><file alias='darling-verify-build.py'>tool.py</file></qresource></RCC>\n"))
+            return false;
+        if (QProcess::execute(QLibraryInfo::path(QLibraryInfo::LibraryExecutablesPath) + "/rcc",
+                              {"--binary", "-o", folder + "/tool.rcc", folder + "/tool.qrc"}) != 0) return false;
+        embeddedBuildTool(false);
+        if (!QResource::registerResource(folder + "/tool.rcc")) return false;
+        standIn = folder + "/tool.rcc";
+        embeddedBuildTool(true); // as the launcher does before it unpacks the tool
+        QFile unpacked(":/launcher/verify/darling-verify-build.py");
+        return unpacked.open(QIODevice::ReadOnly) && unpacked.readAll() == tool;
+    }
 private slots:
     void init() {
         // Not under /tmp: the sandbox mounts its own there.
@@ -73,6 +120,7 @@ private slots:
         base = QFileInfo(root->path()).canonicalFilePath();
         data = base + "/home/.darling-launcher";
         qputenv("HOME", (base + "/home").toUtf8());
+        qputenv("XDG_CONFIG_HOME", (base + "/home/.config").toUtf8());
         qputenv("XDG_RUNTIME_DIR", (base + "/runtime").toUtf8());
         QVERIFY(QDir().mkpath(base + "/runtime"));
         qputenv("PATH", (base + "/bin").toUtf8() + ":/usr/bin");
@@ -87,7 +135,13 @@ private slots:
         if (!off.isEmpty() && qEnvironmentVariableIsSet("LAUNCHER_SKIP_BWRAP_TESTS")) QSKIP(qPrintable(off));
         QVERIFY2(off.isEmpty(), qPrintable(off));
     }
-    void cleanup() { QThreadPool::globalInstance()->waitForDone(); qputenv("PATH", path); } // a queued search must not find the real gh
+    void cleanup() {
+        QThreadPool::globalInstance()->waitForDone(); qputenv("PATH", path); // a queued search must not find the real gh
+        PrefixState::systemProcFs().procRoot = procRoot;
+        if (!standIn.isEmpty()) QResource::unregisterResource(standIn);
+        standIn.clear();
+        embeddedBuildTool(true);
+    }
 
     void eachEndingHasItsOwnMessage_data() {
         QTest::addColumn<QString>("mode"); QTest::addColumn<QString>("message");
@@ -184,17 +238,8 @@ private slots:
         for (const QString &program : {launcher, nightly + "/opt/darling/bin/darlingserver"})
             QVERIFY(put(program, "#!/bin/sh\n# userns_allowed\nexit 1\n", true));
         QVERIFY(put(nightly + "/nightly-receipt.json", "{\"commit\":\"0123456789\"}"));
-        const auto head = [&] {
-            QProcess p; p.start("git", {"-C", base + "/upstream", "rev-parse", "HEAD"});
-            return p.waitForFinished() ? QString::fromLatin1(p.readAllStandardOutput().trimmed()) : QString();
-        };
-        const QString pinned = head();
-        QCOMPARE(pinned.size(), 40);
-        QVERIFY(put(base + "/upstream/later.txt", "two\n"));
-        QVERIFY(git(base + "/upstream", {"add", "."}) && git(base + "/upstream", {"commit", "-qm", "later"}));
-        QVERIFY(QDir().mkpath(data + "/component-trees/" + id + "/source") && QDir().mkpath(data + "/component-trees/" + id + "/build"));
-        QVERIFY(put(data + "/component-trees/" + id + "/component-tree.json",
-            "{\"commit\":\"0123456789" + QByteArray(30, 'a') + "\",\"repos\":{\"darlinghq/fixture\":{\"path\":\".\",\"sha\":\"" + pinned.toLatin1() + "\"}}}"));
+        QString pinned;
+        QVERIFY(pin(id, &pinned));
 
         {
             // A missing library starts at the same commit, but nothing can verify it and the agent may add files.
@@ -250,6 +295,78 @@ private slots:
         QVERIFY(asked.open(QIODevice::ReadOnly));
         const QString sent = QString::fromUtf8(asked.readAll());
         QVERIFY2(sent.contains(BackgroundFix::instructions("darlinghq/fixture", true)) && confirmed.contains(BackgroundFix::instructions("darlinghq/fixture", true)), qPrintable(sent));
+    }
+
+    // From the report the window makes to the offered PR; the expected values follow tools/darling-verify-build.py
+    // and Window::diagnostic, not BackgroundFix.
+    void theVerificationGetsWhatTheReportSays_data() {
+        QTest::addColumn<QString>("content"); QTest::addColumn<bool>("helps");
+        QTest::newRow("patch-helps") << "_a _b\n" << true;
+        QTest::newRow("patch-does-not-help") << "_a\n" << false;
+    }
+    void theVerificationGetsWhatTheReportSays() {
+        QFETCH(QString, content); QFETCH(bool, helps);
+        const QString prefix = base + "/prefix", t = prefix + ".t", app = "/Applications/X.app/Contents/MacOS/X";
+        const QString launcher = makeNightly(fakeDarling("[ \"$1\" != exec ] || echo \"$DPREFIX $2\" >> \"$DPREFIX.t/apps\"\n" + kGuest));
+        for (const QString &dir : {prefix + "/private/etc", t + "/proc"}) QVERIFY(QDir().mkpath(dir));
+        QString error, pinned;
+        QVERIFY2(NightlyRuntime::recordRuntime(launcher, prefix, &error), qPrintable(error));
+        PrefixState::systemProcFs().procRoot = t + "/proc";
+        QVERIFY(pin(kNightlyId, &pinned));
+        QVERIFY(replaceBuildTool(t + "/tool"));
+        // The tree the patch has to give, made without the launcher.
+        QVERIFY(git(base, {"clone", "-q", base + "/upstream", base + "/expected"}) && git(base + "/expected", {"checkout", "-q", pinned}));
+        QVERIFY(put(base + "/expected/a.txt", content.toUtf8()) && git(base + "/expected", {"add", "a.txt"}));
+        const QString patched = QString::fromLatin1(gitSays(base + "/expected", {"write-tree"}));
+        QCOMPARE(patched.size(), 40);
+
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture Name"}, {"bundle", "Applications/X.app"}, {"executable", "X"},
+            {"sourceBundle", "System/Applications/Source.app"}, {"prefix", prefix}, {"sourceVolume", base + "/volume"}, {"sourceMounted", true},
+            {"sourceAvailable", true}, {"launcher", launcher}, {"runtime", base + "/runtime-root"},
+            {"loaderOutput", "dyld: Symbol not found: _b\n  Referenced from: " + app + "\n  Expected in: /usr/lib/libx.dylib\n"},
+            {"exit", "134"}, {"dependencyChain", QJsonArray{}}, {"missingLibrary", "/usr/lib/libx.dylib"}, {"missingSymbol", "_b"},
+            {"content", content}}); // only for the fake agent
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        auto *box = dialog.findChild<QDialog *>("fixConfirmDialog");
+        box->findChild<QLineEdit *>("fixRepository")->setText("darlinghq/fixture");
+        box->findChild<QPushButton *>("startSandboxedFix")->click();
+        QTRY_VERIFY(dialog.findChild<BackgroundFix *>());
+        auto *job = dialog.findChild<BackgroundFix *>();
+        QSignalSpy finished(job, &BackgroundFix::finished);
+        QVERIFY(finished.wait(40000));
+        auto *panel = dialog.findChild<FixVerifyPanel *>();
+        QVERIFY(panel);
+        auto *offer = dialog.findChild<QPushButton *>("offerDraftPr");
+        auto *verify = panel->findChild<QPushButton *>("startFixVerify");
+        auto *status = panel->findChild<QLabel *>("fixVerifyStatus");
+        QVERIFY2(verify->isEnabled(), qPrintable(status->text()));
+        QVERIFY(!offer->isEnabled());
+        verify->click();
+        QTRY_VERIFY2_WITH_TIMEOUT(panel->findChild<QMessageBox *>("fixVerifyConsent"), qPrintable(status->text()), 30000);
+        panel->findChild<QMessageBox *>("fixVerifyConsent")->findChild<QPushButton *>("acceptFixVerify")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!panel->isRunning(), 40000);
+        QVERIFY2(status->text().startsWith(helps ? "Verified: " : "Not verified: "), qPrintable(status->text()));
+        if (!helps) QVERIFY2(status->text().contains("still does not work"), qPrintable(status->text()));
+        QCOMPARE(offer->isEnabled(), helps);
+
+        QFile recorded(t + "/tool/build.args");
+        QVERIFY(recorded.open(QIODevice::ReadOnly));
+        const QJsonObject got = QJsonDocument::fromJson(recorded.readAll()).object();
+        const QString out = got.value("--out").toString();
+        QVERIFY2(QRegularExpression("\\A" + QRegularExpression::escape(data + "/verify/") + "[0-9a-f]{12}/out\\z").match(out).hasMatch(), qPrintable(out));
+        const QString tree = data + "/component-trees/" + kNightlyId;
+        const QJsonObject wanted{{"--nightly", data + "/runtimes/" + kNightlyId}, {"--source", tree + "/source"}, {"--build", tree + "/build"},
+            {"--clone", data + "/clean/fixture"}, {"--repository", "darlinghq/fixture"}, {"--base", pinned},
+            {"--patch", data + "/fixes/" + QFileInfo(job->workspace()).fileName() + ".patch"}, {"--tree", patched},
+            {"--image", "/usr/lib/libx.dylib"}, {"--out", out}};
+        QCOMPARE(QJsonDocument(got).toJson(), QJsonDocument(wanted).toJson());
+        // Once as it is, then three times each without and with the patch.
+        QFile started(t + "/apps");
+        QVERIFY(started.open(QIODevice::ReadOnly));
+        QCOMPARE(started.readAll(), (prefix + ' ' + app + '\n').toUtf8().repeated(7));
     }
 
     void aSecondLibraryWaitsForTheFirstAnswer() {
