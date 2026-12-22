@@ -22,7 +22,10 @@ PREPEND_ONLY = ("DYLD_FRAMEWORK_PATH", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARI
 ENV_NAMES = PATH_ENV_NAMES + ("DYLD_PRINT_CACHE_POLICY", "DARLING_DISABLE_PTRAUTH", "DARLING_OSLOG_STDERR", "DARLING_CRASH_REPORT",
                               "DARLING_LAUNCHD_STDERR", "DARLING_APPKIT_BACKEND", "OBJC_PRINT_EXCEPTIONS",
                               "DARLING_DYLD_POLICY_LOG")
-ENGINE_OWNED = ("DPREFIX", "DARLING_INSTALL_PREFIX", "DARLING_ROOTLESS", "DARLING_DYLD_COLLECT_MISSING",
+# The container mode: what start, shell and shutdown get. "default" sets neither, which leaves it to the build: a
+# setuid root install runs as root, whatever is set; a Linux build that is not selects no mode and exits 1.
+MODE_ENV = {"rootless": {"DARLING_ROOTLESS": "1"}, "nonroot": {"DARLING_NONROOT": "1"}, "default": {}}
+ENGINE_OWNED = ("DPREFIX", "DARLING_INSTALL_PREFIX", "DARLING_ROOTLESS", "DARLING_NONROOT", "DARLING_DYLD_COLLECT_MISSING",
                 "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "SWAYSOCK")
 
 
@@ -159,7 +162,7 @@ def validate(raw, config):
         raise RequestError("the request must be plain JSON")
     if size > MAX_REQUEST_BYTES:
         raise RequestError(f"the request is larger than {MAX_REQUEST_BYTES} bytes")
-    fields.mapping(raw, "request", ("slot", "install", "max_wait_s", "collect_missing", "apps", "env", "arms", "display"),
+    fields.mapping(raw, "request", ("slot", "install", "max_wait_s", "collect_missing", "apps", "env", "arms", "display", "mode"),
             ("slot", "install", "apps"))
     slot = _path(raw["slot"], "slot", config.slot_roots, os.path.isdir)
     dprefix = slot + "/dprefix"
@@ -174,6 +177,12 @@ def validate(raw, config):
         raise RequestError(str(error))
     if not paths.shutdown_is_scoped(install + "/bin/darling"):
         raise RequestError(f"refusing {install}: its `darling shutdown` may signal every darlingserver of this user")
+    mode = fields.choice(raw.get("mode", "rootless"), "mode", tuple(MODE_ENV))
+    if mode != "rootless" and nightly.locate(nightly.data_dirs(config.data_dir, os.environ.get("HOME")), install + "/bin/darling")[0]:
+        raise RequestError(f"mode: a nightly runs rootless only, got {mode}")  # as the launcher runs it (launchenv.h)
+    conflict = paths.mode_conflict(dprefix, mode, install + "/bin/darling")
+    if conflict:
+        raise RequestError(conflict)
     apps, expect, loaded = [], {}, {}
     for index, value in enumerate(fields.items(raw["apps"], "apps", MAX_APPS, 1)):
         label = f"apps[{index}]"
@@ -189,7 +198,7 @@ def validate(raw, config):
     if bounds > config.max_run_s:
         raise RequestError(f"the bounds add up to {bounds} s ({len(arms)} arm(s) x apps), over limits.max_run_s "
                            f"{config.max_run_s}: split the apps or arms into several runs, or lower bound_s")
-    return {"slot": slot, "dprefix": dprefix, "install": install, "apps": apps, "arms": arms,
+    return {"slot": slot, "dprefix": dprefix, "install": install, "apps": apps, "arms": arms, "mode": mode,
             "max_wait_s": fields.number(raw.get("max_wait_s", 7200), "max_wait_s", 1, 86400),
             "collect_missing": fields.flag(raw.get("collect_missing", False), "collect_missing"),
             "display": _display(raw.get("display", {}))}

@@ -79,6 +79,24 @@ def _server_prefix(pid, argv):
     return _env_prefix(pid)
 
 
+def container_mode(pid):
+    """"root", "rootless" or "nonroot" of the running darlingserver pid, from /proc alone; None when it cannot be told.
+    A setuid root server drops to the user's ids and stays in the user namespace, so only its mount namespace tells it
+    from a non-root one (`darling status` answers unknown there)."""
+    uids = next((line.split() for line in _read(pid, "status").splitlines() if line.startswith(b"Uid:")), ())
+    if len(uids) > 2 and uids[2] == b"0":
+        return "root"
+    mapped = _read(pid, "uid_map").split()
+    if mapped == [b"0", str(os.getuid()).encode(), b"1"]:
+        return "rootless"
+    if not mapped or mapped != _read("self", "uid_map").split():
+        return None
+    theirs, own = _link(pid, "ns/mnt"), _link("self", "ns/mnt")
+    if not theirs or not own:
+        return None
+    return "nonroot" if theirs == own else "root"
+
+
 def adopt_orphans():
     """Before the first start: what outlives its parent (the darlingserver does) is re-parented here, not to init."""
     libc = ctypes.CDLL(None, use_errno=True)
@@ -222,10 +240,11 @@ def teardown(darling, env, root, grace=5.0):
     foreign = [server.pid for server in servers if not descends(server.pid, root)]
     skipped = f"another run's darlingserver is on the slot (pid {foreign[0]}): only our processes were signalled" if foreign else None
     rc, output = None, "not requested: no darlingserver of this run on the slot"
+    used = next((container_mode(server.pid) for server in servers if server.pid not in foreign), None)
     if servers and not foreign:
         rc, output = shutdown(darling, env)
     leftovers, unclear = find_processes(dprefix, root)
     survivors = stop_processes(leftovers, root, grace)
-    return {"shutdown_rc": rc, "shutdown_output": output, "shutdown_skipped": skipped,
+    return {"mode_used": used, "shutdown_rc": rc, "shutdown_output": output, "shutdown_skipped": skipped,
             "leftovers": [p.pid for p in leftovers], "survivors": [p.pid for p in survivors],
             "unclear": [p.pid for p in unclear]}

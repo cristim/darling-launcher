@@ -9,7 +9,7 @@ import subprocess
 import time
 import traceback
 
-from . import config as configuration, evidence, gates, nightly, outcome, paths, prefixgate, rundir, spec, teardown
+from . import config as configuration, evidence, gates, nightly, outcome, paths, prefixgate, request, rundir, spec, teardown
 from .display import HeadlessDisplay
 
 POLL_S = 0.5
@@ -64,11 +64,13 @@ class Job:
         for app in self.req["apps"]:  # a run queued by an older version lacks the newer keys
             app.setdefault("separate_stderr", False)
             app.setdefault("sha256", None)
+        self.req.setdefault("mode", "rootless")
         self.darling = self.req["install"] + "/bin/darling"
         self.data_dirs = nightly.data_dirs(config.data_dir, self.env.get("HOME"))
         self.signal = None
         self.end = None  # worst outcome so far; None means done
-        self.state = {"state": "running", "install": None, "teardown": [], "arms": outcome.blank_arms(self.req, "never started")}
+        self.state = {"state": "running", "install": None, "mode": self.req["mode"], "teardown": [],
+                      "arms": outcome.blank_arms(self.req, "never started")}
 
     def on_signal(self, signum, frame):
         self.signal = signum
@@ -183,9 +185,9 @@ class Job:
             app["id"], paths.guest_path(app["exe"]), tuple(app["args"]), self._app_env(arm, app, directory, display),
             app["bound_s"], paths.guest_path(f"{directory}/apps/{app['id']}/log"),
             paths.guest_path(f"{directory}/apps/{app['id']}/stderr") if app["separate_stderr"] else "") for app in apps])
-        # Rootless for every runtime: it only chooses between the unprivileged modes (a setuid darling ignores it), and
-        # the engine can only stop processes it may signal.
-        env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"], "DARLING_ROOTLESS": "1"}
+        # Start, shell and shutdown all get this. host_env holds no mode variable, so the request alone chooses.
+        env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"],
+               **request.MODE_ENV[self.req["mode"]]}
         if "DARLING_LAUNCHD_STDERR" in arm["env"]:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
         watches, timed_out, broken = {}, False, False
@@ -202,6 +204,11 @@ class Job:
         foreign = teardown.find_servers(env["DPREFIX"])
         if foreign:
             self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {env['DPREFIX']}", "failed")
+            return False
+        # Again: an earlier session, or another job before this one got the gate, may have used it since.
+        conflict = paths.mode_conflict(env["DPREFIX"], self.req["mode"], self.darling)
+        if conflict:
+            self._abandon(index, conflict, "failed")
             return False
         # The start lock goes on to the guest. The store keeps a recorded nightly, and none is recorded while one is being
         # removed.

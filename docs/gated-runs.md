@@ -71,6 +71,27 @@ counts, default 0), `expect_loaded`
 `display` (`{"mode": "headless" | "none", "size": "1280x720", "screenshots": true}`; headless
 needs `sway`, `swaymsg` and `grim`).
 
+`mode` chooses the container mode, for start, shell and shutdown alike:
+
+| `mode` | Set for `darling` | Use |
+| --- | --- | --- |
+| `rootless` (default) | `DARLING_ROOTLESS=1` | A user namespace of your own. |
+| `nonroot` | `DARLING_NONROOT=1` | No namespaces; the prefix is a plain copy. |
+| `default` | neither | A setuid root install, or a script that sets no mode variable. |
+
+A setuid root install runs as root whatever `mode` says. With the current source, a Linux install that is not setuid
+root selects no mode under `default` and `darling` exits 1; only an Android build, or an older or changed one, has a
+default there. A nightly takes `rootless` only.
+
+The non-root mode copies the whole system image into the prefix. A prefix records no container mode, so for an install
+that is not setuid root, `nonroot` and `default` are refused when the prefix was used as an overlay: its
+`.darling-fsmode` says `overlayfs` or `fuse-overlayfs`, or it has `.darling-image-mirror` and records no `copy`. Older
+builds write neither file: for a prefix they used, the caller must know that it is a copy before asking for either
+mode. A copy prefix holds the system files itself, and its `proc` is a link to `/Volumes/SystemRoot/proc`.
+
+The result has the requested `mode`, and each teardown entry has `mode_used` (`root`, `rootless`, `nonroot` or `null` when it
+cannot be told), read from the server's `/proc` entry before the shutdown.
+
 An app's stdout and stderr share one log. With `"separate_stderr": true` on the app, stderr goes to
 a second file, `stderr`, beside it, so that output which is compared byte for byte is not interleaved
 with dyld's messages. `expect` then reads stdout only (`context` too); crash, missing-library and

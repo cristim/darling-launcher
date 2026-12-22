@@ -74,9 +74,9 @@ class NightlyRunTest(Fixture):
         (root / "bin/darling").chmod(0o755)
         return str(root)
 
-    def run_on(self, install):
+    def run_on(self, install, **more):
         config_ = config.RunConfig(**{**self.config.__dict__, "install_roots": (self.top + "/data/runtimes",)})
-        run, fd = rundir.create(config_.data_dir, request.validate({**self.raw([("say", "true", {})]), "install": install}, config_))
+        run, fd = rundir.create(config_.data_dir, request.validate({**self.raw([("say", "true", {})]), "install": install, **more}, config_))
         self.addCleanup(os.close, fd)
         return job.Job(config_, run, os.environ).run()
 
@@ -90,6 +90,9 @@ class NightlyRunTest(Fixture):
             state = self.run_on(install)
         self.assertIn("being removed", state["arms"][0]["apps"][0]["invalid_reason"])
         self.assertEqual(self.records(), [])
+        for mode in ("nonroot", "default"):
+            with self.subTest(mode), self.assertRaisesRegex(request.RequestError, "rootless only"):
+                self.run_on(install, mode=mode)
         self.assertEqual(self.run_on(install)["state"], "done")
         self.assertEqual(json.loads(self.records()[0].read_text())["launcher"], install + "/bin/darling")
         # The slot is initialized and recorded: another nightly does not start it.
@@ -144,6 +147,66 @@ class JobTest(Fixture):
         self.assertEqual((new["say"]["status"], base["slow"]["invalid_reason"]), ("unverified", "expect pattern too slow"))
         self.assertEqual(state["arms"][1]["overrides"][0]["path"], lib + "/a.dylib")
         self.assertEqual(len(state["teardown"]), 2)  # one shared session per arm
+
+    def test_the_mode_reaches_start_and_shutdown(self):
+        darling = Path(self.top, "install/bin/darling")
+        first, comment, run = darling.read_text().split("\n", 2)
+        darling.write_text(f'{first}\n{comment}\necho "$1 ${{DARLING_ROOTLESS-unset}} ${{DARLING_NONROOT-unset}}" >> "{self.top}/modes"\n{run}')
+        for mode, want in ((None, "1 unset"), ("rootless", "1 unset"), ("nonroot", "unset 1"), ("default", "unset unset")):
+            with self.subTest(mode), patch.dict(os.environ, {"DARLING_NONROOT": "1", "DARLING_ROOTLESS": "1"}):
+                Path(self.top, "modes").write_text("")
+                state = self.job([("a", "true", {})], **({"mode": mode} if mode else {})).run()
+                self.assertEqual(state["state"], "done", state)
+                self.assertEqual(Path(self.top, "modes").read_text(), f"shell {want}\nshutdown {want}\n")
+                # The fake server has no namespace of its own.
+                self.assertEqual((state["mode"], state["teardown"][0]["mode_used"]), (mode or "rootless", "nonroot"))
+
+    def test_a_mode_that_would_copy_into_an_overlay_prefix_is_refused(self):
+        os.makedirs(self.top + "/slots/one/dprefix")
+        record, stamp = (Path(self.top, "slots/one/dprefix", name) for name in (".darling-fsmode", ".darling-image-mirror"))
+        running = self.job([("a", "true", {})], mode="nonroot")
+
+        def refused(mode):
+            try:
+                request.validate(self.raw([("a", "true", {})], mode=mode), self.config)
+            except request.RequestError as error:
+                self.assertIn("would copy the system image", str(error))
+                return True
+            return False
+
+        for recorded, stamped, overlay in ((None, False, False), ("copy\n", True, False), ("overlayfs\n", False, True),
+                                           ("fuse-overlayfs\r\n", False, True), (None, True, True), ("junk\n", True, True)):
+            with self.subTest(recorded, stamped=stamped):
+                record.unlink(missing_ok=True)
+                stamp.unlink(missing_ok=True)
+                if recorded:
+                    record.write_text(recorded)
+                if stamped:
+                    stamp.write_text("1 2 3\n")
+                self.assertEqual([refused(m) for m in ("nonroot", "default", "rootless")], [overlay, overlay, False])
+                with patch.object(paths, "setuid_root", return_value=True):  # runs as root: nothing is copied
+                    self.assertEqual([refused(m) for m in ("nonroot", "default")], [False, False])
+        state = running.run()  # used as an overlay after the request was accepted
+        self.assertIn("would copy", state["arms"][0]["apps"][0]["invalid_reason"])
+        self.assertNotIn("\tshell", self.called())
+
+    def test_an_unknown_mode_or_a_mode_variable_is_refused(self):
+        for more, message in (({"mode": "root"}, "mode"), ({"env": {"DARLING_NONROOT": "1"}}, "set by the engine")):
+            with self.subTest(more), self.assertRaisesRegex(request.RequestError, message):
+                request.validate(self.raw([("a", "true", {})], **more), self.config)
+
+    def test_the_container_mode_is_read_from_proc(self):
+        me = str(os.getuid()).encode()
+        same, other = b"0 0 4294967295", "mnt:[2]"
+        for status, mapped, namespace, want in (
+                (b"Uid:\t0\t0\t0\t0\n", b"", "", "root"), (b"Uid:\t1\t1\t1\t1\n", b"0 %s 1" % me, "", "rootless"),
+                (b"", same, "mnt:[1]", "nonroot"), (b"", same, other, "root"),  # a setuid root server that dropped its ids
+                (b"", same, "", None), (b"", b"0 7 1", "mnt:[1]", None), (b"", b"", "mnt:[1]", None)):
+            files = {("7", "status"): status, ("7", "uid_map"): mapped, ("self", "uid_map"): same}
+            links = {"7": namespace, "self": "mnt:[1]"}
+            with self.subTest(mapped, namespace=namespace), patch.object(teardown, "_read", lambda pid, name: files[str(pid), name]), \
+                    patch.object(teardown, "_link", lambda pid, name: links[str(pid)]):
+                self.assertEqual(teardown.container_mode(7), want)
 
     def test_the_install_is_never_run_without_the_slot(self):
         """Any other call of a real launcher sets up or changes DPREFIX, or ~/.darling without one."""
@@ -232,6 +295,7 @@ class JobTest(Fixture):
         stored = json.loads(request_file.read_text())
         for key in ("separate_stderr", "sha256"):
             del stored["apps"][0][key]
+        del stored["mode"]
         request_file.write_text(json.dumps(stored))
         state = job.Job(self.config, queued.run_dir, os.environ).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "exited", state)
