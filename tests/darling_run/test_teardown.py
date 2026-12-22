@@ -166,27 +166,29 @@ class TeardownTest(unittest.TestCase):
         env, log = self.fake(server=server)
         got = self.teardown(env, job)
         self.assertEqual(log.read_text(), "shutdown\n")
-        self.assertEqual((got["shutdown_rc"], got["left_alone"], got["survivors"], got["unclear"]), (0, None, [], []))
+        self.assertEqual((got["shutdown_rc"], got["shutdown_skipped"], got["survivors"], got["unclear"]), (0, None, [], []))
         self.assertIn(child, got["leftovers"])
         self.assertIsNone(neighbour.poll())
 
-    def test_teardown_leaves_a_slot_with_a_foreign_server_alone(self):
-        job, (mine,) = self.hold(("mldr", self.slot))  # no server of ours was ever seen
-        newcomer = self.start("darlingserver", env=dict(os.environ, DPREFIX=str(self.slot)))
-        env, log = self.fake(server=newcomer.pid)
-        got = self.teardown(env, job)
-        self.assertEqual((log.read_text(), got["shutdown_rc"], got["leftovers"]), ("", None, [mine]))
-        self.assertIn(f"pid {newcomer.pid}", got["left_alone"])
-        self.assertEqual((got["survivors"], got["unclear"]), ([mine], [newcomer.pid]))
-        time.sleep(0.2)
-        self.assertIsNone(newcomer.poll())
-        self.assertTrue(teardown._argv(mine))
+    def test_a_foreign_server_rules_out_the_shutdown_but_not_stopping_our_own(self):
+        for prefix in (self.slot, self.slot / "sub"):
+            with self.subTest(prefix=prefix.name):
+                job, (server, child) = self.hold(("darlingserver", self.slot), ("mldr", self.slot))
+                newcomer = self.start("darlingserver", env=dict(os.environ, DPREFIX=str(prefix)))
+                env, log = self.fake(server=server)
+                got = self.teardown(env, job)
+                self.assertEqual((log.read_text(), got["shutdown_rc"], got["survivors"]), ("", None, []))
+                self.assertIn(f"pid {newcomer.pid}", got["shutdown_skipped"])
+                self.assertEqual((teardown._start_time(server), teardown._start_time(child)), (None, None))
+                self.assertIsNone(newcomer.poll())
+                newcomer.kill()
+                newcomer.wait()
 
     def test_without_any_server_no_shutdown_is_asked(self):
         job, (mine,) = self.hold(("mldr", self.slot))
         env, log = self.fake()
         got = self.teardown(env, job)
-        self.assertEqual((log.read_text(), got["left_alone"], got["leftovers"], got["survivors"]), ("", None, [mine], []))
+        self.assertEqual((log.read_text(), got["shutdown_skipped"], got["leftovers"], got["survivors"]), ("", None, [mine], []))
 
     def test_shutdown_timeout(self):
         slow = self.root / "slow"

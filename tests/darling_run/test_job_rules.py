@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -66,6 +68,53 @@ class JobRulesTest(test_job.Fixture):
         dead.wait()
         self.assertIn("supervisor died", job.Gate(dead.pid).why)
         self.assertIn("gate is gone", job.Gate(os.getpid()).why)
+
+    def test_what_happens_while_the_display_starts_keeps_the_session_from_starting(self):
+        newcomers, lost = [], []
+
+        class SlowDisplay:
+            runtime_dir, wayland_display = self.top, "wayland-1"
+
+            def __init__(display, directory, size):
+                pass
+
+            def alive(display):
+                return True
+
+            def watch_app(display, prefix, late_after):
+                return SimpleNamespace(tick=lambda: None, first_window=None, windows=[], screenshots={})
+
+            def __enter__(display):
+                time.sleep(0.2)
+                what()
+                return display
+
+            def __exit__(display, *args):
+                pass
+
+        def newcomer():
+            server = subprocess.Popen(["darlingserver", "-c", "import time; print(flush=True); time.sleep(60)"],
+                                      executable=sys.executable, stdout=subprocess.PIPE,
+                                      env=dict(os.environ, DPREFIX=self.top + "/slots/one/dprefix"))
+            self.addCleanup(server.stdout.close)
+            self.addCleanup(server.wait)
+            self.addCleanup(server.kill)
+            server.stdout.readline()
+            newcomers.append(server)
+
+        for what, why in ((newcomer, "prefix busy"), (lambda: lost.append(True), "gate is gone")):
+            with self.subTest(why), patch.object(job, "HeadlessDisplay", SlowDisplay):
+                run, _ = self.create([("a", "true", {})], display={"mode": "headless", "screenshots": True})
+                gate = SimpleNamespace(gone=lambda: bool(lost), why="the gate is gone")
+                state = job.Job(self.config, run, os.environ, gate).run()
+                self.assertNotIn("shell", self.calls.read_text())
+                self.assertEqual((state["state"], state["teardown"]), ("failed", []))
+                self.assertIn(why, state["arms"][0]["apps"][0]["invalid_reason"])
+                if newcomers:
+                    self.assertIsNone(newcomers[0].poll())
+                    newcomers[0].kill()
+                    newcomers[0].wait()
+                    newcomers.clear()
 
     def test_names_cannot_collide_with_engine_files(self):
         run, _ = self.create([("state.json", "true", {}), ("sessions", "true", {})],

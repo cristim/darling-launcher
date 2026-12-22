@@ -141,12 +141,7 @@ class Job:
         if not paths.shutdown_is_scoped(self.darling):
             self._abandon(index, f"{self.darling} no longer has a scoped shutdown", "failed")
             return False
-        dprefix = self.req["dprefix"]
-        foreign = teardown.find_servers(dprefix)
-        if foreign:
-            self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {dprefix}", "failed")
-            return False
-        os.makedirs(dprefix, exist_ok=True)
+        os.makedirs(self.req["dprefix"], exist_ok=True)
         # Ids and arm names only ever name directories of their own, so none can collide with an engine file.
         directory = os.path.join(self.run_dir.path, "arms", self.req["arms"][index]["name"])
         for name in ["sessions", "display"] + [f"apps/{app['id']}" for app in apps]:
@@ -183,6 +178,13 @@ class Job:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
         watches, timed_out, broken = {}, False, False
         deadline = time.monotonic() + SETUP_S + sum(app["bound_s"] + SLACK_S for app in apps)
+        # Looked at here, after everything slow (a display takes seconds to start), right before the start.
+        if self._stop():
+            return False
+        foreign = teardown.find_servers(env["DPREFIX"])
+        if foreign:
+            self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {env['DPREFIX']}", "failed")
+            return False
         # stderr apart: launchd's messages must not mix into the records on stdout.
         with open(out, "wb") as sink, open(errors, "wb") as noise:
             guest = subprocess.Popen([self.darling, "shell", "/bin/bash", paths.guest_path(GUEST_SH), paths.guest_path(spec_path)],

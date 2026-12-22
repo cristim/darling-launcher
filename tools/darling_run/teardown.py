@@ -215,17 +215,17 @@ def shutdown(darling, env, timeout=SHUTDOWN_TIMEOUT):
 
 
 def teardown(darling, env, root, grace=5.0):
-    """Stops what root started on env's DPREFIX. Another run may hold the slot by now (our gate's locks are gone, or
-    our server never came up): then nothing is asked or signalled and left_alone says so."""
+    """Stops what root started on env's DPREFIX, always. `darling shutdown` acts on the whole prefix, so it is skipped
+    when another run has a server there (our gate's locks are gone, or ours never came up): shutdown_skipped says so."""
     dprefix = env["DPREFIX"]
     servers = find_servers(dprefix)
     foreign = [server.pid for server in servers if not descends(server.pid, root)]
-    left_alone = f"another run's darlingserver is on the slot (pid {foreign[0]}): nothing was touched" if foreign else None
+    skipped = f"another run's darlingserver is on the slot (pid {foreign[0]}): only our processes were signalled" if foreign else None
     rc, output = None, "not requested: no darlingserver of this run on the slot"
     if servers and not foreign:
         rc, output = shutdown(darling, env)
     leftovers, unclear = find_processes(dprefix, root)
-    survivors = leftovers if foreign else stop_processes(leftovers, root, grace)
-    return {"shutdown_rc": rc, "shutdown_output": output, "left_alone": left_alone,
+    survivors = stop_processes(leftovers, root, grace)
+    return {"shutdown_rc": rc, "shutdown_output": output, "shutdown_skipped": skipped,
             "leftovers": [p.pid for p in leftovers], "survivors": [p.pid for p in survivors],
             "unclear": [p.pid for p in unclear]}

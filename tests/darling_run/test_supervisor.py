@@ -200,7 +200,7 @@ class SupervisorTest(test_job.Fixture):
     def test_our_server_is_shut_down_although_its_launcher_is_gone(self):
         state = self.ended(self.start("run"))
         entry = state["teardown"][0]
-        self.assertEqual((entry["shutdown_rc"], entry["left_alone"]), (0, None), entry)
+        self.assertEqual((entry["shutdown_rc"], entry["shutdown_skipped"]), (0, None), entry)
         self.assertFalse(Path(f"/proc/{self.server_pid()}").exists())
 
     def test_a_newcomer_on_the_slot_is_left_alone(self):
@@ -221,7 +221,7 @@ class SupervisorTest(test_job.Fixture):
         state = self.ended(run)
         self.assertIsNone(newcomer.poll(), state["teardown"])
         self.assertNotIn("shutdown", self.calls.read_text())
-        self.assertIn("another run's darlingserver", state["teardown"][0]["left_alone"])
+        self.assertIn("another run's darlingserver", state["teardown"][0]["shutdown_skipped"])
 
     def test_no_gate_means_nothing_starts(self):
         bare = config.RunConfig(**{**vars(self.config), "gate_argv": None})

@@ -551,7 +551,8 @@ Results:
   only processes this run started (the job is a child subreaper, so they stay below it when
   orphaned); a `DPREFIX` or working directory in the slot proves nothing, and such processes are
   listed as `unclear`. `darling shutdown` is requested only when every `darlingserver` on the slot
-  is this run's. If another one is there, nothing is touched and `left_alone` says so. A run is refused while a
+  is this run's. If another one is there, only this run's processes are stopped and
+  `shutdown_skipped` says why. A run is refused while a
   `darlingserver` uses the slot or a prefix inside it.
 
 The install's `darling shutdown` must be scoped to one container; older ones may stop every

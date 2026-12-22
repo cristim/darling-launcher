@@ -103,8 +103,15 @@ class JobTest(Fixture):
         for stop in ("cancel", "signal"):
             running = self.job([("hang", "sleep 3", {})])
             action = running.run_dir.request_cancel if stop == "cancel" else lambda: running.on_signal(15, None)
-            write = job.spec.write_spec  # stop once the session is about to start
-            with patch.object(job.spec, "write_spec", lambda *args: (write(*args), action())):
+            popen = job.subprocess.Popen
+
+            def started_then_stopped(argv, *args, **kwargs):
+                process = popen(argv, *args, **kwargs)
+                if "shell" in argv:
+                    action()
+                return process
+
+            with patch.object(job.subprocess, "Popen", started_then_stopped):
                 state = running.run()
             self.assertEqual(state["state"], "cancelled")
             self.assertEqual(len(state["teardown"]), 1)

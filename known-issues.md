@@ -27,6 +27,8 @@
   partial or failed and does not tear down outside the gate, and the next run refuses that dprefix until `darling shutdown` has been
   run for it.
 - An `expect` time limit uses SIGALRM, so `verdict.evaluate` works only in a main thread.
-- A run can lose its slot (gate killed) between teardown checking the server and `darling shutdown`
-  acting on the prefix; a server another run starts in that instant would be shut down. A run
-  whose own server is gone may likewise have joined a newcomer's with `darling shell`.
+- A server another run starts between teardown's check and `darling shutdown` acting on the prefix
+  would be shut down. The gap is under 0.1 s and needs a lost gate or a user outside the gate. Next
+  step, to be tried on a real guest first: stop our own server by pidfd instead of `darling shutdown`.
+- The same applies to a server that appears between the job's last check and `darling shell` looking
+  at the prefix: the shell would join it.
