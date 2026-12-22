@@ -147,6 +147,8 @@ class DisplayTest(unittest.TestCase):
             watch = display.watch_app(self.dir / "b", 0)
             self.tree.write_text(tree((10, "old"), (11, "new")))
             watch.tick()
+            self.tree.write_text(tree((10, "old"), (11, "new"), (12, "later")))
+            watch.tick()  # the list is the one of when the screenshot was first due
             self.assertEqual(sorted(w["title"] for w in watch.windows_late), ["new", "old"])
             self.tree.write_text("not json")
             failed = display.watch_app(self.dir / "c", 0)

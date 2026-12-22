@@ -38,13 +38,13 @@ class OutcomeTest(unittest.TestCase):
             reader.look()
             log.write_text("now")  # a fresh reader would find it
             watch = types.SimpleNamespace(logs=[reader], marker_seen=False, first_window=None, windows=[],
-                                          windows_late=None, screenshots={}, failed_looks=0)
+                                          windows_late=None, screenshots={}, failed_looks=3)
             app = {"id": "a", "exe": str(log), "separate_stderr": False, "sha256": None, "display": "x11",
                    "screenshot_on": "now"}
             arm = {"expect": {}, "expect_loaded": {"a": []}, "prepend": {"framework": [], "library": [], "insert": []}}
             record = spec.AppRecord(start=1, end=2, rc=0)
             result = outcome.app_result(arm, app, record, str(self.dir), watch, False)
-        self.assertIsNone(result["screenshot_on_seen"])
+        self.assertEqual((result["screenshot_on_seen"], result["failed_looks"]), (None, 3))
 
     def test_a_marker_followed_by_a_bad_exit_is_not_a_pass(self):
         self.check(self.result("RESULT PASS\n"), "passed", True)
