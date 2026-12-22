@@ -58,7 +58,9 @@ QString PrSubmission::review() const {
     const QString owner = request.head.section(':', 0, 0), branch = request.head.section(':', 1), fork = owner + '/' + request.repo.section('/', 1);
     auto list = [](const QString &heading, const QStringList &names) { return names.isEmpty() ? QString() : "\n" + heading + "\n  " + names.join("\n  ") + "\n"; };
     return visible("Publishing makes your git author name and e-mail address public, in the commit:\n  Name: " + userName + "\n  E-mail: " + userEmail
-        + "\n\nDraft PR to " + request.repo + "\nPR base: " + baseBranch + " at " + baseSha + "\nHead: " + request.head + "\nTitle: " + request.title
+        + "\n\nDraft PR to " + request.repo + "\nPR base: " + baseBranch + " at " + tipSha
+        + (request.base == tipSha ? QString() : "\nThe patch was made against " + request.base + ", which is not the tip of " + baseBranch + ". The commit goes on top of it.")
+        + "\nHead: " + request.head + "\nTitle: " + request.title
         + "\n\nApproving pushes one new branch, " + branch + ", to " + fork + ". That may start CI runs on your fork, which count against your account's limits.\n"
         + list("Check these changes (CI, ignore rules, file modes or names differing only in case):", request.change.sensitive)
         + list("Left out of the patch (new binary or ignored files):", request.change.excluded)
@@ -111,6 +113,10 @@ bool PrSubmission::prepare() {
     const QByteArray &patch = request.change.patch;
     if (patch.isEmpty() || patch.size() > AgentHarvest::PatchLimit) return fail("The patch is empty or larger than 1 MiB.");
     if (patch.contains('\0')) return fail("The patch contains NUL bytes.");
+    if (request.verified.tree.isEmpty() || request.verified.summary.trimmed().isEmpty()) return fail("The fix was not verified.");
+    if (request.verified.tree != request.change.tree) return fail("The verified tree is not the tree that was shown.");
+    static const QRegularExpression commitId("\\A[0-9a-f]{40}\\z");
+    if (!commitId.match(request.base).hasMatch()) return fail("The commit the patch was made against must be a full commit id.");
     if (!QDir().mkpath(LauncherDiscovery::dataRoot())) return fail("Cannot create the launcher data directory.");
     work = std::make_unique<QTemporaryDir>(LauncherDiscovery::dataRoot() + "/pr-XXXXXX");
     if (!work->isValid()) return fail("Cannot prepare the private submission directory.");
@@ -129,8 +135,10 @@ bool PrSubmission::prepare() {
     if (!run(gitProgram, {"init", "-q", "--template=", work->filePath("repo")}, nullptr, GhTimeoutMs) || !git({"remote", "add", "target", targetUrl})
         || !git({"fetch", "-q", "--no-tags", "--filter=blob:none", "target", "refs/heads/" + baseBranch}) || !git({"rev-parse", "FETCH_HEAD"}, &out))
         return fail("Cannot fetch " + baseBranch + " of " + request.repo + ": " + processError);
-    baseSha = QString::fromUtf8(out).trimmed();
-    if (!git({"update-ref", "--no-deref", "HEAD", baseSha}) || !git({"read-tree", baseSha})) return fail("Cannot read the base commit: " + processError);
+    tipSha = QString::fromUtf8(out).trimmed();
+    if (!git({"merge-base", "--is-ancestor", request.base, tipSha}))
+        return fail("The commit the patch was made against, " + request.base + ", is not in the history of " + baseBranch + " of " + request.repo + (processError.isEmpty() ? QString(".") : ": " + processError));
+    if (!git({"update-ref", "--no-deref", "HEAD", request.base}) || !git({"read-tree", request.base})) return fail("Cannot read the base commit: " + processError);
     if (!git({"apply", "--cached", "--whitespace=nowarn", "-"}, nullptr, patch)) return fail("The patch does not apply to " + request.repo + ": " + processError);
     if (!git({"diff", "--cached", "--numstat", "-z", "--no-renames"}, &out)) return fail("Cannot inspect the applied patch: " + processError);
     for (const QByteArray &entry : out.split('\0'))
@@ -149,18 +157,19 @@ bool PrSubmission::prepare() {
     QString added = changed.join('\n');
     for (const QString &line : QString::fromUtf8(out).split('\n'))
         if (line.startsWith('+')) added += '\n' + line.mid(1);
-    for (const auto &[what, text] : {std::pair{"title", request.title}, std::pair{"body", request.body}, std::pair{"branch name", request.head.section(':', 1)}, std::pair{"patch", added}}) {
+    for (const auto &[what, text] : {std::pair{"title", request.title}, std::pair{"body", request.body}, std::pair{"branch name", request.head.section(':', 1)},
+                                    std::pair{"verification summary", request.verified.summary}, std::pair{"patch", added}}) {
         const QString found = personalData(text);
         if (!found.isEmpty()) return fail(QString("Not sent: the ") + what + " contains " + found + ".");
     }
     if (!git({"write-tree", "--missing-ok"}, &out)) return fail("Cannot commit the patch: " + processError);
     treeId = QString::fromUtf8(out).trimmed();
-    if (!git({"commit-tree", treeId, "-p", baseSha, "-m", request.title, "-m", request.body}, &out)) return fail("Cannot commit the patch: " + processError);
+    if (treeId != request.verified.tree) return fail("The patch gives another tree than the one shown and verified.");
+    if (!git({"commit-tree", treeId, "-p", request.base, "-m", request.title, "-m", request.body}, &out)) return fail("Cannot commit the patch: " + processError);
     const QString commit = QString::fromUtf8(out).trimmed();
     if (!git({"show", "--text", "--format=fuller", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", commit}, &out)) return fail("Cannot show the commit: " + processError);
     sha = commit; shown = visible(QString::fromUtf8(out));
-    prBody = request.body + "\n\n" + (request.verified == sha ? "The launcher verified the fix on this commit, " + sha + "."
-        : "The launcher verified the fix on commit " + request.verified + " of the local source worktree. The published commit " + sha + " was not itself verified.");
+    prBody = request.verified.summary + "\n\n" + request.body; // first, so that markup in the agent's text cannot hide it
     return true;
 }
 PrSubmission::Outcome PrSubmission::submit(const QString &confirmedCommit, const QString &confirmedTree) {
@@ -192,8 +201,8 @@ PrSubmission::Outcome PrSubmission::publish(const QString &confirmedCommit, cons
     if (!head.value("fork").toBool() || networkRoot(head).isEmpty() || networkRoot(head).compare(networkRoot(target), Qt::CaseInsensitive) != 0)
         return refuse(fork + " is not a fork in the same network as " + request.repo + ".");
     const QString ref = "refs/heads/" + branch;
-    // What is about to be pushed must still be what was shown.
-    if (!git({"rev-parse", sha + "^{commit}", sha + "^{tree}"}, &out) || QString::fromUtf8(out).trimmed() != confirmedCommit + '\n' + confirmedTree)
+    // What is about to be pushed must still be what was shown and verified.
+    if (!git({"rev-parse", sha + "^{commit}", sha + "^{tree}"}, &out) || QString::fromUtf8(out).trimmed() != confirmedCommit + '\n' + request.verified.tree)
         return refuse("The prepared commit no longer matches what was shown.");
     if (!git({"ls-remote", forkUrl, ref}, &out)) return refuse("Cannot read the fork's branches: " + processError);
     if (out.isEmpty()) { if (!git({"push", "-q", forkUrl, sha + ':' + ref})) return refuse("Cannot push to " + fork + ": " + processError); }

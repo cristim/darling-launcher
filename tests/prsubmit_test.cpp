@@ -45,9 +45,22 @@ class PrSubmitTest : public QObject {
         return QString::fromUtf8(p.readAllStandardOutput()).trimmed();
     }
     QByteArray calls() { QFile f(at("gh/calls")); return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray(); }
-    PrSubmission::Request request(const QByteArray &patch) {
-        return {"darlinghq/fixture", "me:fix", "fixture: repair", "Synthetic body", {patch}, "1111111111111111111111111111111111111111"};
+    QString head() { return git({"--git-dir=seed/.git", "rev-parse", "HEAD"}); }
+    // The tree the patch gives on base, as the harvest step would report it.
+    QString treeOf(const QByteArray &patch, const QString &base) {
+        const auto restore = qScopeGuard([] { qunsetenv("GIT_INDEX_FILE"); });
+        qputenv("GIT_INDEX_FILE", at("tree.index").toUtf8());
+        if (!write("tree.patch", patch)) return {};
+        git({"-C", "seed", "--git-dir=.git", "read-tree", base});
+        QProcess apply; apply.setWorkingDirectory(at("seed")); apply.start("git", {"--git-dir=.git", "apply", "--cached", at("tree.patch")}); apply.waitForFinished();
+        return git({"-C", "seed", "--git-dir=.git", "write-tree"});
     }
+    PrSubmission::Request request(const QByteArray &patch, QString base = {}) {
+        if (base.isEmpty()) base = head();
+        const QString tree = treeOf(patch, base);
+        return {"darlinghq/fixture", "me:fix", "fixture: repair", "Synthetic body", {patch, tree}, base, {tree, "Synthetic summary"}};
+    }
+    bool nothingLeft() { return !calls().contains("pr create") && git({"--git-dir=fork.git", "for-each-ref", "refs/heads/fix"}).isEmpty(); }
     PrSubmission submission(const PrSubmission::Request &r) { return PrSubmission(r, "file://" + at("target.git"), "file://" + at("fork.git")); }
 private slots:
     void init() {
@@ -71,7 +84,7 @@ private slots:
         auto pr = submission(request(change()));
         QVERIFY2(pr.prepare(), qPrintable(pr.error()));
         QVERIFY(pr.review().contains(pr.commit()) && pr.review().contains("+new"));
-        QVERIFY2(pr.review().contains("commit 1111111111111111111111111111111111111111") && pr.review().contains(pr.commit() + " was not itself verified"), qPrintable(pr.review()));
+        QVERIFY2(pr.review().contains("PR body:\nSynthetic summary\n\nSynthetic body\n") && !pr.review().contains("not the tip"), qPrintable(pr.review()));
         QVERIFY(!calls().contains("pr create"));
         const auto outcome = pr.submit(pr.commit(), pr.tree());
         QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error)); QCOMPARE(outcome.url, QString("https://example.invalid/pull/1"));
@@ -115,16 +128,75 @@ private slots:
         const QString base = git({"-C", "clean", "rev-parse", "HEAD"}); QString error;
         QVERIFY(QDir().mkpath(at("ws"))); QVERIFY2(AgentHarvest::prepare(at("clean"), base, at("ws"), &error), qPrintable(error));
         QVERIFY(write("ws/source/file.txt", "new\n") && write("ws/source/new.o", QByteArray("\0\1", 2)) && write("ws/source/.gitignore", "*.tmp\n"));
-        auto r = request({}); r.change = AgentHarvest::patch(at("clean"), base, at("ws")); QVERIFY2(r.change.error.isEmpty(), qPrintable(r.change.error));
+        auto r = request({}, base); r.change = AgentHarvest::patch(at("clean"), base, at("ws")); QVERIFY2(r.change.error.isEmpty(), qPrintable(r.change.error));
+        r.verified.tree = r.change.tree;
         auto pr = submission(r); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
         QCOMPARE(pr.tree(), r.change.tree);
         QVERIFY2(pr.review().contains("Check these changes") && pr.review().contains("Left out of the patch") && pr.review().contains("new.o"), qPrintable(pr.review()));
         r.change.error = "Binary change to a tracked file: x"; auto refused = submission(r);
         QVERIFY(!refused.prepare()); QVERIFY(refused.error().contains("Binary change to a tracked file"));
     }
+    void refusesWhatWasNotVerified_data() {
+        QTest::addColumn<QString>("field"); QTest::addColumn<QString>("value"); QTest::addColumn<QString>("error");
+        const QString empty = "was not verified", other(40, '2'), shown = "not the tree that was shown";
+        QTest::newRow("no-verification") << "both" << "" << empty;
+        QTest::newRow("no-verified-tree") << "verified" << "" << empty;
+        QTest::newRow("no-summary") << "summary" << "" << empty;
+        QTest::newRow("blank-summary") << "summary" << " \n" << empty;
+        QTest::newRow("other-verified-tree") << "verified" << other << shown;
+        QTest::newRow("other-shown-tree") << "shown" << other << shown;
+        QTest::newRow("no-shown-tree") << "shown" << "" << shown;
+        QTest::newRow("patch-gives-another-tree") << "trees" << other << "gives another tree";
+        QTest::newRow("no-base") << "base" << "" << "full commit id";
+        QTest::newRow("branch-as-base") << "base" << "main" << "full commit id";
+        QTest::newRow("unknown-base") << "base" << other << "not in the history of main";
+    }
+    void refusesWhatWasNotVerified() {
+        QFETCH(QString, field); QFETCH(QString, value); QFETCH(QString, error);
+        auto r = request(change());
+        if (field == "both") r.verified = {};
+        else if (field == "trees") r.verified.tree = r.change.tree = value;
+        else (field == "verified" ? r.verified.tree : field == "summary" ? r.verified.summary : field == "shown" ? r.change.tree : r.base) = value;
+        auto pr = submission(r);
+        QVERIFY(!pr.prepare()); QVERIFY2(pr.error().contains(error), qPrintable(pr.error()));
+        QVERIFY(pr.submit(pr.commit(), pr.tree()).error.contains("not the prepared one")); QVERIFY(nothingLeft());
+    }
+    // The target has both commits, but the default branch does not lead to them.
+    void refusesABaseOutsideTheDefaultBranch() {
+        const QString main = head();
+        git({"-C", "seed", "checkout", "-q", "-b", "side"}); QVERIFY(write("seed/side", "x\n")); git({"-C", "seed", "add", "side"}); git({"-C", "seed", "commit", "-q", "-m", "side"});
+        const QString side = head();
+        git({"-C", "seed", "push", "-q", at("target.git"), "side"}); git({"-C", "seed", "checkout", "-q", "main"});
+        QVERIFY(side != main);
+        auto pr = submission(request(change(), side));
+        QVERIFY(!pr.prepare()); QVERIFY2(pr.error().contains("not in the history of main"), qPrintable(pr.error()));
+        QVERIFY(nothingLeft());
+    }
+    void putsTheCommitOnAnOlderBase() {
+        const QString base = head();
+        QVERIFY(write("seed/later", "x\n")); git({"-C", "seed", "add", "later"}); git({"-C", "seed", "commit", "-q", "-m", "later"}); git({"-C", "seed", "push", "-q", at("target.git"), "main"});
+        const auto r = request(change(), base);
+        auto pr = submission(r); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
+        QCOMPARE(pr.tree(), r.change.tree);
+        QVERIFY2(pr.review().contains("PR base: main at " + head()) && pr.review().contains("made against " + base + ", which is not the tip of main"), qPrintable(pr.review()));
+        const auto outcome = pr.submit(pr.commit(), pr.tree()); QVERIFY2(outcome.error.isEmpty(), qPrintable(outcome.error));
+        QCOMPARE(git({"--git-dir=fork.git", "rev-parse", "fix~1"}), base);
+        QCOMPARE(git({"--git-dir=fork.git", "rev-parse", "fix^{tree}"}), r.change.tree);
+        QCOMPARE(git({"--git-dir=fork.git", "rev-list", "--count", base + "..fix"}), QString("1"));
+    }
+    // The stored commit is swapped for one with another tree after the user saw it.
+    void refusesACommitChangedAfterReview() {
+        auto pr = submission(request(change())); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
+        const QString clones = at(".darling-launcher/"), repo = clones + QDir(clones).entryList({"pr-*"}, QDir::Dirs).value(0) + "/repo";
+        const QString other = git({"-C", repo, "-c", "user.name=x", "-c", "user.email=x@example.invalid", "commit-tree", pr.commit() + "~1^{tree}", "-p", pr.commit() + "~1", "-m", "other"});
+        auto object = [&repo](const QString &id) { return repo + "/.git/objects/" + id.left(2) + '/' + id.mid(2); };
+        QVERIFY(QFile::remove(object(pr.commit())) && QFile::copy(object(other), object(pr.commit())));
+        const auto outcome = pr.submit(pr.commit(), pr.tree());
+        QVERIFY2(outcome.error.contains("no longer matches"), qPrintable(outcome.error)); QVERIFY(nothingLeft());
+    }
     void refusesAnotherTreeThanShown() {
         auto pr = submission(request(change())); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
-        QVERIFY(pr.submit(pr.commit(), pr.commit()).error.contains("not the prepared one")); QVERIFY(!calls().contains("pr create"));
+        QVERIFY(pr.submit(pr.commit(), pr.commit()).error.contains("not the prepared one")); QVERIFY(nothingLeft());
     }
     void keepsTheCommitWhenThereIsNoFork() {
         QString kept;
@@ -149,13 +221,14 @@ private slots:
         QTest::newRow("token-in-body") << "body" << "ghp_" "abcdefghijklmnopqrstuvwxyz0123" << "body contains a token";
         QTest::newRow("user-in-branch") << "head" << "me:zebulon" << "branch name contains your user name";
         QTest::newRow("host-in-body") << "body" << "built on " + QSysInfo::machineHostName() << "body contains this computer's name";
+        QTest::newRow("home-in-summary") << "summary" << "ran /home/someone/app" << "verification summary contains a home folder path";
         QTest::newRow("home-in-patch") << "patch" << "/Users/someone/Library" << "patch contains a home folder path";
     }
     void refusesPersonalData() {
         QFETCH(QString, field); QFETCH(QString, value); QFETCH(QString, found);
         const auto user = qgetenv("USER"); const auto restore = qScopeGuard([=] { qputenv("USER", user); }); qputenv("USER", "zebulon");
         auto r = request(change("old", field == "patch" ? value.toUtf8() : QByteArray("new")));
-        if (field != "patch") (field == "title" ? r.title : field == "body" ? r.body : r.head) = value;
+        if (field != "patch") (field == "title" ? r.title : field == "body" ? r.body : field == "summary" ? r.verified.summary : r.head) = value;
         auto pr = submission(r);
         QVERIFY(!pr.prepare()); QVERIFY2(pr.error().contains(found), qPrintable(pr.error()));
         QVERIFY(PrSubmission::personalData("Resources/icon@2x.png under /Users/Shared by darling-dyld").isEmpty());

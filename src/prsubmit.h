@@ -11,9 +11,11 @@
 // nothing but the patch text comes from the agent's repository. The calls block: run them off the GUI thread.
 class PrSubmission {
 public:
-    // repo is darlinghq/<repo>, head is owner:branch. change is the harvest of the agent's work. verified is the
-    // commit the fix was run with; the PR body says when the published commit is another.
-    struct Request { QString repo, head, title, body; AgentHarvest::Result change; QString verified; };
+    // What a run of the fix measured: the tree that was built and run, and the sentences the PR body gets.
+    struct Verified { QString tree, summary; };
+    // repo is darlinghq/<repo>, head is owner:branch. change is the harvest of the agent's work and base the commit
+    // it was made against, which becomes the parent. change.tree, verified.tree and the committed tree must agree.
+    struct Request { QString repo, head, title, body; AgentHarvest::Result change; QString base; Verified verified; };
     struct Outcome {
         QString url, error;
         QString message() const { return error.isEmpty() ? "Draft PR submitted: " + url : url.isEmpty() ? error : error + " PR: " + url; }
@@ -43,7 +45,7 @@ private:
     Outcome publish(const QString &confirmedCommit, const QString &confirmedTree);
     QString keep(const QString &branch); // leaves the clone and patch on disk and returns the folder
     Request request;
-    QString targetUrl, forkUrl, gitProgram, ghProgram, failure, processError, sha, shown, prBody, baseBranch, baseSha, treeId, userName, userEmail;
+    QString targetUrl, forkUrl, gitProgram, ghProgram, failure, processError, sha, shown, prBody, baseBranch, tipSha, treeId, userName, userEmail;
     QStringList changed;
     std::unique_ptr<QTemporaryDir> work;
     std::unique_ptr<QLockFile> owner; // declared after work: released before the directory goes
