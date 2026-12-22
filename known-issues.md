@@ -70,8 +70,8 @@
 - Before a start the launcher compares a nightly's `opt/darling/libexec/darling` with its manifest. Of `bin/darling`
   and `bin/darlingserver` it checks only that they exist, are executable and not setuid, so changed content is not
   noticed.
-- The run engine compares the files once per run and again before each arm, not before each app of an arm whose
-  sessions are isolated, so a change made by an earlier app of the same arm is seen at the next arm only.
+- The run engine compares the files before each guest session, not between the apps of a shared one, so a change made
+  by an app is not seen until the next session.
 - A cancel is noticed while the files are compared, not while the manifest itself is read.
 - A nightly installed before the manifest existed has none, so changes to its files are not noticed.
 - The mode of that top folder itself is not recorded, so a change to it is not noticed.

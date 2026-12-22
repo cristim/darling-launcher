@@ -120,21 +120,27 @@ class NightlyRunTest(Fixture):
         self.calls.unlink()
         system.write_text("changed!!")
         state = self.run_on(install)
-        self.assertEqual(state["state"], "failed")
+        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("failed", "changed"))
         self.assertIn("system was changed", state["arms"][0]["apps"][0]["invalid_reason"])
         self.assertEqual((self.called(), self.records()), ("", []))
 
-    def test_each_arm_compares_the_files_again(self):
+    def test_the_files_are_compared_before_each_session(self):
         install, system = self.recorded_nightly()
-        arms = [{"name": "one"}, {"name": "two"}]
-        apps = self.raw([("grow", f"echo longer >> '{system}'", {})])["apps"]
+        apps = self.raw([("grow", f"echo longer >> '{system}'", {}), ("next", "true", {})])["apps"]
         with patch.object(job.nightly, "check_files", wraps=job.nightly.check_files) as compared:
-            state = self.run_on(install, apps=apps, arms=arms)
-        self.assertEqual(compared.call_count, 3)  # once for the run, then before each arm
-        self.assertEqual(state["state"], "partial")
-        self.assertEqual(state["arms"][0]["apps"][0]["rc"], 0)
-        self.assertIn("system was changed", state["arms"][1]["apps"][0]["invalid_reason"])
+            state = self.run_on(install, apps=apps, arms=[{"name": "one", "session": "per_app"}])
+        self.assertEqual(compared.call_count, 2)
+        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("partial", "changed"))
+        first, second = state["arms"][0]["apps"]
+        self.assertEqual((first["rc"], second["status"]), (0, "INVALID"))
+        self.assertIn("system was changed", second["invalid_reason"])
         self.assertEqual(self.called().count("shell"), 1)
+
+    def test_a_run_that_reaches_no_session_says_the_files_were_not_compared(self):
+        install = self.recorded_nightly()[0]
+        with patch.object(job.gates, "floor_reason", return_value="disk floor"):
+            state = self.run_on(install)
+        self.assertEqual(state["install"]["runtime_files"], "not_checked")
 
     def test_a_cancel_ends_the_comparison(self):
         install = self.recorded_nightly()[0]
