@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 import socket
@@ -70,6 +71,51 @@ class Judge(unittest.TestCase):
                 ({"mounts": ["/dev/shm", True, "tmpfs", False]}, "mounted")):
             with self.subTest(message=message), self.assertRaisesRegex(FixError, message):
                 sandbox.judge(self.report(**change), ["/in"], "/out/work", self.HOST)
+
+    def test_only_an_overlaid_file_may_be_mounted_inside_an_input_and_it_has_to_show_the_overlay(self):
+        with tempfile.TemporaryDirectory() as root:
+            file = fakes.put(os.path.realpath(root) + "/patched", "new")
+            shown = hashlib.sha256(b"new").hexdigest()
+            mount, overlays = ["/in/x.c", False, "btrfs", False], {"/in/x.c": file}
+            good = dict(self.report(mounts=mount), overlays={"/in/x.c": shown})
+            sandbox.judge(good, ["/in"], "/out/work", self.HOST, overlays)
+            for report, message in (
+                    (dict(self.report(), overlays={"/in/x.c": shown}), "does not show its overlay"),
+                    (dict(good, overlays={"/in/x.c": "old"}), "does not show its overlay"),
+                    (dict(self.report(mounts=["/in/x.c", True, "btrfs", False]), overlays=good["overlays"]),
+                     "mounted writable"),
+                    (dict(good, mounts=good["mounts"] + [["/in/y.c", False, "btrfs", False]]),
+                     "mounted at /in/y.c")):
+                with self.subTest(message=message), self.assertRaisesRegex(FixError, message):
+                    sandbox.judge(report, ["/in"], "/out/work", self.HOST, overlays)
+            with self.assertRaisesRegex(FixError, "mounted at /in/x.c"):
+                sandbox.judge(good, ["/in"], "/out/work", self.HOST)
+
+    def test_an_overlay_is_a_regular_file_over_an_existing_file_of_an_input(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = os.path.realpath(temporary)
+            tree, work = root + "/src", root + "/out/work"
+            target, host = fakes.put(tree + "/x.c"), fakes.put(root + "/patched/x.c")
+            outside, unpatched = fakes.put(root + "/outside"), fakes.put(work + "/x.c")
+            os.symlink(host, root + "/link")
+            os.symlink("x.c", tree + "/link.c")
+            os.symlink(root, tree + "/up")
+            argv = sandbox.bubblewrap([tree], work, {target: host})
+            at = argv.index(target)
+            self.assertEqual(argv[at - 2:at], ["--ro-bind", host])
+            self.assertGreater(at, argv.index(tree))
+            for overlays, message in (({target: root + "/link"}, "refused the overlay"),
+                                      ({target: tree}, "refused the overlay"),
+                                      ({target: root + "/none"}, "refused the overlay"),
+                                      ({target: unpatched}, "refused the overlay"),
+                                      ({outside: host}, "in the source tree"),
+                                      ({tree + "/new.c": host}, "in the source tree"),
+                                      ({tree + "/link.c": host}, "in the source tree"),
+                                      ({tree + "/up/outside": host}, "in the source tree"),
+                                      ({tree + "/../outside": host}, "in the source tree"),
+                                      ({tree: host}, "in the source tree")):
+                with self.subTest(overlays=overlays), self.assertRaisesRegex(FixError, message):
+                    sandbox.bubblewrap([tree], work, overlays)
 
 
 @unittest.skipUnless(shutil.which("bwrap"), "bwrap is not installed")
