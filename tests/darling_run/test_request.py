@@ -81,6 +81,16 @@ class RequestTest(unittest.TestCase):
         self.assertEqual(len(self.check(apps=apps)["apps"]), 128)
         self.refused("1 to 128", apps=apps + [{**apps[0], "id": "one-more"}])
 
+    def test_a_file_may_be_under_any_root_of_the_run(self):
+        os.makedirs(self.top + "/slots/one/dprefix")
+        for name in ("apps", "over", "install", "data/mounts", "slots/one/dprefix"):
+            self.file(name + "/pinned", 0o644)
+            with self.subTest(name):
+                self.check(app={"files": [{"path": f"{self.top}/{name}/pinned", "sha256": "a" * 64}]})
+        for name in ("out", "slots/one"):
+            self.file(name + "/pinned", 0o644)
+            self.refused("files.path must be", app={"files": [{"path": f"{self.top}/{name}/pinned", "sha256": "a" * 64}]})
+
     def test_defaults(self):
         result = self.check()
         self.assertEqual((result["dprefix"], result["max_wait_s"], result["collect_missing"]),

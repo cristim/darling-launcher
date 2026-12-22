@@ -213,6 +213,26 @@ class PerAppTest(Fixture):
         self.assertIn(state["state"], ("failed", "partial"))
         self.assertIn("armlib", state["error"])
 
+    def test_an_app_that_differs_by_prepend_alone_is_described(self):
+        library = self.top + "/over/lib/a.dylib"
+        _, _, apps = self.run_job([("one", "true", {"prepend": {"insert": [library]}})], env={"MY_VAR": "1"})
+        one = apps["one"]
+        self.assertEqual((one["env"], one["overrides"], one["policy"]),
+                         ({"MY_VAR": "1"}, [{"path": library, "sha256": hashlib.sha256(b"x").hexdigest()}], None))
+        self.assertNotIn("session", one)
+
+    def test_a_link_that_dangled_at_the_request_still_blocks_the_app(self):
+        os.makedirs(self.top + "/over/fw/d")
+        link = self.top + "/over/fw/d/link"
+        os.symlink("nowhere", link)
+        raw = self.raw([("one", "true", {"prepend": {"framework": [self.top + "/over/fw"]}})])
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        os.unlink(link)  # repaired while the run waits
+        app = job.Job(self.config, run, os.environ).run()["arms"][0]["apps"][0]
+        self.assertEqual(app["status"], "INVALID")
+        self.assertIn("dangling symlink", app["invalid_reason"])
+
     def test_a_session_with_no_app_left_is_not_started(self):
         os.makedirs(self.top + "/over/fw/d")
         raw = self.raw([("gone", "true", {"prepend": {"framework": [self.top + "/over/fw"]}}), ("ok", "true", {})],
