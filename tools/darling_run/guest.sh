@@ -7,7 +7,8 @@ exec 3< "$1" || exit 2
 next() {
 	IFS= read -r -d '' tok <&3 || { echo "SPEC-ERROR truncated"; exit 2; }
 }
-processes() { ps -axo pid=,ppid=,comm=; }
+# Always the first part of a pipeline. exec, so that ps is a child of this script, not of a subshell the filter below misses.
+processes() { exec ps -axo pid=,ppid=,comm=; }
 # The pid and all its descendants, collected before any of them is killed.
 tree() {
 	ps -axo pid=,ppid= | awk -v root="$1" '{ kids[$2] = kids[$2] " " $1 }

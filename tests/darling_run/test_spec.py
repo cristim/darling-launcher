@@ -33,12 +33,12 @@ class SpecTest(unittest.TestCase):
         return GuestApp(ident, guest_path(exe), tuple(args), env or {}, bound,
                         guest_path(self.dir / f"{ident}.log"))
 
-    def run_guest(self, apps, script=GUEST_SH):
+    def run_guest(self, apps, script=GUEST_SH, wrap=()):
         spec = self.dir / "spec"
         write_spec(spec, apps)
         out = self.dir / "guest.out"
         with open(out, "wb") as f:
-            subprocess.run([HERE / "fake_darling.py", "shell", "/bin/bash", guest_path(script),
+            subprocess.run([*wrap, HERE / "fake_darling.py", "shell", "/bin/bash", guest_path(script),
                             guest_path(spec)], stdout=f, stderr=subprocess.DEVNULL, check=True, timeout=60)
         return read_records(out, [a.id for a in apps])
 
@@ -73,6 +73,19 @@ class SpecTest(unittest.TestCase):
         left = Path(f"{pids}.orphan").read_text().strip()
         self.assertIn(left, [x.split()[0] for x in records["orphan"].leftovers])
         self.assertFalse(records["orphan"].timed_out)
+
+    def test_the_leftovers_are_the_apps_and_never_the_scripts_own_processes(self):
+        # A pid namespace of its own: any process of this computer would count otherwise. The outer sh is pid 1, so
+        # that an orphan does not become a child of guest.sh.
+        private = ("unshare", "-Urpf", "--mount-proc", "sh", "-c", '"$@"; exit $?', "sh")
+        if subprocess.run([*private, "true"], capture_output=True).returncode:
+            self.skipTest("no private pid namespace here")
+        pid = self.dir / "orphan.pid"
+        orphan = f'( sleep 6 >/dev/null 2>&1 & echo $! > {shlex.quote(str(pid))} )\n'
+        records = self.run_guest([self.app("quiet", self.script("quiet", "true\n")),
+                                  self.app("orphan", self.script("orphan", orphan))], wrap=private)
+        self.assertEqual(records["quiet"].leftovers, ())
+        self.assertEqual(records["orphan"].leftovers, (f"{pid.read_text().strip()} sleep",))
 
     def test_a_finished_app_leaves_no_watchdog_sleep_behind(self):
         bound = 100000 + os.getpid()  # names this run's watchdog sleep and no other
