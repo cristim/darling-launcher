@@ -3,6 +3,7 @@
 #include "discovery.h"
 #include "dyldcachestore.h"
 #include "launchenv.h"
+#include "log.h"
 #include "nightlyruntime.h"
 #include "prefixgate.h"
 #include "prefixstate.h"
@@ -10,6 +11,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QLockFile>
@@ -18,6 +20,7 @@
 #include <QScopeGuard>
 #include <QStorageInfo>
 #include <QThread>
+#include <QTimer>
 #include <QUuid>
 #include <csignal>
 #include <fcntl.h>
@@ -38,7 +41,7 @@ struct Ran {
     QByteArray output, errors;
 };
 // Keeps at most limit bytes of output. When the time is up or the caller cancels, `stop` asks the process to end and
-// then its process group is killed. Never after a normal exit: what a darling client started may be the server.
+// then its process group is killed. Never after a normal exit: the group's number may belong to someone else by then.
 Ran run(QProcess &process, const QString &program, const QStringList &args, int ms, qint64 limit, const Cancelled &cancelled = {},
         const std::function<void()> &stop = {}) {
     Ran ran;
@@ -52,23 +55,35 @@ Ran run(QProcess &process, const QString &program, const QStringList &args, int 
         if (process.processChannelMode() != QProcess::MergedChannels) keep(&ran.errors, process.readAllStandardError());
     };
     if (!process.childProcessModifier()) process.setChildProcessModifier([] { ::setpgid(0, 0); });
+    // Dropped as it arrives, also while `stop` waits in an event loop of its own: a busy machine reads a lot between two ticks.
+    QTimer tick;
+    QObject::connect(&process, &QProcess::readyReadStandardOutput, &tick, drain);
+    QObject::connect(&process, &QProcess::readyReadStandardError, &tick, drain);
+    tick.start(50);
     QElapsedTimer clock;
     clock.start();
     process.start(program, args);
     if (!process.waitForStarted()) { ran.errors = process.errorString().toUtf8(); return ran; }
     ran.started = true;
     const pid_t group = pid_t(process.processId());
-    while (process.state() != QProcess::NotRunning && !process.waitForFinished(50)) {
-        drain();
-        if (clock.elapsed() < ms && !(cancelled && cancelled())) continue;
+    // QProcess::waitForFinished does not return while the process keeps writing, so an event loop waits.
+    const auto ended = [&](qint64 until, const Cancelled &giveUp) {
+        QEventLoop loop;
+        QObject::connect(&process, &QProcess::finished, &loop, &QEventLoop::quit);
+        QObject::connect(&tick, &QTimer::timeout, &loop, [&] {
+            if (clock.elapsed() >= until || (giveUp && giveUp())) loop.quit();
+        });
+        if (process.state() != QProcess::NotRunning) loop.exec();
+        return process.state() == QProcess::NotRunning;
+    };
+    if (!ended(ms, cancelled)) {
         ran.stopped = true;
-        if (stop) { stop(); process.waitForFinished(5000); }
-        break;
+        if (stop) { stop(); ended(clock.elapsed() + 5000, {}); }
     }
     ran.seconds = clock.elapsed() / 1000.0;
     if (ran.stopped) {
         ::kill(-group, SIGKILL);
-        process.waitForFinished(5000);
+        ended(clock.elapsed() + 5000, {});
     }
     drain();
     ran.signalled = process.exitStatus() == QProcess::CrashExit;
@@ -104,7 +119,7 @@ private:
     bool save();
     void sendShutdown() const;
     bool shutDown() const;
-    QString guest(const QString &name, const Library &library, int limitMs, bool warmUp, FixVerdict::Result *judged);
+    QString guest(const QString &name, const Library &library, int limitMs, FixVerdict::Result *judged);
     QString buildLibraries(Library *control, Library *patched);
     QString steps();
 };
@@ -154,11 +169,9 @@ bool Verification::shutDown() const {
 }
 
 // One start of the app and the shutdown after it. Returns why the verification cannot go on, else empty.
-QString Verification::guest(const QString &name, const Library &library, int limitMs, bool warmUp, FixVerdict::Result *judged) {
+QString Verification::guest(const QString &name, const Library &library, int limitMs, FixVerdict::Result *judged) {
     if (cancelled()) return "Cancelled.";
     QString why, error, note;
-    // Someone else's processes: refuse, and above all do not shut them down.
-    if (PrefixState::runningOrStarting(options.prefix, PrefixState::systemProcFs(), &why)) return "The prefix is in use: " + why;
     QProcessEnvironment env = hostEnvironment(), shell;
     if (!LaunchEnv::forRun(LaunchEnv::RunKind::App, &env, options.prefix, DyldCacheStore::configuredRoot(), options.app.mid(1), &error, &note)
         || !LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &env, options.launcher, {}, options.prefix, &error))
@@ -166,13 +179,17 @@ QString Verification::guest(const QString &name, const Library &library, int lim
     // What NightlyRuntime::beforeStart does, without its shared lock: this prefix is locked exclusively already.
     if (const QString problem = NightlyRuntime::preflight(options.launcher, env); !problem.isEmpty()) return problem;
     if (!NightlyRuntime::recordRuntime(options.launcher, options.prefix, &error)) return error;
+    // Someone else's processes: refuse, and above all do not shut them down. Asked right before the start, because a
+    // darling started in a terminal knows no lock.
+    if (PrefixState::runningOrStarting(options.prefix, PrefixState::systemProcFs(), &why)) return "The prefix is in use: " + why;
     say("Running the app: " + name + "…");
     record["running"] = true;
     if (!save()) return "The record of the verification cannot be written.";
     Ran ran;
     // Only the command: the client that is being stopped still counts as using the prefix.
     const auto stop = [this] { sendShutdown(); };
-    if (warmUp) {
+    {
+        // Every run: the server hands its own environment to all of the guest, so it must start without the library.
         shell = env;
         LaunchEnv::stripDyld(&shell);
         QProcess process;
@@ -247,7 +264,7 @@ QString Verification::buildLibraries(Library *control, Library *patched) {
 
 QString Verification::steps() {
     FixVerdict::Result original;
-    if (const QString why = guest("without any new library", {}, options.failureLimitMs, true, &original); !why.isEmpty()) return why;
+    if (const QString why = guest("without any new library", {}, options.failureLimitMs, &original); !why.isEmpty()) return why;
     if (original.kind != FixVerdict::Kind::FailedAsReported) return FixVerdict::decide(original, {}, {}).reason;
     double longest = result.runs.last().seconds;
     Library control, patched;
@@ -260,11 +277,11 @@ QString Verification::steps() {
     for (int i = 0; i < FixVerdict::kRuns; ++i) {
         const QString number = QString::number(i + 1);
         FixVerdict::Result judged;
-        if (const QString why = guest("without the patch " + number, control, options.failureLimitMs, false, &judged); !why.isEmpty()) return why;
+        if (const QString why = guest("without the patch " + number, control, options.failureLimitMs, &judged); !why.isEmpty()) return why;
         controls << judged;
         if (judged.kind == FixVerdict::Kind::FailedAsReported) longest = qMax(longest, result.runs.last().seconds);
         const int limit = qBound(options.minWorkMs, int(3000 * longest), options.maxWorkMs);
-        if (const QString why = guest("with the patch " + number, patched, limit, false, &judged); !why.isEmpty()) return why;
+        if (const QString why = guest("with the patch " + number, patched, limit, &judged); !why.isEmpty()) return why;
         patches << judged;
     }
     const FixVerdict::Verdict verdict = FixVerdict::decide(original, controls, patches);
@@ -297,14 +314,20 @@ Result Verification::run() {
     record = {{"owner", kOwner}, {"prefix", options.prefix}, {"launcher", options.launcher}, {"image", options.failure.expectedIn},
               {"symbol", options.failure.symbol}, {"repository", options.repository}, {"base", options.base}, {"tree", options.tree},
               {"running", false}};
-    if (!owner.tryLock(0) || !save()) return refuse("Cannot write the verification folder " + work);
+    if (!owner.tryLock(0) || !save()) {
+        owner.unlock();
+        QFile::remove(result.record);
+        QDir().rmdir(work);
+        result.record.clear();
+        return refuse("Cannot write the verification folder " + work);
+    }
 
     result.reason = steps();
     result.cancelled = cancelled();
     if (result.cancelled) { result.verified = false; result.reason = "Cancelled."; }
     SafeFs::Fd dir(::open(QFile::encodeName(work).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     for (const char *name : {"out", "tools"})
-        if (!SafeFs::removeTree(dir.fd, name, &error)) say("Cannot delete the built libraries in " + work + ": " + error);
+        if (!SafeFs::removeTree(dir.fd, name, &error)) result.leftover = "Cannot delete the built libraries in " + work + ": " + error;
     record["verified"] = result.verified;
     record["reason"] = result.reason;
     save();
@@ -331,10 +354,15 @@ QList<Interrupted> sweep() {
         if (record.value("owner").toString() != kOwner) continue;
         SafeFs::Fd dir(::open(QFile::encodeName(entry.filePath()).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
         QString error;
-        for (const char *part : {"out", "tools"}) SafeFs::removeTree(dir.fd, part, &error);
+        for (const char *part : {"out", "tools"})
+            if (!SafeFs::removeTree(dir.fd, part, &error)) LauncherLog::write("verify", "Cannot delete the built libraries in " + entry.filePath() + ": " + error);
         if (!record.value("running").toBool()) continue;
-        interrupted << Interrupted{record.value("prefix").toString(), record.value("launcher").toString()};
-        record["running"] = false; // reported once
+        const QString prefix = record.value("prefix").toString();
+        if (PrefixState::runningOrStarting(prefix)) { // reported at every start until it is stopped
+            interrupted << Interrupted{prefix, record.value("launcher").toString()};
+            continue;
+        }
+        record["running"] = false;
         LauncherCore::writeJsonAtomic(path, record, &error);
     }
     return interrupted;

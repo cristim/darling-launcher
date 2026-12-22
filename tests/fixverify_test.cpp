@@ -11,6 +11,7 @@
 #include <QtTest>
 #include <csignal>
 #include <memory>
+#include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -114,6 +115,7 @@ class FixVerifyTest : public QObject {
     QString folder() const { return data + "/verify/" + folders().value(0); }
     QJsonObject record() const { return QJsonDocument::fromJson(slurp(folder() + "/record.json")).object(); }
     void hook(const QString &run, const QByteArray &script) { QVERIFY(writeFile(t + "/hook." + run, script)); }
+    void serverGone() { QFile::remove(options.prefix + "/.init.pid"); QDir(t + "/proc/4242").removeRecursively(); }
     // Nothing left of one verification: no built library, no process, both locks free.
     void clean() {
         for (const QString &name : folders()) QCOMPARE(QDir(data + "/verify/" + name).entryList(QDir::AllEntries | QDir::NoDotAndDotDot), QStringList{"record.json"});
@@ -157,6 +159,7 @@ private slots:
         QStringList progress;
         hooks.progress = [&](const QString &message) { progress << message; };
         bool startsRefused = false;
+        hook("shell", "env >> \"$T/env.shell\"");
         hooks.consent = [&] {
             ++asked;
             QString error;
@@ -169,9 +172,13 @@ private slots:
         QCOMPARE(asked, 1);
         QVERIFY(progress.size() >= 9);
         QCOMPARE(result.runs.size(), 7);
-        QCOMPARE(calls(), QByteArray("status shell exec shutdown") + QByteArray(" status exec shutdown").repeated(6));
+        QCOMPARE(calls(), QByteArray("status shell exec shutdown") + QByteArray(" status shell exec shutdown").repeated(6));
         const QStringList lines = QString::fromUtf8(slurp(options.prefix + ".calls")).split('\n', Qt::SkipEmptyParts);
         for (const QString &line : lines) QVERIFY2(line.endsWith("rootless=1 nonroot=unset"), qPrintable(line));
+        // The guest system boots without the library; only the app gets it.
+        const QByteArray boots = slurp(t + "/env.shell");
+        QCOMPARE(boots.count("DPREFIX="), 7);
+        QVERIFY2(!boots.contains("DYLD_"), boots.constData());
         for (int n = 1; n <= 7; ++n) {
             const QByteArray env = slurp(t + "/env." + QString::number(n));
             QVERIFY(env.contains("DYLD_PRINT_LIBRARIES=1\n") && env.contains("DARLING_CRASH_REPORT=1\n") && env.contains("DPREFIX=" + options.prefix.toUtf8() + '\n'));
@@ -228,6 +235,28 @@ private slots:
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(!result.verified && result.reason.contains("differ"), qPrintable(result.reason));
     }
+    // Output without a pause must not keep the time limit or the size limit from being applied.
+    // Not `yes`: it prints gigabytes, which all stay in memory once the runner has a bug here.
+    void endlessOutputIsStoppedAtTheLimit() {
+        hook("3", "echo \"dyld: loaded: $lib\"; exec timeout 12 sh -c 'while :; do echo x; done'");
+        options.maxWorkMs = 1000; options.outputLimit = 4096;
+        const FixVerify::Result result = FixVerify::verify(options, hooks);
+        QVERIFY2(!result.verified && result.reason.contains("too much"), qPrintable(result.reason));
+        QVERIFY2(result.runs.value(2).seconds < 11, qPrintable(QString::number(result.runs.value(2).seconds)));
+        clean();
+    }
+    // The app prints 200 MB while a slow `darling shutdown` is waited for.
+    void outputDuringTheShutdownIsDropped() {
+        makeNightly(fakeDarling("[ \"$1\" = shutdown ] && [ \"$(cat \"$DPREFIX.t/n\")\" = 3 ] && touch \"$DPREFIX.t/stopping\" && sleep 2\n" + kGuest));
+        hook("3", "until [ -e \"$T/stopping\" ]; do sleep 0.05; done; head -c 200000000 /dev/zero; exec sleep 12");
+        options.maxWorkMs = 1000;
+        const auto peak = [] { rusage usage; ::getrusage(RUSAGE_SELF, &usage); return usage.ru_maxrss / 1024; };
+        const long before = peak();
+        const FixVerify::Result result = FixVerify::verify(options, hooks);
+        QVERIFY2(!result.verified && result.reason.contains("too much"), qPrintable(result.reason));
+        QVERIFY2(peak() - before < 100, qPrintable(QString::number(peak() - before) + " MB"));
+        clean();
+    }
     void aClientThatOutlivesTheShutdownIsKilled() {
         hook("3", "echo \"dyld: loaded: $lib\"; echo $$ >> \"$T/pids\"; /bin/sleep 30 & echo $! >> \"$T/pids\"; wait");
         const FixVerify::Result result = FixVerify::verify(options, hooks);
@@ -270,7 +299,7 @@ private slots:
         hooks.consent = [this] { return writeFile(options.prefix + "/.init.pid", "77") && writeFile(t + "/proc/77/comm", "darlingserver\n"); };
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(result.reason.contains("in use"), qPrintable(result.reason));
-        QCOMPARE(calls(), QByteArray("status shell exec shutdown"));
+        QCOMPARE(calls(), QByteArray("status shell exec shutdown status"));
     }
     void declinedConsentRunsNoBuiltLibrary() {
         hooks.consent = [this] { ++asked; return false; };
@@ -311,7 +340,9 @@ private slots:
         const auto left = FixVerify::sweep();
         QCOMPARE(left.size(), 1);
         QVERIFY(left.first().prefix == options.prefix && left.first().launcher == launcher);
-        QVERIFY(FixVerify::sweep().isEmpty());
+        QCOMPARE(FixVerify::sweep().size(), 1); // still running, so said again
+        serverGone();
+        QVERIFY(FixVerify::sweep().isEmpty() && !record()["running"].toBool());
     }
     void cancel_data() {
         QTest::addColumn<QString>("phase"); QTest::addColumn<int>("starts");
@@ -368,6 +399,7 @@ private slots:
         if (!building) QVERIFY(left.first().prefix == options.prefix && left.first().launcher == launcher);
         QCOMPARE(QDir(ours).entryList(QDir::AllEntries | QDir::System | QDir::NoDotAndDotDot), QStringList{"record.json"});
         QVERIFY(QFileInfo::exists(kept + "/file") && QFileInfo::exists(other + "/out/file") && QFileInfo::exists(data + "/verify/ffffffffffff/out/file"));
+        serverGone();
         QVERIFY(FixVerify::sweep().isEmpty());
         for (const QByteArray &pid : slurp(t + "/pids").split('\n'))
             if (pid.toInt() > 0) ::kill(pid.toInt(), SIGKILL); // the app that a real guest would still be running

@@ -34,13 +34,14 @@ struct Result {
     bool verified = false, cancelled = false;
     QString reason;
     QList<Run> runs;
-    QString record; // the record on disk; empty when nothing was started
+    QString record;   // the record on disk; empty when nothing was started
+    QString leftover; // why the built libraries are still on disk; normally empty
 };
 // Blocks for the whole verification and calls the hooks on the calling thread: run it off the GUI thread.
 Result verify(const Options &options, const Hooks &hooks);
 
 // A verification whose launcher died during a run: the app may still be running with a built library.
 struct Interrupted { QString prefix, launcher; };
-// Call at start. Deletes the built libraries that a dead launcher left behind.
+// Call at start. Deletes the built libraries that a dead launcher left behind; returns the prefixes still in use.
 QList<Interrupted> sweep();
 }
