@@ -26,7 +26,7 @@ import unicodedata
 
 # -I leaves the script's directory off sys.path; appended, so nothing beside the script can shadow the standard library.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
-from darling_run import mcp_tools, nightly as nightlies  # noqa: E402
+from darling_run import mcp_tools, nightly as nightlies, prefixgate  # noqa: E402
 
 SERVER_NAME = "darling-launcher-mcp"
 SERVER_VERSION = "0.1.0"
@@ -1045,37 +1045,39 @@ def build_tools(server):
         update = nightlies.prefix_update(dirs, binary, str(prefix))
         if update:
             raise ToolError(nightlies.update_message(update, prefix))
-        if nightlies.locate(dirs, binary)[0]:
-            nightly_preflight(binary, env)
-        nightlies.record(dirs, binary, str(prefix))
-        server.launch_logs()  # refuses a symlinked logs directory
-        log_dir = config.log_dir / LAUNCH_LOG_DIR
-        log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        # UTC, so local-time changes (a DST fall-back repeats an hour) cannot reorder names; the stamp never goes behind this
-        # process's previous launch, and a counter orders launches within one second, so the lexically last name is the newest.
-        stamp = max(time.strftime("%Y%m%dT%H%M%S", time.gmtime()), server.launch_stamp)
-        server.launch_sequence = server.launch_sequence + 1 if stamp == server.launch_stamp else 0
-        server.launch_stamp = stamp
-        log_name = f"{stamp}-{server.launch_sequence:04x}{secrets.token_hex(2)}.log"
-        argv = [binary, "exec", guest]
-        try:
-            fd = os.open(log_dir / log_name, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        except OSError as error:
-            raise ToolError(f"cannot create the launch log: {error.strerror}")
-        try:
-            os.write(fd, f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} [launch:{app['name']}] {prefix.name}: {' '.join(argv)}\n".encode())
+        with prefixgate.Start(str(prefix)) as start:  # first: nothing is run or recorded for a prefix being updated
+            if nightlies.locate(dirs, binary)[0]:
+                nightly_preflight(binary, env)
+            nightlies.record(dirs, binary, str(prefix))
+            server.launch_logs()  # refuses a symlinked logs directory
+            log_dir = config.log_dir / LAUNCH_LOG_DIR
+            log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            # UTC, so local-time changes (a DST fall-back repeats an hour) cannot reorder names; the stamp never goes behind this
+            # process's previous launch, and a counter orders launches within one second, so the lexically last name is the newest.
+            stamp = max(time.strftime("%Y%m%dT%H%M%S", time.gmtime()), server.launch_stamp)
+            server.launch_sequence = server.launch_sequence + 1 if stamp == server.launch_stamp else 0
+            server.launch_stamp = stamp
+            log_name = f"{stamp}-{server.launch_sequence:04x}{secrets.token_hex(2)}.log"
+            argv = [binary, "exec", guest]
             try:
-                proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=subprocess.STDOUT, env=env, cwd="/", start_new_session=True, close_fds=True)
+                fd = os.open(log_dir / log_name, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             except OSError as error:
-                raise ToolError(f"could not start darling: {error.strerror}")
-            server.track(proc)
-            deadline = time.monotonic() + args.get("wait_seconds", 5)
-            while proc.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.02)
-            code = proc.poll()
-            output = os.pread(fd, MAX_CHILD_OUTPUT, 0).decode("utf-8", "replace")
-        finally:
-            os.close(fd)
+                raise ToolError(f"cannot create the launch log: {error.strerror}")
+            try:
+                os.write(fd, f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} [launch:{app['name']}] {prefix.name}: {' '.join(argv)}\n".encode())
+                try:
+                    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=fd, stderr=subprocess.STDOUT, env=env, cwd="/", start_new_session=True, close_fds=True)
+                except OSError as error:
+                    raise ToolError(f"could not start darling: {error.strerror}")
+                start.follow(proc)
+                server.track(proc)
+                deadline = time.monotonic() + args.get("wait_seconds", 5)
+                while proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                code = proc.poll()
+                output = os.pread(fd, MAX_CHILD_OUTPUT, 0).decode("utf-8", "replace")
+            finally:
+                os.close(fd)
         for old in server.launch_logs()[:-MAX_LAUNCH_LOGS]:
             try:
                 if time.time() - os.lstat(log_dir / old).st_mtime >= MIN_PRUNE_AGE_SECONDS:
@@ -1299,7 +1301,9 @@ def build_tools(server):
              "Its output goes to its own file under logs/mcp-launch (newest: tail_log source 'mcp-launch'); the file grows without a size cap while the app runs, and "
              "only files beyond the newest 20 that were last written over an hour ago are deleted. "
              "A darlinghq nightly is refused when it is damaged, too old to have `darling status`, or cannot use the prefix; a start is refused with a message "
-             "beginning prefix_needs_update when another runtime last started the initialized prefix and either of the two is a nightly.",
+             "beginning prefix_needs_update when another runtime last started the initialized prefix and either of the two is a nightly. It is also refused "
+             "with a message beginning prefix_busy, prefix_update_unfinished or prefix_lock_unusable while the prefix is being changed, has an update that "
+             "did not finish, or its start lock cannot be used.",
              {"prefix": prefix_property, "app": {"type": "string", "minLength": 1, "maxLength": 256, "description": "App name or bundle path from list_apps."},
               "confirm": confirm_property, "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 60, "description": "How long to wait for an early exit, default 5."}},
              ["prefix", "app", "confirm"], launch_app, False, {"state": {"type": "string"}, "pid": {"type": "integer"}, "output": {"type": "string"}}),

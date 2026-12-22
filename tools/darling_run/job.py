@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The job the gate runs: every arm of a validated request on its slot, one darling session per arm or per app."""
+import contextlib
 import os
 import resource
 import select
@@ -8,7 +9,7 @@ import subprocess
 import time
 import traceback
 
-from . import config as configuration, evidence, gates, nightly, outcome, paths, rundir, spec, teardown
+from . import config as configuration, evidence, gates, nightly, outcome, paths, prefixgate, rundir, spec, teardown
 from .display import HeadlessDisplay
 
 POLL_S = 0.5
@@ -189,16 +190,19 @@ class Job:
         if foreign:
             self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {env['DPREFIX']}", "failed")
             return False
-        # The store keeps a recorded nightly, and none is recorded while one is being removed.
+        # The start lock goes on to the guest. The store keeps a recorded nightly, and none is recorded while one is being
+        # removed.
         try:
-            nightly.start(self.data_dirs, self.darling, env["DPREFIX"])
+            with prefixgate.Start(env["DPREFIX"]) as start:
+                nightly.start(self.data_dirs, self.darling, env["DPREFIX"])
+                # stderr apart: launchd's messages must not mix into the records on stdout.
+                with open(out, "wb") as sink, open(errors, "wb") as noise:
+                    guest = subprocess.Popen([self.darling, "shell", "/bin/bash", paths.guest_path(GUEST_SH), paths.guest_path(spec_path)],
+                                             env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=noise, start_new_session=True)
+                start.follow(guest)
         except nightly.Refused as error:
             self._abandon(index, str(error), "failed")
             return False
-        # stderr apart: launchd's messages must not mix into the records on stdout.
-        with open(out, "wb") as sink, open(errors, "wb") as noise:
-            guest = subprocess.Popen([self.darling, "shell", "/bin/bash", paths.guest_path(GUEST_SH), paths.guest_path(spec_path)],
-                                     env=env, stdin=subprocess.DEVNULL, stdout=sink, stderr=noise, start_new_session=True)
         try:
             while guest.poll() is None and not self._stop():
                 if time.monotonic() > deadline:
@@ -218,7 +222,8 @@ class Job:
                 time.sleep(POLL_S)
         finally:
             if guest.poll() is None:
-                os.killpg(guest.pid, signal.SIGKILL)
+                with contextlib.suppress(ProcessLookupError):  # it can end right here, and the teardown must still run
+                    os.killpg(guest.pid, signal.SIGKILL)
             guest.wait()
             self.state["teardown"].append({"arm": arm["name"], **teardown.teardown(self.darling, env, os.getpid())})
             teardown.reap_orphans()

@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
-from darling_run import config, job, paths, request, rundir, teardown  # noqa: E402
+from darling_run import config, job, paths, prefixgate, request, rundir, teardown  # noqa: E402
 
 
 class Fixture(unittest.TestCase):
@@ -180,6 +180,53 @@ class JobTest(Fixture):
         state = self.job([("a", 'echo "dyld[1]: Symbol not found: _x"; exit 134', {})]).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "load_failed")
         self.assertIn("_x", self.apps_of(state)["a"]["reason"])
+
+
+class PrefixGateRunTest(Fixture):
+    """Gated runs keep the same start lock as launch_app and the launcher."""
+
+    def slot(self):
+        os.makedirs(self.top + "/slots/one/dprefix/private/etc")
+        return Path(self.top, "slots/one/dprefix")
+
+    def run_one(self, body="true"):
+        run, fd = rundir.create(self.config.data_dir, request.validate(self.raw([("say", body, {})]), self.config))
+        self.addCleanup(os.close, fd)
+        return job.Job(self.config, run, os.environ).run()
+
+    def probe(self):
+        """An app that records whether a writer could take the slot: 1 while the start holds it."""
+        return f'flock -n -x "{self.top}/slots/one/dprefix/.darling-launcher/lock" true; echo $? > "{self.top}/probe"'
+
+    def test_an_open_journal_starts_nothing_on_the_slot(self):
+        journal = self.slot() / ".darling-launcher/updates/1/journal.json"
+        journal.parent.mkdir(parents=True)
+        journal.write_text('{"state":"applying"}')
+        state = self.run_one()
+        self.assertEqual(state["state"], "failed")
+        self.assertIn("prefix_update_unfinished", state["arms"][0]["apps"][0]["invalid_reason"])
+        self.assertNotIn("shell", self.calls.read_text())
+
+    def test_the_lock_is_held_while_the_guest_starts_and_dropped_after(self):
+        slot = self.slot()
+        self.assertEqual(self.run_one(self.probe())["state"], "done")
+        self.assertEqual(Path(self.top, "probe").read_text(), "1\n")
+        with open(slot / ".darling-launcher/lock") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_the_lock_is_dropped_once_the_server_is_seen(self):
+        self.slot()
+        proc = Path(self.top, "proc")
+        (proc / "4242").mkdir(parents=True)
+        (proc / "4242/comm").write_text("darlingserver\n")
+        body = f'echo 4242 > "{self.top}/slots/one/dprefix/.init.pid"; sleep 1; ' + self.probe()
+        with patch.object(prefixgate, "PROC", str(proc)):
+            self.assertEqual(self.run_one(body)["state"], "done")
+        self.assertEqual(Path(self.top, "probe").read_text(), "0\n")
+
+    def test_an_empty_slot_gets_no_lock_file(self):
+        self.assertEqual(self.run_one()["state"], "done")
+        self.assertFalse(Path(self.top, "slots/one/dprefix/.darling-launcher").exists())
 
 
 if __name__ == "__main__":

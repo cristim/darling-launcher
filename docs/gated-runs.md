@@ -94,6 +94,9 @@ Results:
   `shutdown_skipped` says why. A run is refused while a
   `darlingserver` uses the slot or a prefix inside it.
 
+A run also refuses a slot that is being changed or has an unfinished update, with the codes and
+the start lock of `launch_app` (see [MCP server](mcp.md)).
+
 `missing-diff` lists the missing imports of one app (importer, symbol, expected provider, strong or
 weak) that are in only one of two runs with `collect_missing`. `<before>` and `<after>` are run ids, or
 `<id>/<arm>` to compare arms. A run in which nothing was missing writes no

@@ -1000,6 +1000,9 @@ FAKE_DARLING = """touch "$(dirname "$0")/ran"
 case "$1" in
   exec)
     echo "exec $2 prefix=$DPREFIX install=$DARLING_INSTALL_PREFIX leak_a=$GITHUB_TOKEN leak_b=$DYLD_LIBRARY_PATH"
+    # Brings up what passes for a server, then reports when a writer gets the lock, for at most five seconds.
+    [ -z "$FAKE_PROC" ] || { mkdir -p "$FAKE_PROC/4242"; echo darlingserver > "$FAKE_PROC/4242/comm"; echo 4242 > "$DPREFIX/.init.pid"
+      for i in $(seq 50); do flock -n -x "$DPREFIX/.darling-launcher/lock" true && { echo released; break; }; sleep 0.1; done; }
     case "$2" in *Slow*) sleep 2; echo slow-late;; *Fail*) echo "boom" >&2; exit 7;; *Big*) head -c 300000 /dev/zero | tr '\\0' x;; esac ;;
   shutdown)
     echo "shutdown prefix=$DPREFIX"
@@ -1112,6 +1115,67 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
             mcp.nightlies.record(dirs, launcher, str(fx.root))
         self.assertEqual(len(list((home / "prefix-records").iterdir())), 1)
         self.assertFalse((fx.data / "prefix-records").exists())
+
+    def initialized(self):
+        prefix = self.fx.data / "prefixes/default"
+        (prefix / "private/etc").mkdir(parents=True)
+        return prefix
+
+    def writable(self, prefix):
+        with open(prefix / ".darling-launcher/lock", "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                return False
+
+    def test_launch_is_refused_while_the_prefix_is_updated_but_stop_is_not(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        prefix = self.initialized()
+        journal = prefix / ".darling-launcher/updates/1/journal.json"
+        journal.parent.mkdir(parents=True)
+        for content in ('{"state":"applying"}', "not json"):
+            journal.write_text(content)
+            self.refused("launch_app", launch, "prefix_update_unfinished: Nothing was started")
+        self.assertFalse(self.ran())
+        self.assertTrue(self.writable(prefix))
+        self.ok("stop_prefix", {"prefix": "default", "confirm": True})
+        journal.write_text('{"state":"committed"}')
+        with open(prefix / ".darling-launcher/lock", "a") as writer:
+            fcntl.flock(writer, fcntl.LOCK_EX)
+            (self.fx.bin / "ran").unlink()
+            self.refused("launch_app", launch, "prefix_busy: Nothing was started")
+            self.assertFalse(self.ran())
+            self.ok("stop_prefix", {"prefix": "default", "confirm": True})
+        self.assertEqual(self.ok("launch_app", launch)["exit_code"], 0)
+
+    def test_the_start_lock_outlives_the_call_and_ends_with_the_app(self):
+        prefix = self.initialized()
+        self.ok("launch_app", {"prefix": "default", "app": "Slow", "confirm": True, "wait_seconds": 0})
+        self.assertFalse(self.writable(prefix))
+        self.fx.server.children[0].wait(timeout=10)
+        deadline = time.monotonic() + 5
+        while not self.writable(prefix) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertTrue(self.writable(prefix))
+
+    def test_the_start_lock_is_not_held_for_wait_seconds_once_the_server_is_seen(self):
+        self.initialized()
+        proc = self.fx.root / "proc"
+        with patch.object(mcp.prefixgate, "PROC", str(proc)), patch.object(mcp, "child_env", lambda extra=None: {**os.environ, **extra, "FAKE_PROC": str(proc)}):
+            data = self.ok("launch_app", {"prefix": "default", "app": "Calc", "confirm": True, "wait_seconds": 30})
+        self.assertIn("released", data["output"])
+
+    def test_a_start_that_fails_after_the_lock_lets_go(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        prefix = self.initialized()
+        with patch.object(mcp.subprocess, "Popen", side_effect=OSError(8, "Exec format error")):
+            self.refused("launch_app", launch, "could not start darling")
+        self.assertTrue(self.writable(prefix))
+
+    def test_launch_creates_no_lock_file_in_an_uninitialized_prefix(self):
+        self.ok("launch_app", {"prefix": "default", "app": "Calc", "confirm": True})
+        self.assertFalse((self.fx.data / "prefixes/default/.darling-launcher/lock").exists())
 
     def test_actions_are_refused_without_the_environment_opt_in(self):
         fx = Fixture(allow_actions=False)
