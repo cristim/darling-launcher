@@ -83,7 +83,7 @@ jobs:
 
   nightly:
     needs: test
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly') || github.ref == 'refs/heads/ci/launcher-tests'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
