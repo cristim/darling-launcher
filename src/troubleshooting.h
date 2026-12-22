@@ -10,39 +10,16 @@ class QCheckBox;
 class QComboBox;
 class QLineEdit;
 class QTextEdit;
-struct FixVerification {
-    bool verified = false;
-    QString reason;
-};
-// Verification is off; start() only says why.
-class FixVerifier : public QObject {
-    Q_OBJECT
-public:
-    explicit FixVerifier(QObject *parent = nullptr);
-    void start();
-    bool isRunning() const { return false; }
-signals:
-    void finished(const FixVerification &result);
-};
+// Background runs are off until they are sandboxed: this starts nothing and says why.
 class BackgroundFix : public QObject {
     Q_OBJECT
 public:
-    BackgroundFix(const QString &agent, const QStringList &args, const QString &workspace, QObject *parent, const QJsonObject &diagnostic = {});
-    ~BackgroundFix() override;
-    bool isRunning() const;
+    explicit BackgroundFix(QObject *parent);
+    bool isRunning() const { return false; }
 public slots:
-    void stop();
+    void stop() {}
 signals:
     void statusChanged(const QString &message);
-    void verified(const QString &proposalFile);
-public slots:
-    void verify();
-private:
-    QString workspacePath;
-    QJsonObject failure;
-    FixVerifier *verifier = nullptr;
-    QProcess process;
-    bool waiting = true;
 };
 struct PrProposal {
     QJsonObject fields;

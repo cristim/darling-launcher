@@ -158,7 +158,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
             connect(button, &QPushButton::clicked, this, callback);
             return button;
         }
-        bool setting = title == "Create prefix" || title == "Initialize selected prefix" || title == "Detect mounted macOS volumes" || title == "Mount macOS source…" || title == "Stop background agents" || title == "Launch recovery preferences…" || title == "dyld shared cache…";
+        bool setting = title == "Create prefix" || title == "Initialize selected prefix" || title == "Detect mounted macOS volumes" || title == "Mount macOS source…" || title == "Launch recovery preferences…" || title == "dyld shared cache…";
         int &count = setting ? settingsActionCount : actionCount;
         (setting ? settingsToolbar : toolbar)->addWidget(button, count / 3, count % 3); ++count;
         connect(button, &QPushButton::clicked, this, callback);
@@ -178,7 +178,6 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         cache.exec();
     });
     connect(volume, &QLineEdit::textChanged, this, [this] { for (const auto &key : recoveryDialogs.keys()) updateRecovery(key); });
-    add("Stop background agents", [this] { for (auto *job : findChildren<BackgroundFix *>()) if (job->isRunning()) job->stop(); });
     add("Create prefix", [this] { openRuntimeBuilder(); });
     add("Initialize selected prefix", [this] {
         QString path = prefix->text();

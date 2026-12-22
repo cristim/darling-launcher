@@ -60,3 +60,16 @@
 - Repair prefix asks before stopping apps the window launched, but does not warn about guests started elsewhere.
 - A launcher that is a wrapper script, with no runtime root set, gives no way to find the runtime: app imports are refused
   until a runtime root is set.
+## Agent folders and clones (src/troubleshooting.cpp, src/window.cpp)
+
+- A clone that a background agent worked with earlier (`~/.darling-launcher/sources/vibedarling`) may hold git
+  settings it planted, which run at the launcher's `git pull`. Move that folder aside and let the launcher clone
+  it again.
+- The clean-room pipeline (`src/pipeline.cpp`) still starts agents, after your consent and without a shell, and it
+  is no sandbox: Codex runs in its own sandbox, Claude and OpenCode are limited only by their CLI's permissions.
+  Claude may write in the stage folder, but your own Claude allow rules still apply, and it can read other files.
+- An agent started in a terminal is not sandboxed either: it has your rights, so the same applies to what you
+  let it run.
+- Agent work could set `.darling-launcher/build-provenance.json` in the imported prefix, which names the Darling
+  launcher that is run.
+

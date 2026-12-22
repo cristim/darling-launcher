@@ -20,7 +20,6 @@
 #include <QPointer>
 #include <QSettings>
 #include <QtTest>
-Q_DECLARE_METATYPE(FixVerification)
 class TroubleshootingTest : public QObject {
     Q_OBJECT
     QTemporaryDir isolatedHome;
@@ -68,10 +67,10 @@ private slots:
         QVERIFY(copy->isVisible()); QVERIFY(!copy->isEnabled()); QVERIFY(!mount->isVisible()); QVERIFY(copy->toolTip().contains("No APFS/HFS"));
     }
 
-    void missingDependencyChoicesAndBackgroundLifetime() {
+    void missingDependencyChoices() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", oldPath); });
         auto write = [&](const QString &name, const QByteArray &contents) { QFile file(temporary.path() + '/' + name); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
-        QVERIFY(write("codex", "#!/bin/sh\nprintf '%s\\n' \"$*\" > '" + temporary.path().toUtf8() + "/agent-calls'\nprintf 'working\\n'\n/usr/bin/sleep 1\nprintf 'finished\\n'\n"));
+        QVERIFY(write("codex", "#!/bin/sh\n"));
         QVERIFY(write("gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\nif [ \"$1\" = issue ]; then while [ \"$#\" -gt 0 ]; do if [ \"$1\" = --body-file ]; then /usr/bin/cat \"$2\" > '" + temporary.path().toUtf8() + "/approved-body'; fi; shift; done; echo https://example.invalid/issues/1; fi\n"));
         qputenv("PATH", temporary.path().toUtf8());
         QVERIFY(LauncherTroubleshooting::backgroundArguments("codex", "test").contains("workspace-write")); QCOMPARE(LauncherTroubleshooting::backgroundArguments("claude", "test").first(), "--print"); QCOMPARE(LauncherTroubleshooting::backgroundArguments("opencode", "test").first(), "run"); QVERIFY(LauncherTroubleshooting::backgroundArguments("unknown", "test").isEmpty());
@@ -85,12 +84,10 @@ private slots:
         auto *copy = popup->findChild<QCheckBox *>("importDependencyOption"), *report = popup->findChild<QCheckBox *>("reportIssueOption"), *ai = popup->findChild<QCheckBox *>("aiFixOption"), *consent = popup->findChild<QCheckBox *>("approveAgentData");
         QVERIFY(copy && report && ai); QVERIFY(!copy->isChecked() && !report->isChecked() && !ai->isChecked());
         QVERIFY(!popup->findChild<QTextEdit *>("troubleshootingData")->isVisible()); popup->findChild<QPushButton *>("showDependencyDetails")->click(); QVERIFY(popup->findChild<QTextEdit *>("troubleshootingData")->isVisible());
-        auto *apply = popup->findChild<QPushButton *>("runDependencyActions"); QVERIFY(!apply->isEnabled()); copy->setChecked(true); report->setChecked(true); ai->setChecked(true); QVERIFY(!apply->isEnabled()); consent->setChecked(true); QVERIFY(apply->isEnabled());
-        data.insert("loaderOutput", "Symbol not found: _Fixture\nExpected in: /usr/lib/fixture.dylib"); popup->updateDiagnostic(data, true, false); QVERIFY(!consent->isChecked()); QVERIFY(!apply->isEnabled()); consent->setChecked(true);
+        auto *apply = popup->findChild<QPushButton *>("runDependencyActions"); QVERIFY(!apply->isEnabled()); QVERIFY(!ai->isEnabled()); copy->setChecked(true); report->setChecked(true); QVERIFY(apply->isEnabled()); consent->setChecked(true);
+        data.insert("loaderOutput", "Symbol not found: _Fixture\nExpected in: /usr/lib/fixture.dylib"); popup->updateDiagnostic(data, true, false); QVERIFY(!consent->isChecked());
         popup->findChild<QLineEdit *>("agentWorkspace")->setText(temporary.path() + "/work"); QTRY_VERIFY(popup->findChild<QPushButton *>("reviewPrProposal")->isEnabled());
         QSignalSpy imports(popup, &TroubleshootingDialog::importRequested); apply->click(); QCOMPARE(imports.count(), 1);
-        QTRY_VERIFY(QFileInfo::exists(temporary.path() + "/agent-calls")); QCOMPARE(owner.findChildren<BackgroundFix *>().size(), 1);
-        auto *job = owner.findChild<BackgroundFix *>(); QVERIFY(job->isRunning());
         QFile calls(temporary.path() + "/gh-calls"); QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(!calls.readAll().contains("issue create")); calls.close();
         auto *issue = popup->findChild<QDialog *>("issueApprovalDialog"); QVERIFY(issue); QVERIFY(issue->findChild<QTextEdit *>("issueBody")->toPlainText().contains("DPREFIX=")); issue->reject(); QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         popup->reviewIssue(); issue = popup->findChild<QDialog *>("issueApprovalDialog"); QVERIFY(issue);
@@ -99,8 +96,7 @@ private slots:
         QTRY_VERIFY(issue->findChild<QLabel *>("issueSubmissionStatus")->text().startsWith("Issue submitted:"));
         QVERIFY(calls.open(QIODevice::ReadOnly)); QVERIFY(calls.readAll().contains("issue create --repo VibeDarling/Darling")); calls.close();
         QFile body(temporary.path() + "/approved-body"); QVERIFY(body.open(QIODevice::ReadOnly)); QCOMPARE(QString::fromUtf8(body.readAll()), approved);
-        QPointer<TroubleshootingDialog> remaining(popup); popup->reject(); QTRY_VERIFY(remaining.isNull()); QVERIFY(job->isRunning()); QTRY_VERIFY(!job->isRunning());
-        QFile log(temporary.path() + "/work/AGENT.log"); QVERIFY(log.open(QIODevice::ReadOnly)); QVERIFY(log.readAll().contains("finished"));
+        QPointer<TroubleshootingDialog> remaining(popup); popup->reject(); QTRY_VERIFY(remaining.isNull());
         QVERIFY(QFile::remove(temporary.path() + "/codex")); TroubleshootingDialog noTools(data); QVERIFY(!noTools.findChild<QCheckBox *>("aiFixOption")->isEnabled()); QVERIFY(!noTools.findChild<QCheckBox *>("importDependencyOption")->isEnabled());
     }
 
@@ -146,18 +142,42 @@ private slots:
             QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/commondir", at("work/clone/.git").toUtf8() + "\n"));
             QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/HEAD", "ref: refs/heads/main\n"));
             QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/gitdir", at("work/pointed/.git").toUtf8() + "\n"));
+            QVERIFY(QFile::copy(at("work/clone/.git/index"), gitdir + "/index"));
         }
         QVERIFY(write("work/proposal.json", QJsonDocument(QJsonObject{{"source", source}, {"repo", "VibeDarling/fixture"}, {"base", "main"}, {"head", "me:main"}, {"title", "t"}, {"body", "b"}}).toJson()));
         QVERIFY(write("bin/git", "#!/bin/sh\necho \"$*\" >> '" + at("git-calls").toUtf8() + "'\nexec '" + git.toUtf8() + "' \"$@\"\n"));
         qputenv("PATH", at("bin").toUtf8() + ':' + path);
-        QVERIFY(QDir().mkpath(at("prefix")));
-        BackgroundFix job("no-such-agent", {}, at("work"), nullptr, {{"launcher", "/usr/bin/true"}, {"runtime", at("prefix")}, {"prefix", at("prefix")}, {"bundle", "A.app"}, {"executable", "A"}});
-        job.stop();
-        QVERIFY(LauncherTroubleshooting::reviewProposal(at("work/proposal.json")).error.contains("turned off"));
-        QSignalSpy status(&job, &BackgroundFix::statusChanged); job.verify();
-        QTRY_VERIFY(!status.isEmpty() && status.last().first().toString().contains("turned off"));
-        QVERIFY2(!QFileInfo::exists(at("git-calls")) && !QFileInfo::exists(at("ran")), "git ran in the agent's folder");
-        QVERIFY(!QFileInfo::exists(at("work/LAUNCHER-VERIFICATION.json")));
+        const PrProposal proposal = LauncherTroubleshooting::reviewProposal(at("work/proposal.json"));
+        QVERIFY2(!QFileInfo::exists(at("ran")), "a planted command ran");
+        QVERIFY2(!QFileInfo::exists(at("git-calls")), "git ran in the agent's folder");
+        QVERIFY2(proposal.error.contains("turned off"), qPrintable(proposal.error));
+    }
+    void noBackgroundAgentIsStarted_data() {
+        QTest::addColumn<QString>("agent"); QTest::addColumn<bool>("missing");
+        for (const char *agent : {"claude", "codex", "opencode"}) for (bool missing : {false, true})
+            QTest::addRow("%s-%s", agent, missing ? "missing-library" : "crash") << agent << missing;
+    }
+    void noBackgroundAgentIsStarted() {
+        QFETCH(QString, agent); QFETCH(bool, missing);
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const auto home = qgetenv("HOME"), path = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("HOME", home); qputenv("PATH", path); });
+        qputenv("HOME", temporary.path().toUtf8()); qputenv("PATH", temporary.path().toUtf8());
+        for (const QString &name : {"claude", "codex", "opencode", "xdg-terminal-exec", "gh"}) {
+            QFile file(temporary.path() + '/' + name); QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(name == "gh" ? QByteArray("#!/bin/sh\nexit 1\n") : "#!/bin/sh\nprintf x > '" + temporary.path().toUtf8() + "/agent-ran'\n"); file.close();
+            QVERIFY(file.setPermissions(QFile::ReadOwner | QFile::ExeOwner));
+        }
+        QVERIFY(QDir().mkpath(temporary.path() + "/prefix"));
+        QJsonObject data{{"app", "Fixture"}, {"prefix", temporary.path() + "/prefix"}};
+        if (missing) data.insert("missingLibrary", "/usr/lib/fixture.dylib");
+        TroubleshootingDialog dialog(data); dialog.show(); dialog.chooseActions(false, false, true, agent);
+        QTest::qWait(500);
+        QVERIFY2(!QFileInfo::exists(temporary.path() + "/agent-ran"), "a background agent was started");
+        QVERIFY(!dialog.findChild<QCheckBox *>("backgroundAgent")->isEnabled());
+        QVERIFY(dialog.findChild<QCheckBox *>("backgroundAgent")->toolTip().contains("turned off"));
+        if (missing) QVERIFY(!dialog.findChild<QCheckBox *>("aiFixOption")->isEnabled());
+        LaunchChoicesDialog choices("Fixture", false); QVERIFY(!choices.findChild<QCheckBox *>("launchAiOption")->isEnabled()); QVERIFY(!choices.choices().ai);
+        QVERIFY(dialog.findChild<QPushButton *>("startFixAgent")->isVisibleTo(&dialog)); // the terminal way stays
     }
     void agentScriptsRefuseHostileInput() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());

@@ -190,7 +190,7 @@ session trash moves without overwriting an existing app; copies remain recoverab
 on disk after closing the launcher. The macOS source is never deleted.
 
 Before launching an app, choose recovery actions for missing dependencies: private
-macOS library imports, an issue draft, or a background AI source fix. Recovery
+macOS library imports or an issue draft (background AI fixing is off for now). Recovery
 preferences appear again for every failed launch unless remembered,
 including process startup errors and failures without a diagnosed dependency.
 Library retries within that attempt reuse its accepted choices.
@@ -207,10 +207,8 @@ A missing library or symbol opens an app-specific recovery popup. **Show details
 reveals loader output and provenance there; the main window keeps only app status
 and progress. Import copies the exact standalone dependency into the selected
 private prefix, records its source and retries with the original launch choices.
-A dependency chain uses one set of choices: each newly diagnosed missing library
-starts a separate AI session and workspace when AI is selected. Libraries are
-resolved in loader order as retries reveal them; identical libraries do not start
-duplicate sessions. The issue draft gathers the whole chain. Draft updates preserve
+A dependency chain uses one set of choices. Libraries are resolved in loader order
+as retries reveal them, and the issue draft gathers the whole chain. Draft updates preserve
 user edits and require an explicit refresh before approving a stale draft.
 A stalled launch requires explicit prefix shutdown before importing. Copied-library
 outcomes and contribution explanations remain in the popup.
@@ -220,16 +218,15 @@ for central triage. The target is fixed. The authenticated GitHub account
 is used only after **Approve completed issue and submit**. Saving or selecting a
 report option alone never submits it.
 
-The popup detects installed Claude, Codex and OpenCode CLIs. Selecting AI in the
-pre-launch confirmation authorizes sharing subsequent loader output and path
-provenance with the selected tool’s configured service. Manual popup actions require
-approval of the displayed data. The launcher creates an independent workspace,
-saves diagnostic JSON and clean-room instructions, and runs the CLI in the background
-with a private `AGENT.log`; a terminal option remains available. No Apple payloads are
-attached. Jobs survive popup closure; Settings can stop the owned CLI. Tools retain
-their configured authentication and permission boundaries. Source work uses independent
-clones, private prefixes and the heavy-build lock. No push or issue/PR submission
-is authorized by starting an agent.
+**Background fixing is off for now**: a background agent was not sandboxed, so what it
+built or ran had your full rights. The choices for it are disabled, and neither the popup
+nor Settings starts an agent in the background. The clean-room pipeline still can, after
+your consent and without a shell; its window says that it is no sandbox. The popup detects installed Claude, Codex and OpenCode CLIs;
+after you approve the displayed data, **Start selected agent** creates an independent
+workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a
+terminal. No Apple payloads are attached. Tools keep their configured authentication and
+permission boundaries. Source work uses independent clones, private prefixes and the
+heavy-build lock. No push or issue/PR submission is authorized by starting an agent.
 
 PR proposals and fix verification are turned off for now: they ran git in the agent's
 folder, where the agent can make git run any program. **Review completed PR proposal…**
