@@ -28,14 +28,20 @@ struct Walk {
     const Manifest::ScanOptions &opt;
     const Manifest::Sink &sink;
     QVector<Manifest::Problem> *problems;
-    quint64 device = 0;
+    quint64 mount = 0;
     bool stopped = false;
 
     bool cancelled() const { return opt.cancel && opt.cancel->load(); }
     bool halted() const { return stopped || cancelled(); }
     void problem(const QByteArray &path, const QString &reason) { problems->append({path, reason}); }
-    quint64 deviceOf(const QByteArray &path, const struct stat &st) const {
-        return opt.device ? opt.device(path, st.st_dev) : quint64(st.st_dev);
+    // st_dev cannot tell a bind mount of the same filesystem apart; the mount id can. false: the kernel gives none
+    bool mountOf(int dir, const char *name, const QByteArray &path, quint64 *id) const {
+        struct statx sx {};
+        const int flags = AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | (*name ? 0 : AT_EMPTY_PATH);
+        if (::statx(dir, name, flags, STATX_MNT_ID, &sx) != 0) return false;
+        if (opt.afterStatx) opt.afterStatx(path, sx);
+        *id = sx.stx_mnt_id;
+        return sx.stx_mask & STATX_MNT_ID;
     }
     // false: *reason says why the content is not to be trusted (empty when cancelled)
     bool hash(int dir, const char *name, const QByteArray &path, const struct stat &seen, QByteArray *hex, QString *reason) {
@@ -64,18 +70,20 @@ struct Walk {
         *hex = digest.result().toHex();
         return true;
     }
-    void directory(int fd, const QByteArray &prefix, int depth) {
+    // `seen` is the directory's stat from before it was listed
+    void directory(int fd, const QByteArray &prefix, int depth, const struct stat &seen) {
+        const QByteArray path = prefix.chopped(prefix.isEmpty() ? 0 : 1);
         QVector<QByteArray> names;
         {
             const int copy = ::fcntl(fd, F_DUPFD_CLOEXEC, 0);
             DIR *dir = copy < 0 ? nullptr : ::fdopendir(copy);
-            if (!dir) { if (copy >= 0) ::close(copy); problem(prefix.chopped(prefix.isEmpty() ? 0 : 1), sysError("Cannot list")); return; }
+            if (!dir) { if (copy >= 0) ::close(copy); problem(path, sysError("Cannot list")); return; }
             errno = 0;
             while (const dirent *item = ::readdir(dir)) {
                 if (strcmp(item->d_name, ".") && strcmp(item->d_name, "..")) names.append(item->d_name);
                 errno = 0;
             }
-            if (errno) problem(prefix.chopped(prefix.isEmpty() ? 0 : 1), sysError("Cannot list"));
+            if (errno) problem(path, sysError("Cannot list"));
             ::closedir(dir);
         }
         std::sort(names.begin(), names.end());
@@ -83,12 +91,19 @@ struct Walk {
             if (halted()) return;
             entry(fd, name, prefix + name, depth);
         }
+        struct stat now;
+        if (halted()) return;
+        if (::fstat(fd, &now) != 0 || now.st_ino != seen.st_ino || nanos(now.st_mtim) != nanos(seen.st_mtim)
+            || nanos(now.st_ctim) != nanos(seen.st_ctim))
+            problem(path, "Changed during the scan");
     }
     void entry(int dir, const QByteArray &name, const QByteArray &path, int depth) {
         if (opt.skip && opt.skip(path)) return;
         struct stat st;
         if (::fstatat(dir, name.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0) return problem(path, sysError("Cannot inspect"));
-        if (deviceOf(path, st) != device) return problem(path, "On another filesystem, not scanned");
+        quint64 id = 0;
+        if (!mountOf(dir, name.constData(), path, &id)) return problem(path, "Cannot tell which mount it is on");
+        if (id != mount) return problem(path, "On another mount, not scanned");
         Entry e;
         e.path = path; e.mode = st.st_mode; e.uid = st.st_uid; e.size = st.st_size;
         e.mtimeNs = nanos(st.st_mtim); e.ctimeNs = nanos(st.st_ctim);
@@ -117,7 +132,7 @@ struct Walk {
         struct stat opened;
         if (child.fd < 0 || ::fstat(child.fd, &opened) != 0) return problem(path, sysError("Cannot open"));
         if (opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) return problem(path, "Changed during the scan");
-        directory(child.fd, path + '/', depth + 1);
+        directory(child.fd, path + '/', depth + 1, st);
     }
 };
 
@@ -130,8 +145,9 @@ bool scan(const QString &root, const ScanOptions &options, const Sink &sink, QVe
     struct stat st;
     if (dir.fd < 0 || ::fstat(dir.fd, &st) != 0) return fail(error, sysError("Cannot open the directory to scan"));
     Walk walk{options, sink, problems};
-    walk.device = walk.deviceOf({}, st);
-    walk.directory(dir.fd, {}, 1);
+    if (!walk.mountOf(dir.fd, "", {}, &walk.mount))
+        return fail(error, "The kernel does not report mount ids, so the scan is refused");
+    walk.directory(dir.fd, {}, 1, st);
     if (walk.cancelled()) return fail(error, "Cancelled");
     if (walk.stopped) return fail(error, "Scan stopped by its receiver");
     if (!problems->isEmpty())

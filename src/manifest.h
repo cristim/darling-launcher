@@ -40,10 +40,11 @@ struct ScanOptions {
     const std::atomic<bool> *cancel = nullptr;
     // test seams
     std::function<void(const QByteArray &path)> beforeOpen, duringHash;
-    std::function<quint64(const QByteArray &path, quint64 device)> device;
+    std::function<void(const QByteArray &path, struct statx &)> afterStatx;
 };
 // Walks root (the only path resolved through symlinks) by descriptor without following links or leaving its
-// filesystem. An entry that cannot be read completely and unchanged goes to *problems, the walk continues, and the
+// mount. The tree must not change meanwhile: the caller guarantees it (a prefix must be stopped). A directory changed
+// while it or its subtree is read fails the scan, but an entry moved ahead of the walk can still be missed. An entry that cannot be read completely and unchanged goes to *problems, the walk continues, and the
 // result is false, so a partial scan is never saved.
 bool scan(const QString &root, const ScanOptions &options, const Sink &sink, QVector<Problem> *problems, QString *error);
 }

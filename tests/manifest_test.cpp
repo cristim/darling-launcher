@@ -102,22 +102,60 @@ private slots:
         QVERIFY(QDir().mkpath(root + "/d") && QDir().mkpath(dir->filePath("outside")) && put(dir->filePath("outside/secret"), "s"));
         Manifest::ScanOptions options;
         options.beforeOpen = [&](const QByteArray &path) {
-            if (path == "d") { QDir().rmdir(root + "/d"); QVERIFY(::symlink("../outside", native(root + "/d").constData()) == 0); }
+            if (path == "d") { QTest::qSleep(20); QDir().rmdir(root + "/d"); QVERIFY(::symlink("../outside", native(root + "/d").constData()) == 0); }
         };
         const Scan s(root, options);
         QVERIFY(!s.ok);
         QVERIFY(!s.entries.contains("d/secret"));
-        QCOMPARE(s.problems.size(), 1);
+        QCOMPARE(s.problems.size(), 2); // d, and the root it was replaced in
+        QCOMPARE(s.problems[0].path, QByteArray("d"));
     }
-    void staysOnOneFilesystem() {
+    void staysOnOneMount() {
         QVERIFY(QDir().mkpath(root + "/mnt") && put(root + "/mnt/f", "x"));
         Manifest::ScanOptions options;
-        options.device = [](const QByteArray &path, quint64 device) { return path == "mnt" ? device + 1 : device; };
+        options.afterStatx = [](const QByteArray &path, struct statx &sx) { if (path == "mnt") ++sx.stx_mnt_id; };
         const Scan s(root, options);
         QVERIFY(!s.ok);
         QVERIFY(s.entries.isEmpty());
         QCOMPARE(s.problems.size(), 1);
         QCOMPARE(s.problems[0].path, QByteArray("mnt"));
+    }
+    void refusesWithoutMountIds() {
+        QVERIFY(put(root + "/f", "x"));
+        for (const QByteArray &without : {QByteArray(), QByteArray("f")}) {
+            Manifest::ScanOptions options;
+            options.afterStatx = [without](const QByteArray &path, struct statx &sx) { if (path == without) sx.stx_mask &= ~STATX_MNT_ID; };
+            const Scan s(root, options);
+            QVERIFY(!s.ok);
+            QVERIFY(s.entries.isEmpty());
+        }
+    }
+    void changedDirectoryFailsTheScan_data() {
+        QTest::addColumn<QByteArray>("when");
+        QTest::addColumn<QString>("from");
+        QTest::addColumn<QString>("to");
+        QTest::addColumn<QByteArray>("reported");
+        QTest::newRow("moved into a listed directory") << QByteArray("a/x") << "b/f" << "a/f" << QByteArray("a");
+        QTest::newRow("moved out after its directory was seen") << QByteArray("b") << "b/f" << "a/f" << QByteArray("b");
+        QTest::newRow("new in the root") << QByteArray("b") << "b/f" << "new" << QByteArray("");
+    }
+    void changedDirectoryFailsTheScan() {
+        QFETCH(QByteArray, when);
+        QFETCH(QString, from);
+        QFETCH(QString, to);
+        QFETCH(QByteArray, reported);
+        QVERIFY(QDir().mkpath(root + "/a") && QDir().mkpath(root + "/b") && put(root + "/a/x", "x") && put(root + "/b/f", "f"));
+        Manifest::ScanOptions options;
+        options.beforeOpen = [&](const QByteArray &path) {
+            if (path != when) return;
+            QTest::qSleep(20); // past the kernel's coarse timestamp step
+            QVERIFY(QFile::rename(root + "/" + from, root + "/" + to));
+        };
+        const Scan s(root, options);
+        QVERIFY(!s.ok);
+        QStringList paths;
+        for (const Manifest::Problem &problem : s.problems) paths << problem.path;
+        QVERIFY2(paths.contains(QString(reported)), qPrintable(paths.join(' ')));
     }
     void unreadableEntriesAreListed_data() {
         QTest::addColumn<bool>("hashed");
