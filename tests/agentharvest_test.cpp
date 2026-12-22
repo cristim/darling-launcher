@@ -6,6 +6,7 @@
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -40,6 +41,7 @@ struct Fixture {
         put(clean + "/a.txt", "one\ntwo\nthree\n");
         put(clean + "/dir/old.txt", "alpha\nbeta\ngamma\ndelta\n");
         put(clean + "/gone.txt", "bye\n");
+        put(clean + "/.gitignore", "*.log\nout/\n");
         put(clean + "/tool.sh", "#!/bin/sh\n");
         put(clean + "/crlf.txt", "x\r\ny\n");
         put(clean + "/.gitattributes", "*.txt text eol=crlf\n");
@@ -76,7 +78,10 @@ private slots:
         QCOMPARE(r.error, QString());
         QCOMPARE(r.patch, QByteArray());
         QVERIFY(!prepare(f.clean, f.sha, f.ws.path(), &f.error));
-        QVERIFY(!prepare(f.clean, "--upload-pack=x", f.data.path(), &f.error));
+        QVERIFY(!prepare(f.clean, "HEAD", f.data.path(), &f.error));
+        QVERIFY2(f.error.contains("full object id"), qPrintable(f.error));
+        QVERIFY(f.harvest().error.isEmpty());
+        QVERIFY(patch(f.clean, "HEAD", f.ws.path()).error.contains("full object id"));
     }
 
     void patchHoldsEditAddDeleteRenameAndExecBit() {
@@ -87,11 +92,13 @@ private slots:
         QVERIFY(QFile::remove(f.src + "/gone.txt"));
         QVERIFY(QFile::rename(f.src + "/dir/old.txt", f.src + "/dir/new.txt"));
         QVERIFY(::chmod(QFile::encodeName(f.src + "/tool.sh"), 0755) == 0);
+        put(f.src + "/crlf.txt", "x\r\nz\r\nno newline");
         const Result r = f.harvest();
         QCOMPARE(r.error, QString());
         QStringList changed = r.changed;
         changed.sort();
-        QCOMPARE(changed, (QStringList{"a.txt", "dir/new.txt", "dir/old.txt", "gone.txt", "new/file.txt", "tool.sh"}));
+        QCOMPARE(changed, (QStringList{"a.txt", "crlf.txt", "dir/new.txt", "dir/old.txt", "gone.txt", "new/file.txt", "tool.sh"}));
+        QVERIFY(r.patch.contains("\\ No newline at end of file"));
         QCOMPARE(r.execChanged, QStringList{"tool.sh"});
         QVERIFY(r.patch.contains("rename from dir/old.txt"));
         // The patch applies to the base and yields the agent's files.
@@ -101,6 +108,7 @@ private slots:
         QCOMPARE(run(f.clean, {"show", ":new/file.txt"}), QByteArray("fresh"));
         QCOMPARE(run(f.clean, {"ls-files", "gone.txt"}), QByteArray());
         QVERIFY(run(f.clean, {"ls-files", "-s", "tool.sh"}).startsWith("100755"));
+        QCOMPARE(run(f.clean, {"write-tree"}), r.tree.toLatin1());
     }
 
     void hostileGitFolderAndEnvironmentAreIgnored() {
@@ -134,6 +142,80 @@ private slots:
         QVERIFY(!QFileInfo::exists(f.data.path() + "/foreign-index"));
     }
 
+    // No edit reaches the patch, so the expected tree is still the base tree when it is compared.
+    void aHarvestWithNothingForThePatchIsEmpty() {
+        Fixture f;
+        put(f.src + "/blob.bin", QByteArray("a\0b", 3));
+        const Result r = f.harvest();
+        QCOMPARE(r.error, QString());
+        QVERIFY(r.patch.isEmpty() && r.changed.isEmpty());
+        QCOMPARE(r.excluded, QStringList{"blob.bin"});
+        QCOMPARE(r.tree.toLatin1(), run(f.clean, {"rev-parse", f.sha + "^{tree}"}));
+    }
+
+    void emptyFolderInPlaceOfAFileIsADeletion() {
+        Fixture f;
+        QVERIFY(QFile::remove(f.src + "/gone.txt"));
+        QVERIFY(QDir().mkdir(f.src + "/gone.txt"));
+        const Result r = f.harvest();
+        QCOMPARE(r.error, QString());
+        QCOMPARE(r.changed, QStringList{"gone.txt"});
+        QVERIFY(r.patch.contains("deleted file"));
+    }
+
+    void newBinaryAndIgnoredFilesAreExcludedAndListed() {
+        Fixture f;
+        put(f.src + "/blob.bin", QByteArray("a\0b", 3));
+        put(f.src + "/run.log", "noise\n");
+        put(f.src + "/out/deep/x.txt", "built\n");
+        put(f.src + "/mine.txt", "kept\n");
+        put(f.src + "/.gitignore", "*.log\nout/\nmine.txt\n"); // only the base's rules count
+        const Result r = f.harvest();
+        QCOMPARE(r.error, QString());
+        QCOMPARE(r.changed, (QStringList{".gitignore", "mine.txt"}));
+        QStringList excluded = r.excluded;
+        excluded.sort();
+        QCOMPARE(excluded, (QStringList{"blob.bin", "out/deep/x.txt", "run.log"}));
+    }
+
+    void sensitiveChangesAreListed() {
+        Fixture f;
+        put(f.src + "/.github/workflows/ci.yml", "on: push\n");
+        put(f.src + "/.gitignore", "*.log\n");
+        put(f.src + "/a.txt", "plain\n");
+        QVERIFY(::chmod(QFile::encodeName(f.src + "/tool.sh"), 0755) == 0);
+        const Result r = f.harvest();
+        QCOMPARE(r.error, QString());
+        QStringList sensitive = r.sensitive;
+        sensitive.sort();
+        QCOMPARE(sensitive, (QStringList{".github/workflows/ci.yml", ".gitignore", "tool.sh"}));
+    }
+
+    void errorsHoldNoAbsolutePathsAndNothingIsLeftBehind() {
+        Fixture f;
+        const QString absent(40, '2');
+        const Result r = patch(f.clean, absent, f.ws.path());
+        QVERIFY(!r.error.isEmpty());
+        QVERIFY2(!r.error.contains(f.data.path()) && !r.error.contains(f.ws.path()), qPrintable(r.error));
+        QTemporaryDir other;
+        QString error;
+        QVERIFY(!prepare(f.clean, absent, other.path(), &error));
+        QVERIFY2(!error.contains(f.data.path()) && !error.contains(other.path()), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(sourceDir(other.path())));
+    }
+
+    void oldPrivateFoldersAreSwept() {
+        Fixture f;
+        const QString old = f.data.path() + "/harvest-old", recent = f.data.path() + "/harvest-recent";
+        put(old + "/x", "x");
+        put(recent + "/x", "x");
+        const timespec then[2] = {{time(nullptr) - 3 * 86400, 0}, {time(nullptr) - 3 * 86400, 0}};
+        QVERIFY(::utimensat(AT_FDCWD, QFile::encodeName(old), then, 0) == 0);
+        QCOMPARE(f.harvest().error, QString());
+        QVERIFY(!QFileInfo::exists(old));
+        QVERIFY(QFileInfo::exists(recent));
+    }
+
     void refusals_data() {
         QTest::addColumn<QString>("attack");
         QTest::addColumn<QString>("message");
@@ -145,7 +227,20 @@ private slots:
         row("changedLink", "symlink", "alias");
         row("linkedDir", "symlink", "dir");
         row("fifo", "Special file", "pipe");
-        row("binary", "Binary change", "blob.bin");
+        row("binaryChange", "Binary change", "a.txt");
+        row("linkGone", "symlink", "alias");
+        row("linkToFile", "symlink", "alias");
+        row("shortGitName", "did not keep", "git~1");
+        row("dotGitDot", "did not keep", ".git./x");
+        row("dotGitSpace", "did not keep", ".git /x");
+        row("tagCharacter", "control characters", "bad\\ue0041name");
+        row("lineSeparator", "control characters", "bad\\u2028name");
+        row("swapFile", "Cannot read", "a.txt");
+        row("swapFifo", "Cannot read", "a.txt");
+        row("swapFolder", "Cannot open folder", "dir");
+        row("tooMuch", "Too much changed content", "big.txt");
+        row("bigPatch", "patch is too large", "");
+        row("cancelled", "Cancelled", "");
         row("attributes", "control file", "dir/.gitattributes");
         row("attributesGone", "control file", ".gitattributes");
         row("modules", "control file", ".gitmodules");
@@ -175,7 +270,24 @@ private slots:
         else if (attack == "changedLink") { QFile::remove(at("alias")); QVERIFY(QFile::link(secret, at("alias"))); }
         else if (attack == "linkedDir") { QVERIFY(QDir(at("dir")).removeRecursively()); QVERIFY(QFile::link(f.data.path(), at("dir"))); }
         else if (attack == "fifo") QVERIFY(::mkfifo(QFile::encodeName(at("pipe")), 0600) == 0);
-        else if (attack == "binary") put(at("blob.bin"), QByteArray("a\0b", 3));
+        else if (attack == "binaryChange") put(at("a.txt"), QByteArray("a\0b", 3));
+        else if (attack == "linkGone") QVERIFY(QFile::remove(at("alias")));
+        else if (attack == "linkToFile") { QVERIFY(QFile::remove(at("alias"))); put(at("alias"), "x\n"); }
+        else if (attack == "shortGitName") put(at("git~1"), "x\n");
+        else if (attack == "dotGitDot") put(at(".git./x"), "x\n");
+        else if (attack == "dotGitSpace") put(at(".git /x"), "x\n");
+        else if (attack == "tagCharacter") put(f.src + QString::fromUtf8("/bad\xf3\xa0\x81\x81name"), "x\n");
+        else if (attack == "lineSeparator") put(f.src + QString::fromUtf8("/bad\xe2\x80\xa8name"), "x\n");
+        else if (attack.startsWith("swap")) limits.beforeOpen = [&](const QByteArray &entry) {
+            if (entry != (attack == "swapFolder" ? "dir" : "a.txt")) return;
+            const QString target = f.src + '/' + entry;
+            QVERIFY(QDir().rename(target, f.data.path() + "/swapped"));
+            if (attack == "swapFifo") QVERIFY(::mkfifo(QFile::encodeName(target), 0600) == 0);
+            else QVERIFY(QFile::link(attack == "swapFolder" ? f.data.path() : secret, target));
+        };
+        else if (attack == "tooMuch") { limits.maxChangedBytes = 10; put(at("big.txt"), QByteArray(11, 'x')); }
+        else if (attack == "bigPatch") { limits.maxChangedBytes = 10; QVERIFY(QFile::remove(at("gone.txt"))); }
+        else if (attack == "cancelled") limits.cancelled = [] { return true; };
         else if (attack == "attributes") put(at("dir/.gitattributes"), "* -diff\n");
         else if (attack == "attributesGone") QVERIFY(QFile::remove(at(".gitattributes")));
         else if (attack == "modules") put(at(".gitmodules"), "[submodule \"sub\"]\n ignore = all\n");
