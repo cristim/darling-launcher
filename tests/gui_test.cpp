@@ -39,6 +39,7 @@
 #include <QtTest>
 #include <QThread>
 #include "prefixstate.h"
+#include "safefs.h"
 #include <QtEndian>
 
 static QString bareRuntime() {
@@ -188,6 +189,46 @@ private slots:
         QCOMPARE(calls(shared), QByteArray());
         window.findChild<QPushButton *>("Stop selected prefix processes")->click(); // stopping is still allowed
         QTRY_COMPARE_WITH_TIMEOUT(calls(shared), QByteArray("shutdown rootless=1 nonroot=unset\n"), 5000);
+    }
+    void aPrefixBeingUpdatedIsNotStartedButCanBeStopped() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        const QString prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        QVERIFY(writeFile(prefix + "/.darling-launcher/updates/1/journal.json", R"({"state":"applying"})"));
+        QVERIFY(writeFile(runtime, fakeDarling("exit 0"), true));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        QString warnings;
+        QTimer closer; connect(&closer, &QTimer::timeout, [&] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) { warnings += box->text(); box->accept(); }
+            else if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        closer.start(20);
+        window.findChild<ImportedBrowser *>("importedApps")->setCurrentRow(0); launchSelected(window);
+        QTRY_VERIFY2(warnings.contains("did not finish"), qPrintable(warnings));
+        QCOMPARE(calls(prefix), QByteArray());
+        window.findChild<QPushButton *>("Stop selected prefix processes")->click();
+        QTRY_VERIFY_WITH_TIMEOUT(calls(prefix).startsWith("shutdown "), 5000);
+    }
+    void anAppStartHoldsThePrefixLockUntilItEnds() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        const QString prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        // The app runs until the test says so, for at most ten seconds.
+        QVERIFY(writeFile(runtime, fakeDarling(": > \"$DPREFIX/started\"; for i in $(/usr/bin/seq 200); do [ -f \"$DPREFIX/end\" ] && break; /bin/sleep 0.05; done"), true));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        const auto writable = [&] { return SafeFs::Fd(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &error)).fd >= 0; };
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(prefix + "/started"), 5000);
+        QVERIFY(!writable());
+        QVERIFY(writeFile(prefix + "/end", ""));
+        QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 5000);
+        QVERIFY(writable());
     }
     void init() { QVERIFY(isolatedHome.isValid()); const QString home = isolatedHome.path() + "/" + QString::number(qHash(QString(QTest::currentTestFunction()) + QTest::currentDataTag())); QVERIFY(QDir().mkpath(home)); qputenv("HOME", home.toUtf8()); qputenv("DARLING_LAUNCHER_LOCK_DIR", (isolatedHome.path() + "/locks").toUtf8()); }
     void workspacePreferencesAndEmptyStates() {

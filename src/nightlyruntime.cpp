@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightlyruntime.h"
+#include "prefixgate.h"
 #include "prefixstate.h"
 #include "discovery.h"
 #include "safefs.h"
@@ -148,11 +149,12 @@ QString preflight(const QString &launcher, const QProcessEnvironment &env, int t
     return "Darling cannot use this prefix:\n- " + problems.join("\n- ");
 }
 
-bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QString *error) {
-    // The per-prefix start lock (a separate task) is to be taken here.
+bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, PrefixGate::Start &gate, QString *error) {
+    if (!gate.open(prefix, error)) return false; // first: nothing is run or recorded for a prefix being updated
     const QString problem = preflight(launcher, env);
-    if (problem.isEmpty()) return recordRuntime(launcher, prefix, error);
-    if (error) *error = problem;
+    if (problem.isEmpty() && recordRuntime(launcher, prefix, error)) return true;
+    gate.unlock();
+    if (!problem.isEmpty() && error) *error = problem;
     return false;
 }
 }

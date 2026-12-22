@@ -114,7 +114,8 @@ private slots:
     }
     void aStartingDarlingCountsAsRunning() {
         QFETCH(QByteArray, comm); QFETCH(int, otherUser); QFETCH(QByteArray, environment); QFETCH(bool, expected);
-        if (environment.isNull() && ::geteuid() == 0) QSKIP("root reads every file");
+        const bool unreadable = environment.isNull(); // decided before the replace below
+        if (unreadable && ::geteuid() == 0) QSKIP("root reads every file");
         Fixture f; QTemporaryDir elsewhere;
         QVERIFY(QFile::link(f.prefix.path(), elsewhere.path() + "/link"));
         const QString dir = f.proc.path() + "/77";
@@ -123,7 +124,7 @@ private slots:
         write(dir + "/status", "Name:\t" + comm + "\nUid:\t" + QByteArray::number(uid) + "\t0\t0\t0\n");
         environment.replace("@prefix", QFile::encodeName(f.prefix.path())).replace("@link", QFile::encodeName(elsewhere.path() + "/link"));
         write(dir + "/environ", "PATH=/usr/bin" + QByteArray(1, '\0') + environment + QByteArray(1, '\0'));
-        if (environment.isNull()) QVERIFY(QFile::setPermissions(dir + "/environ", {}));
+        if (unreadable) QVERIFY(QFile::setPermissions(dir + "/environ", {}));
         QString why;
         QCOMPARE(PrefixState::runningOrStarting(f.prefix.path(), f.fs(), &why), expected);
         QCOMPARE(why.isEmpty(), !expected);

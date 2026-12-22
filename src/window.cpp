@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window.h"
 #include "prefixstate.h"
+#include "prefixgate.h"
 #include "log.h"
 #include <cstring>
 #include <memory>
@@ -1002,9 +1003,11 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
     const QString launcher = darling->text();
     const bool stop = args.value(0) == "shutdown"; // a broken or outdated setup must not keep the user from stopping it
     if (!LaunchEnv::useRuntime(stop ? LaunchEnv::Purpose::Stop : LaunchEnv::Purpose::Start, &env, launcher, runtimeRoot->text(), p, &envError)) { invalid(envError); return; }
-    if (!stop && !NightlyRuntime::beforeStart(launcher, p, env, &envError)) { invalid(envError); return; }
+    auto gate = std::make_unique<PrefixGate::Start>();
+    if (!stop && !NightlyRuntime::beforeStart(launcher, p, env, *gate, &envError)) { invalid(envError); return; }
     auto *process = new QProcess(this);
     process->setProcessEnvironment(env); process->setProcessChannelMode(QProcess::MergedChannels);
+    gate.release()->follow(process); // before the handlers below, so they find the lock dropped when the process ends
     ++activeProcesses;
     if (!key.isEmpty()) runningApps.insert(key);
     setBusy(true, "Running " + label);

@@ -4,6 +4,7 @@
 #include "launchenv.h"
 #include "nightly_fixture.h"
 #include "nightlystore.h"
+#include "prefixgate.h"
 #include "safefs.h"
 #include <QTemporaryDir>
 #include <QtTest>
@@ -126,7 +127,8 @@ private slots:
         QVERIFY(QDir().mkpath(prefix));
         QProcessEnvironment env = dirty(); env.insert("DPREFIX", prefix); QString error;
         QVERIFY(NightlyRuntime::preflight(launcher, env).contains("too old"));
-        QVERIFY(!NightlyRuntime::beforeStart(launcher, prefix, env, &error));
+        PrefixGate::Start gate;
+        QVERIFY(!NightlyRuntime::beforeStart(launcher, prefix, env, gate, &error));
         QVERIFY(!LaunchEnv::useRuntime(LaunchEnv::Purpose::Stop, &env, launcher, {}, prefix, &error));
         QVERIFY2(error.contains("too old"), qPrintable(error));
         LauncherCore::repairPrefix(launcher, {}, prefix);

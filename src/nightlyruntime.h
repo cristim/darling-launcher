@@ -3,6 +3,8 @@
 #include <QProcessEnvironment>
 #include <QString>
 
+namespace PrefixGate { class Start; }
+
 // An installed darlinghq nightly (<data>/runtimes/nightly-<date>-<sha10>/opt/darling) used as the Darling runtime.
 // Its launcher is not setuid, so it runs rootless; its default prefix is <data>/prefixes/<id>.
 namespace NightlyRuntime {
@@ -30,6 +32,7 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
 
 // Runs `darling status --json` with <env> and returns what would stop a nightly, or empty. Empty for other runtimes.
 QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000);
-// What every start of a prefix does first: preflight, then recordRuntime.
-bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QString *error);
+// What every start of a prefix does first: take <gate>, preflight, then recordRuntime. The caller keeps <gate> until
+// the server is seen or its process ends; a refused start holds nothing.
+bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, PrefixGate::Start &gate, QString *error);
 }

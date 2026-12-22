@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core.h"
 #include "nightly_fixture.h"
 #include "prefixgate.h"
+#include "prefixinit.h"
 #include "prefixstate.h"
 #include "safefs.h"
 #include <QProcess>
+#include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <csignal>
@@ -164,6 +167,57 @@ private slots:
         ::close(ready[0]); ::close(ready[1]);
         QVERIFY(ok && heldWhileAlive);
         QVERIFY(writable(prefix));
+    }
+    void prefixInitializationRefusesAnOpenJournal() {
+        const QString launcher = home.path() + "/darling";
+        QVERIFY(writeFile(launcher, fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(prefix + "/" + kJournal, R"({"state":"applying"})"));
+        PrefixInit task({launcher, {}, prefix});
+        QSignalSpy done(&task, &PrefixInit::finished);
+        task.start();
+        QCOMPARE(done.size(), 1);
+        QVERIFY2(done.first().at(1).toString().contains("did not finish"), qPrintable(done.first().at(1).toString()));
+        QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+    }
+    void prefixInitializationHoldsTheLockWhileDarlingRuns() {
+        const QString launcher = home.path() + "/darling";
+        QVERIFY(writeFile(launcher, fakeDarling(": > \"$DPREFIX/started\"; exec /bin/sleep 1"), true));
+        PrefixInit task({launcher, {}, prefix});
+        QSignalSpy done(&task, &PrefixInit::finished);
+        task.start();
+        QTRY_VERIFY(QFileInfo::exists(prefix + "/started"));
+        QVERIFY(!writable(prefix));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QVERIFY(writable(prefix));
+    }
+    void maintenanceStartsAreRefusedAndRepairStopsNothing() {
+        const QString launcher = home.path() + "/darling";
+        QVERIFY(writeFile(launcher, fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(prefix + "/" + kJournal, R"({"state":"applying"})"));
+        for (const auto &check : LauncherCore::checkPrefix(launcher, {}, prefix)) QVERIFY2(!check.ok && check.detail.startsWith("Nothing was started: "), qPrintable(check.detail));
+        const auto repair = LauncherCore::repairPrefix(launcher, {}, prefix);
+        QCOMPARE(repair.size(), 1);
+        QVERIFY2(repair.first().detail.contains("did not finish"), qPrintable(repair.first().detail));
+        QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+    }
+    void aMaintenanceStartHoldsTheLockWhileDarlingRuns() {
+        const QString launcher = home.path() + "/darling";
+        // The fake writer is darling itself. flock exits 1 for a taken lock; anything else, a missing flock too, fails.
+        QVERIFY(writeFile(launcher, fakeDarling("/usr/bin/flock -n -x \"$DPREFIX/.darling-launcher/lock\" /bin/true; echo $? >> \"$DPREFIX/flock\""), true));
+        QVERIFY(!LauncherCore::checkPrefix(launcher, {}, prefix).isEmpty());
+        QFile results(prefix + "/flock"); QVERIFY(results.open(QIODevice::ReadOnly));
+        const QByteArray codes = results.readAll();
+        QCOMPARE(codes, QByteArray("1\n").repeated(codes.count('\n')));
+        QVERIFY(!codes.isEmpty() && writable(prefix));
+    }
+    void aMaintenanceStartLetsGoWhenTheServerIsSeen() {
+        const QString launcher = home.path() + "/darling";
+        const QByteArray server = QFile::encodeName(proc + "/4242");
+        // The fake brings up a server and stays until a writer gets the lock, for at most five seconds.
+        QVERIFY(writeFile(launcher, fakeDarling("/bin/mkdir -p '" + server + "'; echo darlingserver > '" + server + "/comm'; echo 4242 > \"$DPREFIX/.init.pid\"\n"
+            "for i in $(/usr/bin/seq 50); do /usr/bin/flock -n -x \"$DPREFIX/.darling-launcher/lock\" /bin/true && { : > \"$DPREFIX/released\"; break; }; /bin/sleep 0.1; done"), true));
+        QVERIFY(!LauncherCore::checkPrefix(launcher, {}, prefix).isEmpty());
+        QVERIFY(QFileInfo::exists(prefix + "/released"));
     }
 };
 QTEST_GUILESS_MAIN(PrefixGateTest)

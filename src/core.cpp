@@ -10,11 +10,13 @@
 #include <cerrno>
 #include "launchenv.h"
 #include "nightlyruntime.h"
+#include "prefixgate.h"
 #include <QProcess>
 #include <functional>
 #include <QUuid>
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
@@ -571,10 +573,14 @@ GuestRun runInPrefix(const QString &launcher, const QString &runtimeRoot, const 
     LaunchEnv::stripDyld(&env); // maintenance run: never the dyld cache variables
     QString error;
     const bool stop = args.value(0) == "shutdown";
+    PrefixGate::Start gate;
     if (!LaunchEnv::useRuntime(stop ? LaunchEnv::Purpose::Stop : LaunchEnv::Purpose::Start, &env, launcher, runtimeRoot, prefix, &error)
-        || (!stop && !NightlyRuntime::beforeStart(launcher, prefix, env, &error))) return {false, error};
+        || (!stop && !NightlyRuntime::beforeStart(launcher, prefix, env, gate, &error))) return {false, error};
     process.setProcessEnvironment(env); process.setProcessChannelMode(QProcess::MergedChannels); process.start(launcher, args);
-    if (!process.waitForFinished(timeoutMs)) { process.kill(); process.waitForFinished(2000); return {false, "timed out after " + QString::number(timeoutMs / 1000) + " seconds"}; }
+    if (!process.waitForStarted(timeoutMs)) return {false, process.errorString()};
+    QElapsedTimer clock; clock.start();
+    while (process.state() != QProcess::NotRunning && clock.elapsed() < timeoutMs) { process.waitForFinished(100); gate.releaseIfServerSeen(); }
+    if (process.state() != QProcess::NotRunning) { process.kill(); process.waitForFinished(2000); return {false, "timed out after " + QString::number(timeoutMs / 1000) + " seconds"}; }
     return {process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, QString::fromLocal8Bit(process.readAll()).trimmed()};
 }
 }
@@ -595,6 +601,8 @@ QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeR
     QList<PrefixCheck> steps;
     // Repair restarts the prefix, so it must not even stop one that it may not start again.
     if (const auto update = NightlyRuntime::prefixUpdate(launcher, prefix); update.needed()) return {{"Prefix needs update", false, update.message(prefix)}};
+    QString refusal;
+    if (!PrefixGate::Start().open(prefix, &refusal)) return {{"Prefix cannot be started", false, refusal}};
     const auto stop = runInPrefix(launcher, runtimeRoot, prefix, {"shutdown"}, 30000);
     steps << PrefixCheck{"Stop stale prefix processes", stop.ok, stop.output.left(300)};
     const auto init = runInPrefix(launcher, runtimeRoot, prefix, {"shell", "/usr/bin/true"});

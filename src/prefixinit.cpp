@@ -2,6 +2,7 @@
 #include "prefixinit.h"
 #include "launchenv.h"
 #include "nightlyruntime.h"
+#include "prefixgate.h"
 #include "prefixstate.h"
 #include <QDir>
 #include <QFile>
@@ -56,11 +57,13 @@ void PrefixInit::start() {
     LaunchEnv::stripDyld(&environment);
     QString error;
     if (!LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &environment, request.launcher, request.runtimeRoot, request.prefix, &error)) { finish(false, error); return; }
-    if (!NightlyRuntime::beforeStart(request.launcher, request.prefix, environment, &error)) { finish(false, error); return; }
+    auto gate = std::make_unique<PrefixGate::Start>();
+    if (!NightlyRuntime::beforeStart(request.launcher, request.prefix, environment, *gate, &error)) { finish(false, error); return; }
     serverWasRunning = serverOf(request.prefix, request.procRoot) != 0;
     emit progress("Initializing the prefix " + request.prefix + "…");
     init->setProcessEnvironment(environment);
     deadline.start(request.initTimeoutMs);
+    gate.release()->follow(init);
     init->start(request.launcher, {"shell", "/usr/bin/true"});
 }
 
