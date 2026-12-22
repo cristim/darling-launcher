@@ -65,6 +65,14 @@
 - A launcher that is a wrapper script, with no runtime root set, gives no way to find the runtime: app imports are refused
   until a runtime root is set.
 
+## Prefix update plan (src/prefixplan.cpp)
+
+- Copy mode chosen earlier only through the environment (`DARLING_NOOVERLAYFS`) leaves no trace in the prefix, so
+  such a prefix cannot be refused.
+- No real update has been planned or applied yet: the plan has only run on test fixtures.
+- Removing an app drops its catalog record and with it the list of libraries imported for it, so a plan no longer
+  knows those as imports. A folder of theirs that holds only directories could then be listed to move.
+
 ## Installed nightlies (src/nightlyruntime.cpp, src/manifest.cpp)
 
 - Before a start the launcher compares a nightly's `opt/darling/libexec/darling` with its manifest. Of `bin/darling`
