@@ -14,22 +14,15 @@ struct FixVerification {
     bool verified = false;
     QString reason;
 };
+// Verification is off; start() only says why.
 class FixVerifier : public QObject {
     Q_OBJECT
 public:
-    FixVerifier(const QString &workspace, const QJsonObject &diagnostic, int stableSeconds, QObject *parent = nullptr);
+    explicit FixVerifier(QObject *parent = nullptr);
     void start();
-    bool isRunning() const { return running; }
+    bool isRunning() const { return false; }
 signals:
     void finished(const FixVerification &result);
-private:
-    void finish(bool verified, const QString &reason);
-    QString workspace, launcher, runtimeRoot, proposalCommit;
-    QJsonObject diagnostic;
-    int stableSeconds;
-    QProcess process;
-    QString output;
-    bool running = false;
 };
 class BackgroundFix : public QObject {
     Q_OBJECT
@@ -42,7 +35,6 @@ public slots:
 signals:
     void statusChanged(const QString &message);
     void verified(const QString &proposalFile);
-    void verificationOffered();
 public slots:
     void verify();
 private:

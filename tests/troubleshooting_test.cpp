@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
-#include "dyldcache_fixture.h"
-#include "dyldcacheconfig.h"
 #include <QCheckBox>
 #include <QDialogButtonBox>
 #include <QComboBox>
@@ -12,6 +10,9 @@
 #include <QLineEdit>
 #include <QPushButton>
 #include <QScopeGuard>
+#include <QSignalSpy>
+#include <QProcess>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QTextEdit>
 #include <QTextDocument>
@@ -116,67 +117,46 @@ private slots:
         refresh->click(); QVERIFY(body->toPlainText().contains("/usr/lib/b.dylib")); QVERIFY(approve->isEnabled());
     }
 
-    void verifierRunsTheFailedAppWithThePatchedRuntime_data() {
-        QTest::addColumn<QString>("mode"); QTest::addColumn<bool>("verified"); QTest::addColumn<QString>("reason");
-        QTest::newRow("stays-running") << "stays-running" << true << "stayed running";
-        QTest::newRow("crashes") << "crashes" << false << "139";
-        QTest::newRow("loader-error") << "loader-error" << false << "still fails to load";
-        QTest::newRow("no-launcher") << "no-launcher" << false << "No usable launcher";
-        QTest::newRow("agent-declared-launcher-ignored") << "agent-declared" << false << "No usable launcher";
-        QTest::newRow("outside-source") << "outside-source" << false << "worktree";
+    // The agent writes this folder, so the launcher may run no git there: a clean filter, fsmonitor, hook or `.git`
+    // pointer planted in it would run the agent's commands.
+    void nothingPlantedInAProposalTreeRuns_data() {
+        QTest::addColumn<bool>("pointer"); QTest::newRow("own-git-folder") << false; QTest::newRow("git-pointer") << true;
     }
-    void verifierRunsTheFailedAppWithThePatchedRuntime() {
-        QFETCH(QString, mode); QFETCH(bool, verified); QFETCH(QString, reason);
+    void nothingPlantedInAProposalTreeRuns() {
+        QFETCH(bool, pointer);
+        const QString git = QStandardPaths::findExecutable("git"); QVERIFY(!git.isEmpty());
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
-        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); });
-        auto write = [&](const QString &path, const QByteArray &contents) { QDir().mkpath(QFileInfo(path).absolutePath()); QFile file(path); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
-        QVERIFY(write(temporary.path() + "/bin/git", "#!/bin/sh\necho patched-sha\n")); qputenv("PATH", (temporary.path() + "/bin:" + QString::fromLocal8Bit(previousPath)).toLocal8Bit());
-        const QString workspace = temporary.path() + "/work", prefix = temporary.path() + "/prefix"; QVERIFY(QDir().mkpath(prefix)); QVERIFY(QDir().mkpath(workspace + "/image"));
-        const QString body = mode == "stays-running" ? "if [ \"$1\" = shutdown ]; then touch \"$DPREFIX/stopped\"; exit 0; fi\nexec sleep 30" : mode == "crashes" ? "exit 139" : "printf 'Library not loaded: /usr/lib/x.dylib\\n  Referenced from: /Applications/Fixture.app/Contents/MacOS/Fixture\\n  Reason: image not found\\n'\nexit 1";
-        QVERIFY(write(workspace + "/build/darling", ("#!/bin/sh\n" + body + "\n").toUtf8()));
-        QVERIFY(QDir().mkpath(workspace + "/clone/.git")); QVERIFY(QDir().mkpath(temporary.path() + "/elsewhere/.git"));
-        QVERIFY(write(workspace + "/proposal.json", QJsonDocument(QJsonObject{{"source", mode == "outside-source" ? temporary.path() + "/elsewhere" : workspace + "/clone"}}).toJson()));
-        if (mode == "agent-declared") QVERIFY(write(workspace + "/verification.json", QJsonDocument(QJsonObject{{"launcher", workspace + "/build/darling"}, {"runtimeRoot", workspace + "/image"}}).toJson()));
-        QJsonObject diagnostic{{"prefix", prefix}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}};
-        if (mode != "no-launcher" && mode != "agent-declared") { diagnostic.insert("launcher", workspace + "/build/darling"); diagnostic.insert("runtime", workspace + "/image"); }
-        FixVerifier verifier(workspace, diagnostic, 1);
-        QSignalSpy spy(&verifier, &FixVerifier::finished); verifier.start(); QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 8000);
-        const auto result = spy.first().first().value<FixVerification>(); QCOMPARE(result.verified, verified); QVERIFY2(result.reason.contains(reason), qPrintable(result.reason));
-        QFile report(workspace + "/LAUNCHER-VERIFICATION.json"); QVERIFY(report.open(QIODevice::ReadOnly)); const auto saved = QJsonDocument::fromJson(report.readAll()).object();
-        QCOMPARE(saved.value("verified").toBool(), verified); if (verified) QCOMPARE(saved.value("proposalCommit").toString(), "patched-sha");
-        if (mode == "stays-running") QTRY_VERIFY(QFileInfo::exists(prefix + "/stopped"));
-    }
-    // A fix is verified in the environment of a real launch of that prefix: the app run gets the dyld cache variables
-    // (it is the user's app launch), the shutdown that ends it does not, and an unusable store stops the verification.
-    void verifierUsesTheAppLaunchEnvironmentOfThePrefix() {
-        QTemporaryDir temporary, cfg, stores, proc; QVERIFY(temporary.isValid());
-        QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, cfg.path()); QSettings("cristim", "darling-launcher").setValue("dyldCacheRoot", stores.path());
-        const QString id = makeFakeStore(stores.path(), "arm64e", 1, {".01"});
-        const QString workspace = temporary.path() + "/work", prefix = temporary.path() + "/prefix"; QVERIFY(QDir().mkpath(prefix)); QVERIFY(QDir().mkpath(workspace + "/image"));
-        auto write = [&](const QString &path, const QByteArray &contents) { QDir().mkpath(QFileInfo(path).absolutePath()); QFile file(path); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
-        QVERIFY(write(temporary.path() + "/bin/git", "#!/bin/sh\necho patched-sha\n"));
-        const auto previousPath = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("PATH", previousPath); qunsetenv("DYLD_INSERT_LIBRARIES"); });
-        qputenv("PATH", (temporary.path() + "/bin:" + QString::fromLocal8Bit(previousPath)).toLocal8Bit()); qputenv("DYLD_INSERT_LIBRARIES", "/evil.dylib");
-        QVERIFY(write(workspace + "/build/darling", "#!/bin/sh\nif [ \"$1\" = shutdown ]; then env | grep '^DYLD_' | sort > \"$DPREFIX/shutdown.env\"; touch \"$DPREFIX/stopped\"; exit 0; fi\nenv | grep '^DYLD_' | sort > \"$DPREFIX/run.env\"\nexec sleep 30\n"));
-        QVERIFY(QDir().mkpath(workspace + "/clone/.git"));
-        QVERIFY(write(workspace + "/proposal.json", QJsonDocument(QJsonObject{{"source", workspace + "/clone"}}).toJson()));
-        DyldCacheConfig config; config.mode = DyldCacheMode::AllowList; config.store = id; config.served = {"/usr/lib/libz.1.dylib"};
-        PrefixState::ProcFs procFs; procFs.procRoot = proc.path(); procFs.socketMayBeLive = [](const QString &) { return false; };
-        QString err; QVERIFY2(DyldCacheConfigFile::save(prefix, config, &err, procFs), qPrintable(err));
-        const QJsonObject diagnostic{{"prefix", prefix}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}, {"launcher", workspace + "/build/darling"}, {"runtime", workspace + "/image"}};
-        {
-            FixVerifier verifier(workspace, diagnostic, 1);
-            QSignalSpy spy(&verifier, &FixVerifier::finished); verifier.start(); QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 8000);
-            QVERIFY2(spy.first().first().value<FixVerification>().verified, qPrintable(spy.first().first().value<FixVerification>().reason));
-            QTRY_VERIFY(QFileInfo::exists(prefix + "/stopped"));
-            QFile run(prefix + "/run.env"); QVERIFY(run.open(QIODevice::ReadOnly)); const QString env = QString::fromLocal8Bit(run.readAll());
-            QVERIFY2(env.contains("DYLD_SHARED_CACHE_SPLIT_DIR=/Volumes/SystemRoot") && env.contains("DYLD_SHARED_CACHE_SPLIT_POLICY=/.darling-launcher/dyld-cache.policy") && !env.contains("INSERT"), qPrintable(env));
-            QFile stop(prefix + "/shutdown.env"); QVERIFY(stop.open(QIODevice::ReadOnly)); QVERIFY(stop.readAll().isEmpty());
+        const auto home = qgetenv("HOME"), path = qgetenv("PATH"); const auto restore = qScopeGuard([=] { qputenv("HOME", home); qputenv("PATH", path); });
+        qputenv("HOME", temporary.path().toUtf8());
+        const auto at = [&](const QString &name) { return temporary.path() + '/' + name; };
+        const auto write = [&](const QString &name, const QByteArray &contents) { QDir().mkpath(QFileInfo(at(name)).absolutePath()); QFile file(at(name)); if (!file.open(QIODevice::WriteOnly)) return false; file.write(contents); file.close(); return file.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); };
+        const auto run = [&](const QStringList &args) { QProcess p; p.setWorkingDirectory(at("work/clone")); p.start(git, args); return p.waitForFinished(10000) && p.exitCode() == 0; };
+        QVERIFY(write("work/clone/file.txt", "old\n")); QVERIFY(write("work/clone/.gitattributes", "*.txt filter=evil\n"));
+        QVERIFY(run({"init", "-q", "-b", "main"})); QVERIFY(run({"add", "."})); QVERIFY(run({"-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"}));
+        const QByteArray plant = "#!/bin/sh\ntouch '" + at("ran").toUtf8() + "'\ncat\n";
+        QVERIFY(write("plant.sh", plant)); QVERIFY(write("work/clone/.git/hooks/post-index-change", plant));
+        QVERIFY(run({"config", "filter.evil.clean", at("plant.sh")})); QVERIFY(run({"config", "core.fsmonitor", at("plant.sh")}));
+        QVERIFY(write("work/clone/file.txt", "new\n"));
+        QString source = at("work/clone");
+        if (pointer) { // a worktree of the launcher's clone by name, the agent's own repository behind it
+            const QString gitdir = at(".darling-launcher/sources/vibedarling/.git/worktrees/evil");
+            source = at("work/pointed");
+            QVERIFY(write("work/pointed/file.txt", "new\n")); QVERIFY(write("work/pointed/.gitattributes", "*.txt filter=evil\n"));
+            QVERIFY(write("work/pointed/.git", "gitdir: " + gitdir.toUtf8() + "\n"));
+            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/commondir", at("work/clone/.git").toUtf8() + "\n"));
+            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/HEAD", "ref: refs/heads/main\n"));
+            QVERIFY(write(".darling-launcher/sources/vibedarling/.git/worktrees/evil/gitdir", at("work/pointed/.git").toUtf8() + "\n"));
         }
-        QVERIFY(QFile::remove(stores.path() + "/" + id + "/store.json"));
-        FixVerifier broken(workspace, diagnostic, 1);
-        QSignalSpy spy(&broken, &FixVerifier::finished); broken.start(); QTRY_COMPARE_WITH_TIMEOUT(spy.count(), 1, 8000);
-        const auto result = spy.first().first().value<FixVerification>(); QVERIFY(!result.verified); QVERIFY2(result.reason.contains("not usable"), qPrintable(result.reason));
+        QVERIFY(write("work/proposal.json", QJsonDocument(QJsonObject{{"source", source}, {"repo", "VibeDarling/fixture"}, {"base", "main"}, {"head", "me:main"}, {"title", "t"}, {"body", "b"}}).toJson()));
+        QVERIFY(write("bin/git", "#!/bin/sh\necho \"$*\" >> '" + at("git-calls").toUtf8() + "'\nexec '" + git.toUtf8() + "' \"$@\"\n"));
+        qputenv("PATH", at("bin").toUtf8() + ':' + path);
+        QVERIFY(QDir().mkpath(at("prefix")));
+        BackgroundFix job("no-such-agent", {}, at("work"), nullptr, {{"launcher", "/usr/bin/true"}, {"runtime", at("prefix")}, {"prefix", at("prefix")}, {"bundle", "A.app"}, {"executable", "A"}});
+        job.stop();
+        QSignalSpy status(&job, &BackgroundFix::statusChanged); job.verify();
+        QTRY_VERIFY(!status.isEmpty() && status.last().first().toString().contains("turned off"));
+        QVERIFY2(!QFileInfo::exists(at("git-calls")) && !QFileInfo::exists(at("ran")), "git ran in the agent's folder");
+        QVERIFY(!QFileInfo::exists(at("work/LAUNCHER-VERIFICATION.json")));
     }
     void agentScriptsRefuseHostileInput() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());

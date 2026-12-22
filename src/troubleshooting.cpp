@@ -7,8 +7,6 @@
 #include "core.h"
 #include "discovery.h"
 #include "prefixbuilder.h"
-#include "dyldcachestore.h"
-#include "launchenv.h"
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDir>
@@ -40,6 +38,8 @@
 #include <QDialogButtonBox>
 #include <QtConcurrent>
 namespace {
+const char ProposalsOff[] = "PR proposals and fix verification are turned off for now: they ran git in the agent's folder, where the agent can make git run any program. "
+                            "They come back when the launcher takes the patch out of a sandboxed run without doing that.";
 class IssueApprovalDialog : public QDialog {
 public:
     using QDialog::QDialog;
@@ -87,59 +87,10 @@ QStringList LauncherTroubleshooting::backgroundArguments(const QString &agent, c
     if (agent == "opencode") return {"run", "--format", "json", prompt};
     return {};
 }
-FixVerifier::FixVerifier(const QString &workspace, const QJsonObject &diagnostic, int stableSeconds, QObject *parent) : QObject(parent), workspace(workspace), diagnostic(diagnostic), stableSeconds(stableSeconds) {
-    process.setProcessChannelMode(QProcess::MergedChannels);
-}
-void FixVerifier::finish(bool verified, const QString &reason) {
-    running = false;
-    QJsonObject report{{"verified", verified}, {"reason", reason}, {"launcher", launcher}, {"runtimeRoot", runtimeRoot}, {"bundle", diagnostic.value("bundle")}, {"prefix", diagnostic.value("prefix")}, {"proposalCommit", proposalCommit}, {"stableSeconds", stableSeconds}, {"outputTail", output.right(4000)}, {"mac", LauncherTroubleshooting::verificationMac(workspace, proposalCommit, verified)}};
-    for (const QString &path : {LauncherTroubleshooting::verificationFile(workspace, proposalCommit), workspace + "/LAUNCHER-VERIFICATION.json"}) {
-        if (!QDir().mkpath(QFileInfo(path).absolutePath())) continue;
-        QSaveFile file(path);
-        if (file.open(QIODevice::WriteOnly) && file.write(QJsonDocument(report).toJson()) >= 0) file.commit();
-    }
-    LauncherLog::write("verify", (verified ? "verified: " : "not verified: ") + reason);
-    emit finished({verified, reason});
-}
+FixVerifier::FixVerifier(QObject *parent) : QObject(parent) {}
 void FixVerifier::start() {
-    running = true;
-    launcher = diagnostic.value("launcher").toString(); runtimeRoot = diagnostic.value("runtime").toString();
-    if (!QFileInfo(launcher).isExecutable()) { finish(false, "No usable launcher is configured to run the app in the prefix."); return; }
-    QFile proposal(workspace + "/proposal.json"); QJsonObject fields;
-    if (proposal.open(QIODevice::ReadOnly)) fields = QJsonDocument::fromJson(proposal.readAll()).object();
-    bool ok = false;
-    const QString source = LauncherTroubleshooting::trustedWorktree(workspace, fields.value("source").toString());
-    if (source.isEmpty()) { finish(false, "proposal.json must name the agent's worktree of the cloned source inside the workspace."); return; }
-    proposalCommit = query(QStandardPaths::findExecutable("git"), {"-C", source, "rev-parse", "HEAD"}, &ok);
-    if (!ok) { finish(false, "The agent produced no committed proposal.json patch to verify."); return; }
-    const QString prefix = diagnostic.value("prefix").toString(), bundle = diagnostic.value("bundle").toString(), executable = diagnostic.value("executable").toString();
-    if (!QFileInfo(prefix).isDir() || bundle.isEmpty() || executable.isEmpty()) { finish(false, "The failed app or its prefix is no longer available."); return; }
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    QString envError; // the app runs as the user's own launch of it does, so a fix is judged in the real environment
-    if (!LaunchEnv::guestEnvironment(&env, prefix, DyldCacheStore::configuredRoot(), &envError)) { finish(false, envError); return; }
-    env.insert("DPREFIX", prefix); env.insert("DARLING_INSTALL_PREFIX", runtimeRoot);
-    QProcessEnvironment stopEnv = env; LaunchEnv::stripDyld(&stopEnv); // shutdown is a maintenance run
-    process.setProcessEnvironment(env);
-    connect(&process, &QProcess::readyReadStandardOutput, this, [this] { output += QString::fromLocal8Bit(process.readAllStandardOutput()); });
-    connect(&process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) { if (error == QProcess::FailedToStart && running) finish(false, "Cannot start the patched launcher: " + process.errorString()); });
-    connect(&process, &QProcess::finished, this, [this](int code, QProcess::ExitStatus exit) {
-        if (!running) return;
-        output += QString::fromLocal8Bit(process.readAllStandardOutput());
-        const auto missing = LauncherCore::diagnose(output);
-        if (exit == QProcess::NormalExit && code == 0 && !missing.valid()) finish(true, "The app ran and exited cleanly in the prefix.");
-        else finish(false, missing.valid() ? "The app still fails to load: " + (missing.missingLibrary ? missing.expectedIn : missing.symbol) : exit == QProcess::CrashExit ? "The launcher crashed." : "The app exited with status " + QString::number(code) + (code > 128 ? QString(" (") + strsignal(code - 128) + ")" : QString()));
-    });
-    QTimer::singleShot(stableSeconds * 1000, this, [this, prefix, stopEnv] {
-        if (!running || process.state() == QProcess::NotRunning) return;
-        const auto missing = LauncherCore::diagnose(output);
-        auto *stop = new QProcess(this); stop->setProcessEnvironment(stopEnv);
-        connect(stop, &QProcess::finished, stop, &QObject::deleteLater);
-        stop->start(launcher, {"shutdown"});
-        process.disconnect(this); process.terminate();
-        if (missing.valid()) finish(false, "The app still fails to load: " + (missing.missingLibrary ? missing.expectedIn : missing.symbol));
-        else finish(true, "The app stayed running for " + QString::number(stableSeconds) + " seconds in the prefix with no loader errors.");
-    });
-    process.start(launcher, {"exec", "/" + bundle + "/Contents/MacOS/" + executable});
+    LauncherLog::write("verify", ProposalsOff);
+    emit finished({false, ProposalsOff});
 }
 BackgroundFix::BackgroundFix(const QString &agent, const QStringList &args, const QString &workspace, QObject *parent, const QJsonObject &diagnostic) : QObject(parent) {
     setObjectName("backgroundFix"); workspacePath = workspace; failure = diagnostic;
@@ -150,18 +101,17 @@ BackgroundFix::BackgroundFix(const QString &agent, const QStringList &args, cons
     connect(&process, &QProcess::finished, this, [this, append, agent, workspace, diagnostic](int code, QProcess::ExitStatus exit) {
         append(process.readAllStandardOutput());
         const bool success = exit == QProcess::NormalExit && code == 0;
-        emit statusChanged(agent + (success ? " finished. Trying its fix inside the imported prefix before offering a PR…" : " stopped without a verified fix. Check its permissions/authentication and log in ") + workspace);
-        if (!success || diagnostic.isEmpty()) return;
-        emit verificationOffered();
+        emit statusChanged(agent + (success ? " finished. Its work is in " : " stopped with an error. Check its permissions/authentication and log in ") + workspace);
+        if (success && !diagnostic.isEmpty()) verify();
     });
     connect(&process, &QProcess::errorOccurred, this, [this, agent](QProcess::ProcessError error) { if (error == QProcess::FailedToStart) emit statusChanged(agent + " failed to start: " + process.errorString()); });
     QTimer::singleShot(0, this, [this, agent, args] { if (!waiting) return; waiting = false; process.start(QStandardPaths::findExecutable(agent), args); });
 }
 void BackgroundFix::verify() {
     if (verifier && verifier->isRunning()) return;
-    delete verifier; verifier = new FixVerifier(workspacePath, failure, 20, this);
+    delete verifier; verifier = new FixVerifier(this);
     connect(verifier, &FixVerifier::finished, this, [this](const FixVerification &result) {
-        emit statusChanged(result.verified ? "Fix verified inside the imported prefix. You can now review and submit the PR." : "The fix was not verified: " + result.reason);
+        emit statusChanged(result.verified ? "Fix verified inside the imported prefix. You can now review and submit the PR." : "The agent's work is in " + workspacePath + ". " + result.reason);
         if (result.verified) emit verified(workspacePath + "/proposal.json");
     });
     verifier->start();
@@ -460,9 +410,8 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
             "Fix it in place as far as you can WITHOUT IMPACTING OTHER APPS: prefer changes scoped to this app (app-local libraries, per-app environment); if a shared file in the prefix must change, first back up the original under " + prefixPath + "/.darling-launcher/backups/ keeping its relative path, and list every changed prefix path in " + directory + "/PREFIX-CHANGES.txt so it can be reverted. Never change /usr/local, the system runtime, other prefixes or other imported apps. "
             "THE SOURCE IS ALREADY CLONED at " + clone + ". Do not clone it again and do not modify that checkout directly: create your own git worktree on it with `" + agentTools.git + " init-worktree` and make and commit your source changes there with `" + agentTools.git + " <status|diff|log|show|add|rm|mv|commit|branch|restore> ...` (it works inside " + directory + "/darling only). Read its AGENTS.md. Configure and build with `" + agentTools.build + " configure` and `" + agentTools.build + " build` (it builds in " + directory + "/build under the shared heavy-build lock) and deploy built files back into the prefix one at a time with `" + agentTools.deploy + " <file inside the workspace> <relative path inside the prefix>`, which backs up the original and records the change. These four scripts are the only commands you may run. "
             "Work only from source, published APIs, headers, interface metadata, loader output and process exit status. Never disassemble, decompile, inspect machine code, dump Apple symbols or commit Apple apps/libraries; `coredumpctl info` module names are fine but do not open core dumps in a debugger. Do not inspect dyld cache implementation bytes. Do not unlock or change encrypted volumes. "
-            "Add meaningful tests, prepare a completed local PR draft, and do not push or submit any issue or PR. If a fix cannot be specified without binary inspection, explain the blocker. "
-            "Write proposal.json beside this report with string fields source (absolute worktree path " + directory + "/darling), repo (VibeDarling/repo), base (explicit branch), head (fork-owner:branch), title, body, and commit the reviewed patch on that branch. The branch must be published separately with explicit user approval before PR submission can succeed. "
-            "When done the launcher itself runs the app in the prefix for about 20 seconds; a PR is offered only if that run succeeds, so do not claim success you have not seen.";
+            "Add meaningful tests, commit your change locally, and do not push or submit any issue or PR. If a fix cannot be specified without binary inspection, explain the blocker. "
+            "The launcher does not verify or publish a fix for now, so report plainly what you changed, what you ran and what is still unproven.";
         QSaveFile prompt(directory + "/FIX-INSTRUCTIONS.txt");
         if (!prompt.open(QIODevice::WriteOnly) || prompt.write(instructions.toUtf8()) < 0 || !prompt.commit()) { status->setText("Cannot save agent instructions."); return; }
         const QString chosen = agents->currentText(), executable = QStandardPaths::findExecutable(chosen);
@@ -474,14 +423,6 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
             connect(job, &BackgroundFix::statusChanged, this, [this](const QString &message) { status->setText(message); });
             if (auto *window = qobject_cast<QMainWindow *>(parentWidget())) connect(job, &BackgroundFix::statusChanged, window, [window](const QString &message) { window->statusBar()->showMessage(message); });
             const QJsonObject failure = diagnostic; QWidget *window = parentWidget();
-            connect(job, &BackgroundFix::verificationOffered, job, [window, job] {
-                auto *box = new QMessageBox(QMessageBox::Question, "Try the agent's fix", "The agent finished working in " + job->property("workspace").toString() + ".\n\nTry its fix now? The launcher will run the app in your imported prefix for about 20 seconds.", QMessageBox::Yes | QMessageBox::No, window);
-                box->setAttribute(Qt::WA_DeleteOnClose);
-                connect(box, &QDialog::finished, job, [window, job](int answer) {
-                    if (answer == QMessageBox::Yes) job->verify(); else if (auto *main = qobject_cast<QMainWindow *>(window)) main->statusBar()->showMessage("Fix not tried; no PR is offered until it has been verified in the prefix.");
-                });
-                box->open();
-            });
             connect(job, &BackgroundFix::verified, job, [window, failure](const QString &proposalFile) {
                 if (QMessageBox::question(window, "Fix verified", "The fix ran successfully inside your imported prefix.\n\nReview the completed patch and PR draft now? Nothing is submitted until you approve the completed draft.") != QMessageBox::Yes) return;
                 auto *review = new TroubleshootingDialog(failure, window); review->setAttribute(Qt::WA_DeleteOnClose); review->show(); review->loadProposal(proposalFile);
