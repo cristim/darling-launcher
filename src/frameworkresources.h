@@ -34,6 +34,7 @@ struct Plan {
     QStringList conflicts; // present in the prefix but different or of another kind: left unchanged
     QStringList requiredConflicts; // the conflicts under an entry that is required: a caller must not report success for these
     QStringList refused;   // source items not imported: absolute, escaping or dangling symlinks, special files
+    QStringList runtimeProvided; // dropped by excludeRuntime: the runtime has them, a copy would shadow its own
     qint64 availableBytes = -1; // free space on the prefix filesystem
 
     // Free space left untouched after the copy, so a nearly full disk is not driven to zero.
@@ -62,6 +63,9 @@ bool sameContent(int sourceFd, const QString &prefix, const QString &rel);
 bool buildPlan(const QString &volume, const QString &prefix, Plan *plan, QString *error, const Cancelled &cancelled = {},
                const QStringList &only = {});
 
+// Drops what the runtime tree (LauncherCore::runtimeTree) already has from the plan and its totals.
+void excludeRuntime(Plan *plan, const QString &runtimeTree);
+
 struct Result {
     int files = 0, directories = 0, symlinks = 0;
     int reflinked = 0;  // files that were cloned instead of copied
@@ -71,7 +75,7 @@ struct Result {
 using Progress = std::function<void(int done, int total)>;
 // Creates what `plan` lists. Refuses when the free space is short. Stops with an error when cancelled or on the first
 // failure; running it again resumes, because every file is written under a temporary name and renamed into place.
-bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, Result *result, QString *error,
+bool applyPlan(const QString &volume, const QString &prefix, const QString &runtimeTree, const Plan &plan, Result *result, QString *error,
                const Progress &progress = {}, const Cancelled &cancelled = {});
 
 QString formatBytes(quint64 bytes);

@@ -16,9 +16,15 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+static QString bareRuntime() {
+    static QTemporaryDir dir;
+    QDir().mkpath(dir.path() + "/System/Library");
+    return dir.path();
+}
 class CoreTest : public QObject {
     Q_OBJECT
 private slots:
+    void initTestCase() { qputenv("DARLING_INSTALL_PREFIX", bareRuntime().toUtf8()); }
     void trashAndRestore() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         const QString prefix = temporary.path() + "/prefix", bundle = "Applications/Test.app";
@@ -110,25 +116,25 @@ private slots:
         QVERIFY(QDir().mkpath(volume + "/usr/lib")); QVERIFY(QDir().mkpath(prefix));
         QFile source(volume + "/usr/lib/libExample.dylib"); QVERIFY(source.open(QIODevice::WriteOnly)); source.write("fixture"); source.close();
         QString error;
-        QVERIFY2(LauncherCore::importLibrary(volume, prefix, "/usr/lib/libExample.dylib", &error), qPrintable(error));
+        QVERIFY2(LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/usr/lib/libExample.dylib", &error), qPrintable(error));
         QFile imported(prefix + "/usr/lib/libExample.dylib"); QVERIFY(imported.open(QIODevice::ReadOnly)); QCOMPARE(imported.readAll(), QByteArray("fixture"));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/usr/lib/../../escape", &error));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/usr/lib/libExample.dylib", &error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/usr/lib/../../escape", &error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/usr/lib/libExample.dylib", &error));
         QVERIFY(QDir().mkpath(volume + "/System/Library/Frameworks"));
         QVERIFY(QFile::link(temporary.path() + "/outside", volume + "/System/Library/Frameworks/Bad.framework"));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix,
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(),
             "/System/Library/Frameworks/Bad.framework/Versions/A/Bad", &error));
         QVERIFY(QDir().mkpath(volume + "/Library/Frameworks/Good.framework"));
         QFile good(volume + "/Library/Frameworks/Good.framework/Good"); QVERIFY(good.open(QIODevice::WriteOnly)); good.write("fixture"); good.close();
         QVERIFY(QFile::link(temporary.path(), prefix + "/Library"));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix,
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(),
             "/Library/Frameworks/Good.framework/Good", &error));
         QVERIFY(QFile::remove(prefix + "/Library"));
-        QVERIFY2(LauncherCore::importLibrary(volume, prefix,
+        QVERIFY2(LauncherCore::importLibrary(volume, prefix, bareRuntime(),
             "/Library/Frameworks/Good.framework/Good", &error), qPrintable(error));
         QVERIFY(QFileInfo::exists(prefix + "/Library/Frameworks/Good.framework/Good"));
         QVERIFY(QDir().mkpath(volume + "/System/Library/PrivateFrameworks/Calculate.framework/Versions/A/Resources"));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/System/Library/PrivateFrameworks/Calculate.framework/Versions/A/Calculate", &error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/System/Library/PrivateFrameworks/Calculate.framework/Versions/A/Calculate", &error));
         QVERIFY(error.contains("no standalone library file"));
         QVERIFY(!QFileInfo::exists(prefix + "/System/Library/PrivateFrameworks/Calculate.framework"));
     }
@@ -159,9 +165,9 @@ private slots:
         const QString reason = running ? "may be running" : "holds .darling-launcher/lock";
         AppEntry entry;
         QVERIFY(!LauncherCore::importApp(volume, prefix, "Applications/T.app", &entry, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
-        QVERIFY(!LauncherCore::importLibrary(volume, prefix, "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, bareRuntime(), "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains(reason), qPrintable(error));
         QStringList copied;
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error)); QVERIFY2(error.contains(reason), qPrintable(error));
         auto cli = [&](auto main, const QStringList &args) {
             QString out, err; int code; { QTextStream o(&out), e(&err); code = main(args, o, e); }
             return code == 1 && err.contains(reason);
@@ -171,6 +177,51 @@ private slots:
         QVERIFY(cli(frameworksImportMain, both + QStringList{"--yes"}));
         QVERIFY(cli(systemResourcesImportMain, both + QStringList{"--yes", "--path", "/Library/Data/item", "--only", "/Library/Data/item", "--list-file", temporary.path() + "/none"}));
         for (const QString &made : {"/Applications", "/usr", "/System", "/Library"}) QVERIFY2(!QFileInfo::exists(prefix + made), qPrintable(made));
+    }
+    void theRuntimeIsNeverShadowed() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix", install = temporary.path() + "/install", tree = install + "/libexec/darling";
+        auto put = [](const QString &path, const QByteArray &data) {
+            QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath())); QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data);
+        };
+        const QString f = "/System/Library/Frameworks/F.framework";
+        put(volume + f + "/Resources/Info.plist", "apple"); put(volume + f + "/Resources/extra.txt", "apple"); put(volume + f + "/Versions/A/F", "apple");
+        put(volume + "/usr/share/langid/langid.inv", "inv"); put(volume + "/usr/lib/libx.dylib", "apple");
+        put(volume + "/Library/Data/item/a.txt", "apple"); put(volume + "/Library/Data/item/b.txt", "apple");
+        put(tree + f + "/Resources/Info.plist", "darling"); put(tree + "/usr/share/langid/langid.inv", "darling"); put(tree + "/usr/lib/libx.dylib", "darling");
+        put(tree + "/Library/Data/item/a.txt", "darling");
+        QVERIFY(QDir().mkpath(prefix));
+        QCOMPARE(LauncherCore::runtimeTree(install), tree);
+        QCOMPARE(LauncherCore::runtimeTree(tree), tree);
+        QCOMPARE(LauncherCore::runtimeTree({}, install + "/bin/darling"), QString()); // no such launcher
+        QVERIFY(LauncherCore::runtimeTree(temporary.path()).isEmpty());
+        QVERIFY(QFile::link("/nowhere", tree + "/Library/link"));
+        QVERIFY(LauncherCore::runtimeShips(tree, "Library/link/below"));
+        QVERIFY(!LauncherCore::runtimeShips(tree, "Library/Data", true));
+        auto cli = [&](auto main, const QStringList &args, QString *out, QString *err) {
+            QTextStream o(out), e(err); return main(args, o, e);
+        };
+        const QStringList both{"--volume", volume, "--prefix", prefix};
+        QString out, err;
+        QCOMPARE(cli(frameworksImportMain, both + QStringList{"--runtime-root", temporary.path(), "--yes"}, &out, &err), 1);
+        QVERIFY2(err.contains("Cannot tell which Darling runtime"), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(prefix + f));
+        QCOMPARE(cli(frameworksImportMain, both + QStringList{"--runtime-root", install, "--yes"}, &out, &err), 0);
+        QVERIFY2(out.contains("Provided by the Darling runtime, not copied: 1"), qPrintable(out));
+        QVERIFY(QFileInfo::exists(prefix + f + "/Resources/extra.txt"));
+        QVERIFY(!QFileInfo::exists(prefix + f + "/Resources/Info.plist"));
+        QCOMPARE(cli(systemResourcesImportMain, both + QStringList{"--runtime-root", install, "--yes", "--path", "/Library/Data/item", "--only", "/Library/Data/item", "--list-file", temporary.path() + "/none"}, &out, &err), 0);
+        QVERIFY(QFileInfo::exists(prefix + "/Library/Data/item/b.txt"));
+        QVERIFY(!QFileInfo::exists(prefix + "/Library/Data/item/a.txt"));
+        QString error;
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, install, "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains("runtime already provides"), qPrintable(error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, install, f + "/Versions/A/F", &error)); QVERIFY2(error.contains("whole framework is refused"), qPrintable(error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, install, "/usr/lib/libSystem.B.dylib", &error)); QVERIFY2(error.contains("ships itself"), qPrintable(error));
+        QVERIFY(!LauncherCore::importLibrary(volume, prefix, temporary.path(), "/usr/lib/libx.dylib", &error)); QVERIFY2(error.contains("Not a Darling runtime"), qPrintable(error));
+        QStringList copied;
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, tree, &copied, &error)); QVERIFY2(error.contains("already provides /usr/share/langid"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(prefix + "/usr"));
+        QVERIFY(!QFileInfo::exists(prefix + f + "/Versions/A/F"));
     }
     void langidImportCli() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
@@ -196,42 +247,42 @@ private slots:
         const QString volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix", langid = volume + "/usr/share/langid";
         QVERIFY(QDir().mkpath(volume + "/usr/share")); QVERIFY(QDir().mkpath(prefix));
         QStringList copied; QString error;
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY2(error.contains("no /usr/share/langid"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(prefix + "/usr/share/langid"));
         QVERIFY(QDir().mkpath(langid + "/sub"));
         auto write = [](const QString &path, const QByteArray &data) { QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(data) == data.size(); };
         QVERIFY(write(langid + "/langid.inv", "inv")); QVERIFY(write(langid + "/langid_base.inv", "base")); QVERIFY(write(langid + "/sub/extra.bin", "extra"));
-        QVERIFY2(LauncherCore::importLangidData(volume, prefix, &copied, &error), qPrintable(error));
+        QVERIFY2(LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error), qPrintable(error));
         copied.sort(); QCOMPARE(copied, (QStringList{"langid.inv", "langid_base.inv", "sub/extra.bin"}));
         QFile imported(prefix + "/usr/share/langid/langid_base.inv"); QVERIFY(imported.open(QIODevice::ReadOnly)); QCOMPARE(imported.readAll(), QByteArray("base"));
         QVERIFY(QFileInfo::exists(langid + "/langid.inv"));
-        QVERIFY2(LauncherCore::importLangidData(volume, prefix, &copied, &error), qPrintable(error));
+        QVERIFY2(LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error), qPrintable(error));
         QVERIFY(copied.isEmpty());
         QVERIFY(write(prefix + "/usr/share/langid/langid.inv", "locally changed"));
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY2(error.contains("different"), qPrintable(error));
         QCOMPARE(QFileInfo(prefix + "/usr/share/langid/langid.inv").size(), qint64(15));
         QVERIFY(QDir(prefix + "/usr/share/langid").removeRecursively());
         QVERIFY(QDir().mkpath(temporary.path() + "/outside")); QVERIFY(write(temporary.path() + "/outside/secret", "private"));
         QVERIFY(QFile::link(temporary.path() + "/outside/secret", langid + "/escape"));
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY2(error.contains("Symlink leaves"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(prefix + "/usr/share/langid"));
         QVERIFY(QFile::remove(langid + "/escape"));
         QVERIFY(QDir(volume + "/usr/share/langid").removeRecursively());
         QVERIFY(QFile::link(temporary.path() + "/outside", langid));
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY2(error.contains("outside the selected volume"), qPrintable(error));
         QVERIFY(QFile::remove(langid)); QVERIFY(QDir().mkpath(langid)); QVERIFY(write(langid + "/langid.inv", "inv"));
         QVERIFY(QDir(prefix + "/usr").removeRecursively());
         QVERIFY(QFile::link(temporary.path() + "/outside", prefix + "/usr"));
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY(!QFileInfo::exists(temporary.path() + "/outside/share"));
         QVERIFY(QFile::remove(prefix + "/usr"));
         QVERIFY2(::mkfifo(qPrintable(langid + "/pipe"), 0600) == 0, "mkfifo failed");
         QElapsedTimer timer; timer.start();
-        QVERIFY(!LauncherCore::importLangidData(volume, prefix, &copied, &error));
+        QVERIFY(!LauncherCore::importLangidData(volume, prefix, bareRuntime(), &copied, &error));
         QVERIFY2(error.contains("Not a regular file"), qPrintable(error));
         QVERIFY(timer.elapsed() < 5000); QVERIFY(!QFileInfo::exists(prefix + "/usr/share/langid"));
     }

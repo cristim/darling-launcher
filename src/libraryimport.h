@@ -43,6 +43,8 @@ bool openSession(const QString &prefix, const ImportOptions &options, PrefixSess
 
 // The "builtin" rule: does the Darling runtime already provide this path (or its framework directory)?
 bool runtimeProvides(const QString &runtimeRoot, const QString &installName);
+// Asked before a session is opened, so that a mistyped path leaves nothing in the prefix.
+bool runtimeRootExists(const QString &runtimeRoot, QString *error);
 // Refuses pinned paths and runtime-provided paths unless force; runtimeRoot must be an existing absolute directory.
 bool checkRuntimeAllows(const QString &runtimeRoot, const QString &installName, bool force, QString *error);
 

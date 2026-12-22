@@ -24,7 +24,7 @@ static inline int modeOf(const QString &p) { struct stat st; return ::stat(p.toU
 struct Env {
     QTemporaryDir prefix, runtime, proc, evil;
     ImportOptions opts;
-    Env() { opts.procFs.procRoot = proc.path(); opts.procFs.socketMayBeLive = [](const QString &) { return false; }; }
+    Env() { QDir().mkpath(runtime.path() + "/System/Library"); opts.procFs.procRoot = proc.path(); opts.procFs.socketMayBeLive = [](const QString &) { return false; }; }
     bool import(const QString &name, const QByteArray &b, bool force = false, QString *err = nullptr) {
         QString local; return importImage(prefix.path(), runtime.path(), name, b, srcFor(b), force, err ? err : &local, opts);
     }

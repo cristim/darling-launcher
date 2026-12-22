@@ -29,6 +29,12 @@ static QStringList relativeTree(const QString &root) {
     return all;
 }
 
+static QString bareRuntime() {
+    static QTemporaryDir dir;
+    QDir().mkpath(dir.path() + "/System/Library");
+    return dir.path();
+}
+
 class FrameworkResourcesTest : public QObject {
     Q_OBJECT
     static constexpr const char *Fake = "System/Library/Frameworks/Fake.framework";
@@ -85,6 +91,7 @@ class FrameworkResourcesTest : public QObject {
     Setup layout(const QTemporaryDir &t) { return {t.path() + "/volume", t.path() + "/prefix", t.path() + "/outside"}; }
 
 private slots:
+    void initTestCase() { qputenv("DARLING_INSTALL_PREFIX", bareRuntime().toUtf8()); }
     void dryRunCopiesNothing() {
         QTemporaryDir t; QVERIFY(t.isValid()); const auto s = layout(t);
         buildVolume(s.volume, s.outside); QVERIFY(QDir().mkpath(s.prefix));
@@ -107,7 +114,7 @@ private slots:
         QCOMPARE(plan.skippedMachO, 7);
         QCOMPARE(plan.skippedScripts, 5);                                  // script.sh, shaders.dat, renamed.txt and the two links to code
         QVERIFY(plan.skippedByName >= 2);                                  // default.metallib, tool.scpt (and the code directories)
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QCOMPARE(result.files, plan.files); QCOMPARE(result.bytes, plan.apparentBytes); QVERIFY(plan.bytes >= plan.apparentBytes + 4096 * quint64(plan.directories + plan.symlinks));
         QVERIFY(plan.bytes >= 4096 * quint64(plan.files + plan.directories + plan.symlinks)); // a block each, even for the empty file
         Plan unknown; unknown.availableBytes = -1; QVERIFY(!unknown.enoughSpace());          // unknown free space is not room
@@ -164,7 +171,7 @@ private slots:
         QVERIFY(plan.conflicts.contains(QString(Fake) + "/Resources"));
         QVERIFY(plan.conflicts.contains(QString(Priv) + "/Resources"));
         QVERIFY(plan.alreadyPresent >= 2);                                          // version.plist and the Priv Info.plist
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QCOMPARE(slurp(fake + "/Versions/A/Fake"), QByteArray("darling-built binary"));
         QCOMPARE(slurp(res + "/Info.plist"), QByteArray("darling info"));
         QCOMPARE(QFile::symLinkTarget(fake + "/Resources"), QDir::cleanPath(fake + "/Versions/Current/Elsewhere"));
@@ -184,18 +191,18 @@ private slots:
         QVERIFY(put(part, "partial"));
         QCOMPARE(plan.entries.size() > 0, true);
         int stop = plan.entries.size() / 2, seen = 0;
-        QVERIFY(!applyPlan(s.volume, s.prefix, plan, &result, &error, {}, [&] { return seen++ >= stop; }));
+        QVERIFY(!applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error, {}, [&] { return seen++ >= stop; }));
         QVERIFY2(error.contains("Cancelled") && error.contains("resume"), qPrintable(error));
         QVERIFY(result.files > 0);
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QVERIFY(!QFileInfo::exists(part));
         QCOMPARE(slurp(res + "/Emoji/emoji.dat"), QByteArray(5000, 'e'));
         const QStringList done = relativeTree(s.prefix);
         Plan again; Result none;
         QVERIFY2(buildPlan(s.volume, s.prefix, &again, &error), qPrintable(error));
         QVERIFY(again.entries.isEmpty()); QCOMPARE(again.bytes, quint64(0)); QVERIFY(again.conflicts.isEmpty()); QVERIFY(again.alreadyPresent > 0);
-        QVERIFY2(applyPlan(s.volume, s.prefix, again, &none, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), again, &none, &error), qPrintable(error));
         QCOMPARE(none.files + none.directories + none.symlinks, 0);
         QCOMPARE(relativeTree(s.prefix), done);
     }
@@ -206,7 +213,7 @@ private slots:
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
         plan.bytes = quint64(1) << 60;
         QVERIFY(!plan.enoughSpace() || plan.availableBytes < 0);
-        QVERIFY(!applyPlan(s.volume, s.prefix, plan, &result, &error)); QVERIFY2(error.contains("Not enough free space"), qPrintable(error));
+        QVERIFY(!applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error)); QVERIFY2(error.contains("Not enough free space"), qPrintable(error));
         QVERIFY(QDir(s.prefix).isEmpty());
         QVERIFY(!buildPlan(s.prefix, s.volume, &plan, &error));                    // no frameworks in what is supposed to be the volume
         QVERIFY(QDir().mkpath(t.path() + "/bare/System/Library")); QVERIFY(QDir().mkpath(t.path() + "/p2"));
@@ -225,7 +232,7 @@ private slots:
         QVERIFY(put(s.volume + "/" + res + "s1.txt", "s1"));
         Plan plan; Result result; QString error;
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QCOMPARE(slurp(s.prefix + "/" + res + longName), QByteArray("long"));
         QCOMPARE(slurp(s.prefix + "/" + res + "s1.txt"), QByteArray("s1"));
         QCOMPARE(slurp(s.prefix + "/" + res + "s1.txt.dlpart"), QByteArray("the user's own file"));
@@ -237,7 +244,7 @@ private slots:
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
         const QString rel = QString(Fake) + "/Versions/A/Resources/Emoji/emoji.dat";
         QVERIFY(put(s.volume + "/" + rel, kMachO64));                                  // swapped after the confirmation
-        QVERIFY(!applyPlan(s.volume, s.prefix, plan, &result, &error));
+        QVERIFY(!applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error));
         QVERIFY2(error.contains("executable code"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(s.prefix + "/" + rel));
         QDirIterator it(s.prefix, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
@@ -250,7 +257,7 @@ private slots:
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
         const QString info = s.prefix + "/" + Fake + "/Versions/A/Resources/Info.plist";
         QVERIFY(put(info, "appeared meanwhile"));
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QCOMPARE(slurp(info), QByteArray("appeared meanwhile")); QCOMPARE(result.appeared, 1);
     }
     void onlyImportsTheNamedBundleAndItsNestedFrameworks() {
@@ -275,7 +282,7 @@ private slots:
         Plan all; QVERIFY2(buildPlan(s.volume, s.prefix, &all, &error), qPrintable(error));
         QCOMPARE(both.entries.size(), all.entries.size());
         Result result;
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QVERIFY(QFileInfo::exists(s.prefix + "/" + Priv + "/Resources/p.txt"));
         QVERIFY(!QFileInfo::exists(s.prefix + "/" + Fake));
     }
@@ -302,7 +309,7 @@ private slots:
         Plan plan; Result result; QString error;
         QVERIFY2(buildPlan(s.volume, s.prefix, &plan, &error), qPrintable(error));
         QCOMPARE(plan.skippedScripts, 1);
-        QVERIFY2(applyPlan(s.volume, s.prefix, plan, &result, &error), qPrintable(error));
+        QVERIFY2(applyPlan(s.volume, s.prefix, bareRuntime(), plan, &result, &error), qPrintable(error));
         QVERIFY(QFile::exists(s.prefix + "/" + Fake + "/Resources/Info.plist"));
         QVERIFY(!QFile::exists(s.prefix + "/" + Fake + "/Resources/objects.dat"));
     }

@@ -14,11 +14,12 @@ QString storeDir(const QString &id) { return ".darling-launcher/libs/" + id; }
 
 // Same collapse as LauncherCore::importLibrary: Foo.framework/Versions/A/Foo is protected as Foo.framework.
 bool runtimeProvides(const QString &runtimeRoot, const QString &installName) {
+    const QString tree = LauncherCore::runtimeTree(runtimeRoot);
     QString relative = installName.mid(1);
     static const QRegularExpression framework(R"((^|/)([^/]+\.framework)(/|$))");
     const auto match = framework.match(relative);
     if (match.hasMatch()) relative = relative.left(match.capturedEnd(2));
-    const QFileInfo provided(runtimeRoot + "/" + relative);
+    const QFileInfo provided((tree.isEmpty() ? runtimeRoot : tree) + "/" + relative);
     return provided.exists() || provided.isSymLink();
 }
 
@@ -30,11 +31,19 @@ bool openSession(const QString &prefix, const ImportOptions &options, PrefixSess
     return Libraries::load(prefix, &session->file, error);
 }
 
+bool runtimeRootExists(const QString &runtimeRoot, QString *error) {
+    const QFileInfo root(runtimeRoot);
+    if (root.isAbsolute() && root.isDir()) return true;
+    return fail(error, "The runtime root must be an existing absolute directory: " + runtimeRoot);
+}
+
 bool checkRuntimeAllows(const QString &runtimeRoot, const QString &installName, bool force, QString *error) {
     if (Libraries::isPinned(installName) && !force) return fail(error, "Refusing to shadow a library Darling ships itself: " + installName);
-    const QFileInfo root(runtimeRoot);
-    if (!root.isAbsolute() || !root.isDir()) return fail(error, "The runtime root must be an existing absolute directory: " + runtimeRoot);
-    if (runtimeProvides(runtimeRoot, installName) && !force) return fail(error, "The Darling runtime already provides " + installName);
+    if (!runtimeRootExists(runtimeRoot, error)) return false;
+    if (LauncherCore::runtimeTree(runtimeRoot).isEmpty()) return fail(error, "Not a Darling runtime (no System/Library below it or its libexec/darling): " + runtimeRoot);
+    if (runtimeProvides(runtimeRoot, installName) && !force)
+        return fail(error, "The Darling runtime already provides " + installName
+                    + (installName.contains(".framework/") ? " (its whole framework is refused, also for a file the runtime lacks in it)" : ""));
     return true;
 }
 
@@ -61,10 +70,11 @@ bool importImage(const QString &prefix, const QString &runtimeRoot, const QStrin
     if (!ImageSources::verifyFetched(installName, &image, error)) return false; // also validates the install name
     LibraryRecord record{installName, Libraries::idFor(installName), true, image.source};
     if (!Libraries::validRecord(record, error)) return false;
-    if (!checkRuntimeAllows(runtimeRoot, installName, force, error)) return false;
 
+    if (!runtimeRootExists(runtimeRoot, error)) return false;
     PrefixSession session;
-    if (!openSession(prefix, options, &session, error)) return false;
+    if (!openSession(prefix, options, &session, error)) return false; // a running prefix is refused before anything else is judged
+    if (!checkRuntimeAllows(runtimeRoot, installName, force, error)) return false;
     LibrariesFile &file = session.file;
     if (!file.enabled && !options.overrideMasterSwitch) return fail(error, "Library imports are switched off for this prefix (libraries.json enabled=false)");
     int recordIndex = -1;

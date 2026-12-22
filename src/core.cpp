@@ -3,6 +3,10 @@
 #include "sources.h"
 #include "prefixstate.h"
 #include "safefs.h"
+#include "libraryimport.h"
+#include <QSettings>
+#include <sys/stat.h>
+#include <cerrno>
 #include "launchenv.h"
 #include <QProcess>
 #include <functional>
@@ -377,7 +381,7 @@ bool restoreApp(const TrashReceipt &receipt, QString *error) {
     return true;
 }
 
-bool importLibrary(const QString &volume, const QString &prefix, const QString &expectedIn, QString *error) {
+bool importLibrary(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &expectedIn, QString *error) {
     if (!validateLocations(volume, prefix, error)) return false;
     if (!expectedIn.startsWith('/') || !confinedRelative(expectedIn.mid(1)))
         return fail(error, "Loader library path is not absolute and confined");
@@ -387,6 +391,8 @@ bool importLibrary(const QString &volume, const QString &prefix, const QString &
     if (match.hasMatch()) relative = relative.left(match.capturedEnd(2));
     if (!relative.startsWith("System/Library/") && !relative.startsWith("usr/lib/") && !relative.startsWith("Library/Frameworks/"))
         return fail(error, "Library path is outside supported macOS system locations");
+    // pinned and runtime-provided libraries are Darling's; a framework the runtime has is refused as a whole
+    if (!checkRuntimeAllows(runtimeTree, expectedIn, false, error)) return false;
     if (!QFileInfo(volume + expectedIn).isFile())
         return fail(error, "The source has no standalone library file at " + expectedIn + ". Framework resources alone cannot satisfy the loader. The library may reside in the macOS dyld shared cache; cache extraction is not supported. No library was imported.");
     SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
@@ -394,9 +400,12 @@ bool importLibrary(const QString &volume, const QString &prefix, const QString &
     return safeCopy(volume + '/' + relative, prefix + '/' + relative, volume, prefix, error);
 }
 
-bool importLangidData(const QString &volume, const QString &prefix, QStringList *copied, QString *error) {
+bool importLangidData(const QString &volume, const QString &prefix, const QString &runtimeTree, QStringList *copied, QString *error) {
     if (copied) copied->clear();
     if (!validateLocations(volume, prefix, error)) return false;
+    if (LauncherCore::runtimeTree(runtimeTree).isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on; nothing was copied.");
+    if (runtimeShips(LauncherCore::runtimeTree(runtimeTree), "usr/share/langid"))
+        return fail(error, "The Darling runtime already provides /usr/share/langid; nothing was copied.");
     const QString source = volume + "/usr/share/langid", destination = prefix + "/usr/share/langid";
     if (!QFileInfo(source).isDir())
         return fail(error, "This macOS source has no /usr/share/langid directory. Nothing was copied; the language data may not exist on this macOS version.");
@@ -417,6 +426,37 @@ bool importLangidData(const QString &volume, const QString &prefix, QStringList 
     if (!safeCopy(source, destination, volume, prefix, error)) return false;
     if (copied) for (auto it = wanted.cbegin(); it != wanted.cend(); ++it) if (it.value() != "d") *copied << it.key();
     return true;
+}
+
+QString runtimeTree(const QString &root, const QString &launcher) {
+    QString base = root;
+    if (base.isEmpty() && !launcher.isEmpty()) {
+        QDir install(QFileInfo(launcher).canonicalPath());
+        install.cdUp();
+        base = install.absolutePath();
+    }
+    if (!QDir::isAbsolutePath(base)) return {};
+    for (const QString &tree : {base + "/libexec/darling", base})
+        if (QFileInfo(tree + "/System/Library").isDir()) return tree;
+    return {};
+}
+QString configuredRuntimeTree(const QString &explicitRoot) {
+    if (!explicitRoot.isEmpty()) return runtimeTree(explicitRoot);
+    const QString fromEnvironment = qEnvironmentVariable("DARLING_INSTALL_PREFIX");
+    if (!fromEnvironment.isEmpty()) return runtimeTree(fromEnvironment);
+    const QSettings settings("cristim", "darling-launcher");
+    return runtimeTree(settings.value("runtimeRoot").toString(), settings.value("darling").toString());
+}
+bool runtimeShips(const QString &tree, const QString &rel, bool directory) {
+    QString path = tree;
+    const QStringList parts = rel.split('/');
+    for (int i = 0; i < parts.size(); ++i) {
+        path += '/' + parts[i];
+        struct stat st;
+        if (::lstat(QFile::encodeName(path).constData(), &st) != 0) return errno != ENOENT; // unknown counts as shipped
+        if (!S_ISDIR(st.st_mode)) return true;
+    }
+    return !directory;
 }
 
 MissingSymbol diagnose(const QString &output) {

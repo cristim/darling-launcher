@@ -1081,7 +1081,11 @@ def build_tools(server):
         binary = find_tool("darling-launcher")
         if not binary:
             raise ToolError("no darling-launcher executable on PATH; the import runs the launcher's langid-import command")
-        code, output, truncated, proc = run_capped([binary, "langid-import", "--volume", volume, "--prefix", str(prefix)], child_env(), LANGID_TIMEOUT, True)
+        argv = [binary, "langid-import", "--volume", volume, "--prefix", str(prefix)]
+        runtime_root = read_settings(config).get("runtimeRoot", "")
+        if runtime_root:
+            argv += ["--runtime-root", runtime_root]
+        code, output, truncated, proc = run_capped(argv, child_env(), LANGID_TIMEOUT, True)
         if code is None:
             raise ToolError(f"langid-import has not finished after {int(LANGID_TIMEOUT)} seconds; it was stopped")
         if code != 0:

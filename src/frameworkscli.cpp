@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "frameworkscli.h"
+#include "core.h"
 
 int resourceImportMain(const QString &command, const QStringList &args, QTextStream &out, QTextStream &err,
                        const ResourcePlanner &planner, const ResourceSummary &summary, const QString &extraUsage) {
-    const QString usage = "usage: darling-launcher " + command + " --volume DIR --prefix DIR [--only NAME[,NAME...]] [--dry-run] [--yes]" + extraUsage;
+    const QString usage = "usage: darling-launcher " + command + " --volume DIR --prefix DIR [--runtime-root DIR] [--only NAME[,NAME...]] [--dry-run] [--yes]" + extraUsage;
     if (args == QStringList{"--help"}) { out << usage << Qt::endl; return 0; }
-    QString volume, prefix, only; bool dryRun = false, yes = false;
+    QString volume, prefix, only, runtimeRoot; bool dryRun = false, yes = false;
     for (int i = 0; i < args.size(); ++i) {
         if (args[i] == "--dry-run" && !dryRun) { dryRun = true; continue; }
         if (args[i] == "--yes" && !yes) { yes = true; continue; }
-        QString *target = args[i] == "--volume" ? &volume : args[i] == "--prefix" ? &prefix : args[i] == "--only" ? &only : nullptr;
+        QString *target = args[i] == "--volume" ? &volume : args[i] == "--prefix" ? &prefix : args[i] == "--only" ? &only : args[i] == "--runtime-root" ? &runtimeRoot : nullptr;
         if (!target || i + 1 >= args.size() || args[i + 1].isEmpty() || !target->isEmpty()) { err << usage << Qt::endl; return 2; }
         *target = args[++i];
     }
@@ -22,6 +23,9 @@ int resourceImportMain(const QString &command, const QStringList &args, QTextStr
     }
     FrameworkResources::Plan plan; QString error;
     if (!planner(volume, prefix, names, &plan, &error)) { err << error << Qt::endl; return 1; }
+    const QString runtime = LauncherCore::configuredRuntimeTree(runtimeRoot);
+    if (runtime.isEmpty()) { err << "Cannot tell which Darling runtime this prefix runs on; pass --runtime-root DIR. Nothing was copied." << Qt::endl; return 1; }
+    FrameworkResources::excludeRuntime(&plan, runtime);
     out << summary(plan);
     const QString blocked = FrameworkResources::requiredConflictMessages(plan); // a required item that differs is a failure, never "already present"
     if (dryRun) { out << "Dry run: nothing was copied." << Qt::endl; if (!blocked.isEmpty()) { err << blocked; return 1; } return 0; }
@@ -32,7 +36,7 @@ int resourceImportMain(const QString &command, const QStringList &args, QTextStr
         return 0;
     }
     FrameworkResources::Result result;
-    if (!FrameworkResources::applyPlan(volume, prefix, plan, &result, &error)) { err << error << Qt::endl; return 1; }
+    if (!FrameworkResources::applyPlan(volume, prefix, runtime, plan, &result, &error)) { err << error << Qt::endl; return 1; }
     out << QString("Imported %1 files (%2), %3 directories, %4 symlinks; %5 cloned, %6 appeared meanwhile and were left alone.")
                .arg(result.files).arg(FrameworkResources::formatBytes(result.bytes)).arg(result.directories).arg(result.symlinks)
                .arg(result.reflinked).arg(result.appeared) << Qt::endl;

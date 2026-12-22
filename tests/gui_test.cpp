@@ -36,6 +36,11 @@
 #include <QtTest>
 #include <QtEndian>
 
+static QString bareRuntime() {
+    static QTemporaryDir dir;
+    QDir().mkpath(dir.path() + "/System/Library");
+    return dir.path();
+}
 struct RecordingBrowser : AppBrowser { bool dragged = false; int selectedAtDrag = 0; void startDrag(Qt::DropActions) override { dragged = true; selectedAtDrag = selectedItems().size(); } };
 class GuiTest : public QObject {
     Q_OBJECT
@@ -85,7 +90,7 @@ private slots:
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
         LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
         QList<SourceMount> mounts{{source, "/dev/synthetic", "fuse", true}};
-        Window window({}, false, [&mounts] { return mounts; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        Window window({}, false, [&mounts] { return mounts; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
         QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 5000);
         QVERIFY(QFileInfo::exists(prefix + "/usr/lib/fixture.dylib"));
@@ -108,7 +113,7 @@ private slots:
         QVERIFY(write(temporary.path() + "/codex", "#!/bin/sh\necho started\n/usr/bin/sleep 2\necho finished\n"));
         QVERIFY(write(temporary.path() + "/gh", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '" + temporary.path().toUtf8() + "/gh-calls'\nexit 0\n"));
         QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error)); settings.setValue("prefix", prefix); settings.setValue("volume", source); settings.setValue("darling", temporary.path() + "/darling");
-        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         int failurePrompts = 0;
         QTimer approval; connect(&approval, &QTimer::timeout, [&] {
             if (auto *choices = window.findChild<LaunchChoicesDialog *>()) {
@@ -416,7 +421,7 @@ private slots:
         QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
         LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
-        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         int asked = 0;
         QTimer answer;
         connect(&answer, &QTimer::timeout, [&] {
@@ -486,7 +491,7 @@ private slots:
         window.findChild<QLineEdit *>("volumeField")->setText(volume);
         window.findChild<QLineEdit *>("prefixField")->setText(prefix);
         window.findChild<QLineEdit *>("darlingField")->setText(fakePath);
-        window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         QTimer dismiss;
         connect(&dismiss, &QTimer::timeout, [] {
             if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->accept();
@@ -836,6 +841,7 @@ private slots:
             for (auto *box : boxes) box->setChecked(false);
             dialog->accept();
         });
+        window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         window.findChild<QPushButton *>("Import system resources")->click();
         QCOMPARE(initialBoxes, 4); // 3 built-ins + /Library/Apple/Listed/data.txt (SystemAppearance in listFile was deduped)
         QVERIFY2(invalidWarning.contains("Allowed roots"), qPrintable(invalidWarning));

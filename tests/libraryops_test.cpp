@@ -116,6 +116,13 @@ private slots:
         QVERIFY(e.import(kAppKit, "pinned", true)); QVERIFY(e.disable(kAppKit));
         QVERIFY(!e.enable(kAppKit)); QVERIFY(e.enable(kAppKit, true));
     }
+    void aMistypedRuntimeRootLeavesThePrefixAlone() {
+        OpsEnv e; QString err; const QString wrong = e.runtime.path() + "/missing";
+        QVERIFY(!enableLibrary(e.prefix.path(), wrong, kLib, false, &err, e.opts)); QVERIFY(err.contains("existing absolute directory"));
+        QStringList skipped;
+        QVERIFY(!setMasterSwitch(e.prefix.path(), wrong, true, false, &skipped, &err, e.opts));
+        QVERIFY(e.untouched());
+    }
     void runningPrefixAndHeldLockAreRefused() {
         OpsEnv e; QVERIFY(e.import(kLib, "img")); e.markRunning(); QString err;
         QVERIFY(!e.disable(kLib, &err)); QVERIFY(err.contains("running")); QVERIFY(e.has());

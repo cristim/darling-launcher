@@ -90,6 +90,7 @@ bool abandonLibrary(const QString &prefix, const QString &installName, QString *
 
 bool enableLibrary(const QString &prefix, const QString &runtimeRoot, const QString &installName, bool force,
                    QString *error, const ImportOptions &options) {
+    if (!runtimeRootExists(runtimeRoot, error)) return false;
     PrefixSession s;
     if (!openSession(prefix, options, &s, error)) return false;
     const int i = indexOf(s.file, installName);
@@ -105,6 +106,7 @@ bool enableLibrary(const QString &prefix, const QString &runtimeRoot, const QStr
 
 bool setMasterSwitch(const QString &prefix, const QString &runtimeRoot, bool enabled, bool force, QStringList *skipped,
                      QString *error, const ImportOptions &options) {
+    if (enabled && !runtimeRootExists(runtimeRoot, error)) return false;
     PrefixSession s;
     if (!openSession(prefix, options, &s, error)) return false;
     if (skipped) skipped->clear();

@@ -558,8 +558,9 @@ void Window::importDependency(const QString &key, const QString &source, const Q
         }
         chains[key] = recordedChain; pending.remove(key); updateContribution(); launch(key, true);
     });
-    watcher->setFuture(QtConcurrent::run([source, destination, missing] {
-        QString error; LauncherCore::importLibrary(source, destination, missing.expectedIn, &error); return error;
+    const QString runtime = LauncherCore::runtimeTree(runtimeRoot->text(), darling->text());
+    watcher->setFuture(QtConcurrent::run([source, destination, runtime, missing] {
+        QString error; LauncherCore::importLibrary(source, destination, runtime, missing.expectedIn, &error); return error;
     }));
 
 }
@@ -619,9 +620,10 @@ void Window::importLangid() {
         setBusy(activeProcesses > 0, message);
         if (!result.second.isEmpty()) QMessageBox::warning(this, "Language data", message);
     });
-    watcher->setFuture(QtConcurrent::run([v, p] {
+    const QString runtime = LauncherCore::runtimeTree(runtimeRoot->text(), darling->text());
+    watcher->setFuture(QtConcurrent::run([v, p, runtime] {
         QStringList copied; QString failure;
-        LauncherCore::importLangidData(v, p, &copied, &failure);
+        LauncherCore::importLangidData(v, p, runtime, &copied, &failure);
         return qMakePair(copied, failure);
     }));
 }
@@ -684,11 +686,13 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
     if (!LauncherCore::validateLocations(volume->text(), prefix->text(), &error)) { QMessageBox::warning(this, "Locations", error); return; }
     const QString v = volume->text(), p = prefix->text();
     if (stopFirst(p, [=] { runResourceImport(title, logTag, what, planner, summarize); })) return;
+    const QString runtime = LauncherCore::runtimeTree(runtimeRoot->text(), darling->text());
+    if (runtime.isEmpty()) { QMessageBox::warning(this, title, "Select a Darling runtime first: the import skips what the runtime already provides."); return; }
     using Scan = QPair<FrameworkResources::Plan, QString>;
     using Copy = QPair<FrameworkResources::Result, QString>;
     auto *scan = new QFutureWatcher<Scan>(this);
     importRunning = true; setBusy(true, "Measuring " + title.toLower() + " (nothing is copied yet)…");
-    connect(scan, &QFutureWatcher<Scan>::finished, this, [this, scan, v, p, title, logTag, what, summarize] {
+    connect(scan, &QFutureWatcher<Scan>::finished, this, [this, scan, v, p, runtime, title, logTag, what, summarize] {
         const auto plan = std::make_shared<FrameworkResources::Plan>(scan->result().first);
         const QString failure = scan->result().second; scan->deleteLater();
         const auto stop = [this, title](const QString &message, bool warn) {
@@ -719,15 +723,15 @@ void Window::runResourceImport(const QString &title, const QString &logTag, cons
             LauncherLog::write(logTag, shown);
             stop(shown, !result.second.isEmpty() || !blocked.isEmpty());
         });
-        copy->setFuture(QtConcurrent::run([v, p, plan] {
+        copy->setFuture(QtConcurrent::run([v, p, runtime, plan] {
             FrameworkResources::Result result; QString failure;
-            FrameworkResources::applyPlan(v, p, *plan, &result, &failure);
+            FrameworkResources::applyPlan(v, p, runtime, *plan, &result, &failure);
             return qMakePair(result, failure);
         }));
     });
-    scan->setFuture(QtConcurrent::run([v, p, planner] {
+    scan->setFuture(QtConcurrent::run([v, p, runtime, planner] {
         FrameworkResources::Plan plan; QString failure;
-        planner(v, p, &plan, &failure);
+        if (planner(v, p, &plan, &failure)) FrameworkResources::excludeRuntime(&plan, runtime);
         return qMakePair(plan, failure);
     }));
 }

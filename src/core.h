@@ -35,13 +35,22 @@ QStringList mountedMacVolumes();
 bool looksLikeMacVolume(const QString &root);
 bool validateLocations(const QString &volume, const QString &prefix, QString *error);
 bool importApp(const QString &volume, const QString &prefix, const QString &relativeBundle, AppEntry *result, QString *error);
-bool importLibrary(const QString &volume, const QString &prefix, const QString &expectedIn, QString *error);
+bool importLibrary(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &expectedIn, QString *error);
 // Copies <volume>/usr/share/langid into the prefix. `copied` lists relative files written (empty when already present and identical).
-bool importLangidData(const QString &volume, const QString &prefix, QStringList *copied, QString *error);
+bool importLangidData(const QString &volume, const QString &prefix, const QString &runtimeTree, QStringList *copied, QString *error);
 struct TrashReceipt { QString prefix, bundle, trashedPath; QJsonObject record; };
 bool trashApp(const QString &prefix, const QString &bundle, QString *error, TrashReceipt *receipt = nullptr);
 bool restoreApp(const TrashReceipt &receipt, QString *error);
 MissingSymbol diagnose(const QString &output);
+
+// The tree Darling puts below every prefix. `root` is an install root (holding libexec/darling) or that tree itself;
+// an empty one is taken from the launcher's own location. Empty result: not a Darling runtime, so do not import.
+QString runtimeTree(const QString &root, const QString &launcher = {});
+// The runtime of a headless import: the explicit root, else DARLING_INSTALL_PREFIX, else the launcher settings.
+QString configuredRuntimeTree(const QString &explicitRoot = {});
+// True when the runtime has something at `rel`, or something other than a directory on the way there. With
+// `directory`, a real directory at `rel` does not count: directories merge.
+bool runtimeShips(const QString &tree, const QString &rel, bool directory = false);
 struct PrefixCheck { QString name; bool ok; QString detail; };
 QList<PrefixCheck> checkPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix);
 QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix);

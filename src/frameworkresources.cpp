@@ -335,11 +335,32 @@ bool copyFile(const QString &volume, const QString &prefix, const Entry &entry, 
 }
 }
 
-bool applyPlan(const QString &volume, const QString &prefix, const Plan &plan, Result *result, QString *error,
+void excludeRuntime(Plan *plan, const QString &runtimeTree) {
+    QList<Entry> kept;
+    for (const Entry &entry : std::as_const(plan->entries)) {
+        if (!LauncherCore::runtimeShips(runtimeTree, entry.rel, entry.kind == Kind::Directory)) { kept << entry; continue; }
+        plan->runtimeProvided << entry.rel;
+        if (entry.kind == Kind::File) {
+            --plan->files;
+            plan->apparentBytes -= quint64(entry.size);
+            plan->bytes -= quint64(onDiskBytes(entry.size));
+        } else {
+            --(entry.kind == Kind::Directory ? plan->directories : plan->symlinks);
+            plan->bytes -= kBlock;
+        }
+    }
+    plan->entries = kept;
+}
+
+bool applyPlan(const QString &volume, const QString &prefix, const QString &runtimeTree, const Plan &scanned, Result *result, QString *error,
                const Progress &progress, const Cancelled &cancelled) {
     *result = Result();
     if (error) error->clear();
     if (!LauncherCore::validateLocations(volume, prefix, error)) return false;
+    const QString tree = LauncherCore::runtimeTree(runtimeTree);
+    if (tree.isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on; nothing was copied.");
+    Plan plan = scanned;
+    excludeRuntime(&plan, tree);
     const qint64 available = QStorageInfo(prefix).bytesAvailable();
     if (available < 0) return fail(error, "Cannot determine the free space of the prefix; nothing was copied.");
     if (qint64(plan.bytes) + Plan::kReserveBytes > available)
@@ -388,6 +409,7 @@ QString requiredConflictMessages(const Plan &plan) {
 
 QString summarizeIssues(const Plan &plan) {
     QString text;
+    if (!plan.runtimeProvided.isEmpty()) text += QString("Provided by the Darling runtime, not copied: %1\n").arg(plan.runtimeProvided.size());
     text += QString("Conflicts, left unchanged: %1\n").arg(plan.conflicts.size());
     for (const QString &item : plan.conflicts.mid(0, 10)) text += "  " + item + '\n';
     if (plan.conflicts.size() > 10) text += QString("  ... and %1 more\n").arg(plan.conflicts.size() - 10);

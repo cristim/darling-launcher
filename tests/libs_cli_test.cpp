@@ -24,6 +24,7 @@ static QByteArray slurp(const QString &path) { QFile f(path); return f.open(QIOD
 
 struct Env {
     QTemporaryDir prefix, runtime, files;
+    Env() { QDir(runtime.path()).mkpath("System/Library"); } // what tells a Darling runtime from any other folder
     QString image() { const QString p = files.path() + "/image.bin"; put(p, "image-bytes"); return p; }
     QStringList base(const QString &verb) { return {verb, "--prefix", prefix.path()}; }
     Result import(const QString &name = kLib, QStringList extra = {}) {
