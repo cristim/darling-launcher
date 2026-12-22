@@ -9,6 +9,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import shlex
@@ -29,6 +30,7 @@ sys.path.insert(0, str(SCRIPT.parents[1] / "tests/darling_run"))
 import manifest_fixture  # noqa: E402
 
 USER = "alice"
+REAL_HOME = pwd.getpwuid(os.getuid()).pw_dir  # of whoever runs the tests: no result may name it
 READ_TIMEOUT = 15
 
 
@@ -2129,14 +2131,14 @@ class MountPlanShellTest(MountPlanBase):
         for place in (command["argv"], command["description"], data["warnings"], data["notes"]):
             self.assertNotIn("My Mac", json.dumps(place))
         self.assertNotIn(str(self.fx.home), json.dumps(result))
-        self.assertNotIn("/home/cristi", json.dumps(result))
+        self.assertNotIn(REAL_HOME, json.dumps(result))
 
     def test_shell_string_uses_dollar_home_and_names_neither_home_nor_user(self):
         directory = self.directory("disk 1")
         result = self.fx.call("mount_plan", {"kind": "cryptex", "mount_root": str(directory)})
         shell = result["structuredContent"]["commands"][0]["shell"]
         self.assertIn("""--mount-root "$HOME"'/.darling-launcher/mounts/disk 1' --apfs-fuse""", shell)
-        for secret in ("My Mac", str(self.fx.home), "/home/cristi"):
+        for secret in ("My Mac", str(self.fx.home), REAL_HOME):
             self.assertNotIn(secret, json.dumps(result))
         self.assertTrue(any('"$HOME"' in note for note in result["structuredContent"]["notes"]))
 
@@ -2235,7 +2237,7 @@ class MountPlanOutsideHomeTest(MountPlanBase):
         command = result["commands"][0]
         self.assertIn("/home/'<user>'/launcher/mounts/d", command["shell"])
         self.assertNotIn("bob", json.dumps(result))
-        self.assertNotIn("/home/cristi", json.dumps(result))
+        self.assertNotIn(REAL_HOME, json.dumps(result))
         self.assertTrue(syntax_ok(command["shell"]))
         self.assertTrue(any("placeholder '<user>'" in note and "replace it" in note for note in result["notes"]))
         with tempfile.TemporaryDirectory() as cwd:
