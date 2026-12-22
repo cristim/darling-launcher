@@ -67,6 +67,14 @@ class RequestTest(unittest.TestCase):
                         {"env": wayland, "app": {"display": "x11", "env": x11}}, {"env": x11, "display": {"mode": "none"}}):
             self.check(**changes)
 
+    def test_screenshot_on_is_one_short_line_and_needs_screenshots(self):
+        self.assertNotIn("screenshot_on", self.check()["apps"][0])
+        self.assertEqual(self.check(app={"screenshot_on": "é" * 200})["apps"][0]["screenshot_on"], "é" * 200)
+        for value in ("", "x" * 201, "a\nb", "a\x7f", 5):
+            self.refused("screenshot_on must be a string of 1 to 200", app={"screenshot_on": value})
+        for more in ({"mode": "none"}, {"screenshots": False}):
+            self.refused("screenshot_on needs display.screenshots", app={"screenshot_on": "x"}, display=more)
+
     def test_per_app_env_and_prepend_are_checked_like_an_arms(self):
         for name in ("DPREFIX", "DARLING_DYLD_COLLECT_MISSING", "GUEST_X", "DYLD_LIBRARY_PATH", "NOT_ALLOWED",
                      "DARLING_LAUNCHD_STDERR"):

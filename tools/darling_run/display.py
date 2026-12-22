@@ -19,6 +19,7 @@ X_TMP = "/tmp"  # where X servers keep their locks and sockets
 FIRST_NUMBER, NUMBERS = 200, 50
 START_TIMEOUT = 10.0
 CALL_TIMEOUT = 15.0
+MAX_LOOK = 1 << 20  # of a log, per look for an app's text
 
 
 class DisplayError(Exception):
@@ -67,9 +68,11 @@ class _Display:
     def alive(self):
         return self._proc is not None and self._proc.poll() is None
 
-    def watch_app(self, shot_prefix, late_after):
-        """Call when an app starts; windows seen for earlier apps are not its own."""
-        return AppWatch(self, str(shot_prefix), late_after, set(self._seen))
+    def watch_app(self, shot_prefix, late_after, text=None, logs=()):
+        """Call when an app starts; windows seen for earlier apps are not its own. text: what to take a screenshot
+        for, once one of the logs holds it."""
+        return AppWatch(self, str(shot_prefix), late_after, set(self._seen),
+                        [LogText(path, text) for path in logs] if text else [])
 
 
 class HeadlessDisplay(_Display):
@@ -256,9 +259,9 @@ class XvfbDisplay(_Display):
         done = self._x("import", "-window", "root", str(path))
         return str(path) if done is not None and done.returncode == 0 else None
 
-    def watch_app(self, shot_prefix, late_after):
+    def watch_app(self, *args, **more):
         self.windows()
-        watch = super().watch_app(shot_prefix, late_after)
+        watch = super().watch_app(*args, **more)
         self._earlier = watch._earlier
         return watch
 
@@ -275,14 +278,47 @@ class XvfbDisplay(_Display):
             shutil.rmtree(self._auth_dir, ignore_errors=True)
 
 
+class LogText:
+    """Looks for text in a log an app writes, reading only what was added since the last look. Like the evidence
+    code it follows no symlink and reads regular files only."""
+
+    def __init__(self, path, text):
+        self._path, self._needle = path, text.encode("utf-8", "surrogatepass")
+        self._offset, self._tail = 0, b""
+
+    def look(self):
+        try:
+            with _open_guest(self._path) as f:
+                if os.fstat(f.fileno()).st_size < self._offset:  # truncated or replaced: from the start again
+                    self._offset, self._tail = 0, b""
+                f.seek(self._offset)
+                data = f.read(MAX_LOOK)
+        except OSError:
+            return False
+        self._offset += len(data)
+        window = self._tail + data
+        self._tail = window[max(len(window) - len(self._needle) + 1, 0):]  # the text may be split over two looks
+        return self._needle in window
+
+    def search(self):
+        """Looks on to the end of the file as long as it is now."""
+        try:
+            size = os.lstat(self._path).st_size
+        except OSError:
+            return False
+        return any(self.look() for _ in range(size // MAX_LOOK + 1))
+
+
 class AppWatch:
-    def __init__(self, display, shot_prefix, late_after, earlier):
+    def __init__(self, display, shot_prefix, late_after, earlier, logs):
         self._display, self._prefix = display, shot_prefix
         self._late_at = time.monotonic() + late_after
         self._earlier = earlier
         self.first_window = None
         self.windows = []
-        self.screenshots = {"first": None, "late": None}
+        self.windows_late = None  # all open when the late screenshot was due
+        self.screenshots = {"first": None, "late": None, "marker": None}
+        self._logs, self.marker_seen = logs, False
         self._tried_late = False
 
     def tick(self):
@@ -298,4 +334,8 @@ class AppWatch:
                 self.screenshots["first"] = self._display.screenshot(self._prefix + ".first.png")
         if not self._tried_late and time.monotonic() >= self._late_at:
             self._tried_late = True
+            self.windows_late = None if current is None else list(current.values())[:64]
             self.screenshots["late"] = self._display.screenshot(self._prefix + ".late.png")
+        if not self.marker_seen and any(log.look() for log in self._logs):
+            self.marker_seen = True
+            self.screenshots["marker"] = self._display.screenshot(self._prefix + ".marker.png")

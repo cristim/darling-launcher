@@ -3,7 +3,7 @@
 import dataclasses
 import os
 
-from . import evidence, paths, request, verdict
+from . import display, evidence, paths, request, verdict
 
 MAX_HASHED_LIBRARIES = 64
 
@@ -90,9 +90,14 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     result = {"display": app["display"], "sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
               "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
               "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
-              "screenshots": watch.screenshots if watch else {"first": None, "late": None}}
+              "windows_late": watch and watch.windows_late,
+              "screenshots": watch.screenshots if watch else {"first": None, "late": None, "marker": None}}
     if stderr:
         result["stderr"] = stderr
+    if "screenshot_on" in app:
+        # Read once more now that the app has ended, so that "not said" differs from "said too late for a screenshot".
+        result["screenshot_on_seen"] = bool(watch and watch.marker_seen) or any(
+            display.LogText(path, app["screenshot_on"]).search() for path in (log, stderr) if path)
 
     def outcome(status, reason=None):
         # Only a run that reached a verdict can have met or missed an expectation.

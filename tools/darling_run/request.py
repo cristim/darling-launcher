@@ -153,7 +153,7 @@ def _prepend(value, label, config):
 def _app(value, label, config, dprefix, taken):
     fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr",
                            "fail_on_child_crash", "sha256", "env", "prepend",
-                           "files", "display"),
+                           "files", "display", "screenshot_on"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
@@ -174,6 +174,8 @@ def _app(value, label, config, dprefix, taken):
             own["invalid_reason"] = invalid
     if "files" in value:
         own["files"] = _files(value["files"], f"{label}.files", file_roots(config, dprefix))
+    if "screenshot_on" in value:
+        own["screenshot_on"] = fields.text(value["screenshot_on"], f"{label}.screenshot_on", high=200)
     return {**own, "id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
             "display": fields.choice(value.get("display", "wayland"), f"{label}.display", ("wayland", "x11")),
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
@@ -218,6 +220,8 @@ def _check_displays(apps, arms, display):
     for app in apps:
         if app["display"] == "x11" and not headless:
             raise RequestError(f"app {app['id']}: display x11 needs display.mode headless")
+        if "screenshot_on" in app and not display["screenshots"]:
+            raise RequestError(f"app {app['id']}: screenshot_on needs display.screenshots")
         for arm in arms if headless else ():
             # The display sets it, so a different value in env would be overridden without a word.
             backend = {**arm["env"], **app.get("env", {})}.get("DARLING_APPKIT_BACKEND")

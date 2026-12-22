@@ -41,8 +41,10 @@ class JobDisplayTest(test_job.Fixture):
         app = state["arms"][0]["apps"][0]
         self.assertEqual((state["state"], app["status"]), ("done", "exited"), state)
         self.assertEqual(app["first_window"]["title"], "Calc")
-        self.assertEqual([Path(app["screenshots"][k]).name for k in ("first", "late")], ["screen.first.png", "screen.late.png"])
-        self.assertTrue(all(Path(p).is_file() for p in app["screenshots"].values()))
+        shots = [app["screenshots"][k] for k in ("first", "late")]
+        self.assertEqual([Path(p).name for p in shots], ["screen.first.png", "screen.late.png"])
+        self.assertTrue(all(Path(p).is_file() for p in shots))
+        self.assertEqual((app["screenshots"]["marker"], app["windows_late"][0]["title"], app["display"]), (None, "Calc", "wayland"))
         self.assertEqual(Path(app["log"]).read_text(), "wayland-1 wayland\n")
 
     def test_compositor_that_does_not_start_or_dies_is_invalid(self):
@@ -127,6 +129,23 @@ class JobX11Test(test_job.Fixture):
             state, _ = self.run_job([("x", "sleep 30", {"display": "x11"})])
         self.assertEqual(state["state"], "partial")
         self.assert_x_stopped()
+
+    def test_the_text_of_one_app_takes_no_screenshot_for_another(self):
+        say = {"screenshot_on": "now then"}
+        state, apps = self.run_job([
+            ("says", 'echo "now then"; sleep 3', {**say, "display": "x11"}),
+            ("silent", "sleep 3", say),
+            ("apart", 'echo "now then" >&2; sleep 3', {**say, "separate_stderr": True}),
+            ("quick", 'echo "now then"', say),
+            ("plain", 'echo "now then"; sleep 2', {})])
+        self.assertEqual(state["state"], "done", state)
+        self.assertEqual({k: v.get("screenshot_on_seen") for k, v in apps.items()},
+                         {"says": True, "silent": False, "apart": True, "quick": True, "plain": None})
+        shots = {k: v["screenshots"]["marker"] and Path(v["screenshots"]["marker"]).name for k, v in apps.items()}
+        self.assertEqual({k: shots[k] for k in ("says", "silent", "apart", "plain")},
+                         {"says": "screen.marker.png", "silent": None, "apart": "screen.marker.png", "plain": None})
+        self.assertNotIn("screenshot_on_seen", apps["plain"])
+        self.assertIsNone(apps["quick"]["windows_late"])  # ended long before the late screenshot was due
 
     def test_a_missing_tool_stops_the_run_before_any_guest(self):
         which = shutil.which

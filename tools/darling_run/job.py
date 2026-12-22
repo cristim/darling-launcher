@@ -281,8 +281,10 @@ class Job:
                         record = records[app["id"]]
                         if record.start and record.end is None:
                             if app["id"] not in watches:
+                                own = f"{directory}/apps/{app['id']}"
                                 watches[app["id"]] = displays[app["display"]].watch_app(
-                                    f"{directory}/apps/{app['id']}/screen", max(app["bound_s"] - 5, 1))
+                                    f"{own}/screen", max(app["bound_s"] - 5, 1), app.get("screenshot_on"),
+                                    [f"{own}/log"] + ([f"{own}/stderr"] if app["separate_stderr"] else []))
                             watches[app["id"]].tick()
                             x11_watched = x11_watched or app["display"] == "x11"
                     # Between X11 apps too: an id has to be seen gone before a later app can be given it again.

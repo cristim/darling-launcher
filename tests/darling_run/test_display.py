@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from darling_run.display import DisplayError, HeadlessDisplay  # noqa: E402
+from darling_run.display import DisplayError, HeadlessDisplay, LogText  # noqa: E402
 
 SWAY = """#!/usr/bin/env python3
 import os, sys, time
@@ -74,6 +74,65 @@ class DisplayTest(unittest.TestCase):
         self.assertIn("resolution 800x600", (self.dir / "sway.conf").read_text())
         self.assertIsNotNone(proc.returncode)
         self.assertFalse(runtime.exists())
+
+    def test_one_screenshot_for_the_text_also_when_it_is_split_over_two_looks(self):
+        log, errors, shots = self.dir / "log", self.dir / "stderr", []
+        with HeadlessDisplay(self.dir, "8x8") as display, mock.patch.object(sys.modules[HeadlessDisplay.__module__], "MAX_LOOK", 8):
+            display.screenshot = lambda path: shots.append(Path(path).name) or path
+            watch = display.watch_app(self.dir / "a", 60, "néedle", [str(log), str(errors)])
+            watch.tick()  # neither file is there yet
+            log.write_bytes("12345né".encode()[:7])  # cut inside the two bytes of é
+            watch.tick()
+            self.assertEqual((watch.marker_seen, shots), (False, []))
+            with open(log, "ab") as f:
+                f.write("12345né".encode()[7:] + b"edle and more\n")
+            for _ in range(2):
+                watch.tick()
+            self.assertEqual((watch.marker_seen, shots), (True, ["a.marker.png"]))
+            self.assertEqual(watch.screenshots["marker"], str(self.dir / "a.marker.png"))
+            with open(log, "a") as f:
+                f.write("néedle\n")
+            watch.tick()
+            self.assertEqual(shots, ["a.marker.png"])
+            errors.write_text("néedle")
+            other = display.watch_app(self.dir / "b", 60, "néedle", [str(self.dir / "log2"), str(errors)])
+            other.tick()
+            self.assertEqual(shots, ["a.marker.png", "b.marker.png"])
+
+    def test_the_text_is_looked_for_in_what_was_added_to_a_regular_file(self):
+        log = self.dir / "log"
+        text = LogText(str(log), "néedle")
+        log.write_text("x" * 40)
+        self.assertFalse(text.look())
+        with open(log, "r+") as f:
+            f.write("néedle")  # behind the offset: not read again
+        self.assertFalse(text.look())
+        log.write_text("néedle")  # shorter than what was read
+        self.assertTrue(text.look())
+        for make in (lambda p: p.symlink_to(log), os.mkfifo, Path.mkdir):
+            path = self.dir / f"odd{len(list(self.dir.iterdir()))}"
+            make(path)
+            self.assertFalse(LogText(str(path), "néedle").look())
+            self.assertFalse(LogText(str(path), "néedle").search())
+        log.write_text("x" * 100 + "néedle")
+        with mock.patch.object(sys.modules[LogText.__module__], "MAX_LOOK", 8):
+            self.assertFalse(LogText(str(log), "néedle").look())
+            self.assertTrue(LogText(str(log), "néedle").search())
+
+    def test_windows_late_are_the_ones_open_then(self):
+        with HeadlessDisplay(self.dir, "8x8") as display:
+            self.tree.write_text(tree((10, "old")))
+            display.watch_app(self.dir / "a", 60).tick()
+            watch = display.watch_app(self.dir / "b", 0)
+            self.tree.write_text(tree((10, "old"), (11, "new")))
+            watch.tick()
+            self.assertEqual(sorted(w["title"] for w in watch.windows_late), ["new", "old"])
+            self.tree.write_text("not json")
+            failed = display.watch_app(self.dir / "c", 0)
+            with mock.patch.object(display, "windows", lambda: None):
+                failed.tick()
+            self.assertEqual((failed.windows_late, failed.screenshots["late"]), (None, str(self.dir / "c.late.png")))
+            self.assertIsNone(display.watch_app(self.dir / "d", 60).windows_late)
 
     def test_clear_reasons(self):
         with mock.patch.dict(os.environ, {"PATH": str(self.dir)}):
