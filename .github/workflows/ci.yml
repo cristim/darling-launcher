@@ -30,7 +30,7 @@ jobs:
       run: |
         sudo apt-get update -q
         sudo apt-get install -yq --no-install-recommends cmake ninja-build g++ clang pkg-config qt6-base-dev \
-          qt6-image-formats-plugins libplist-dev libwayland-client0 bubblewrap xvfb xauth x11-utils imagemagick > /dev/null
+          qt6-image-formats-plugins libplist-dev libwayland-client0 bubblewrap xvfb xauth x11-utils imagemagick pkexec > /dev/null
     - name: Allow user namespaces and start a user session
       run: |
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
@@ -62,6 +62,11 @@ jobs:
         grep -E '^Ran [0-9]+ tests?|^OK|^FAILED' "$log" oracle.log || true
         grep -hE -A1 '^SKIP ' "$log" || true
         grep -h ' \.\.\. skipped ' "$log" oracle.log || true
+        # The only skips this runner may have: the first runs as launcher-safefs-owner-tests, the runner's disk is
+        # ext4, and the five Python ones are the real X server tests, which their suite runs again in namespaces.
+        other=$(grep -h '^SKIP ' "$log" | grep -vE '(SafeFsTest::openWriteResumeRefusesAFileOwnedByAnotherUser|DiskFloorTest::btrfsIsIdentifiedAndItsMetadataChecked)\(' || true)
+        other+=$(grep -h 'skipped=' "$log" oracle.log | grep -vx 'OK (skipped=5)' || true)
+        [[ -z $other ]] || { echo "::error::unexpected skips: $other"; exit 1; }
         # The engine's test with a real Xvfb skips itself quietly where it cannot run.
         grep -q 'real tools: a client without the cookie was refused' "$log" || { echo "::error::the real Xvfb tests did not run"; exit 1; }
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
