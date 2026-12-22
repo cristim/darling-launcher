@@ -193,7 +193,7 @@ class Job:
                     results[app["id"]].update(outcome.describe_app(arm, app))
                 except OSError as error:
                     outcome.describe_arm(arm)  # a missing override of the arm itself still fails the run
-                    reason = f"cannot read its own prepend: {error}"
+                    reason = f"cannot read {error.filename}: {error.strerror}"
             if reason:
                 results[app["id"]]["invalid_reason"] = reason
             else:

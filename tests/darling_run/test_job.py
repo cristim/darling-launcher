@@ -206,6 +206,16 @@ class PerAppTest(Fixture):
         self.assertIn(self.top + "/over/gone", apps[0]["invalid_reason"])
         self.assertIn(self.top + "/over/gone.dylib", apps[1]["invalid_reason"])
 
+    def test_an_unreadable_policy_is_named_by_its_path(self):
+        policy = Path(self.top, "over/policy.txt")
+        policy.write_text("x")
+        raw = self.raw([("one", "true", {"env": {"DYLD_SHARED_CACHE_SPLIT_POLICY": str(policy)}})])
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        policy.chmod(0)
+        app = job.Job(self.config, run, os.environ).run()["arms"][0]["apps"][0]
+        self.assertEqual(app["invalid_reason"], f"cannot read {policy}: Permission denied")
+
     def test_an_arms_override_that_goes_away_still_fails_the_run(self):
         os.makedirs(self.top + "/over/armlib")
         _, state, apps = self.run_job([("first", f"rmdir {self.top}/over/armlib", {}), ("own", "true", {"env": {"MY_VAR": "1"}})],

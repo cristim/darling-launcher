@@ -129,7 +129,8 @@ Safety model:
   whitespace ends a token, so `pw @host` is not a credential. Labelled secrets separated only
   by whitespace are redacted when the next word is at least six characters, and a bare user
   name outside `/home/`, `/Users/` and `/run/media/` paths is never redacted.
-- Protocol messages use stdout; logging goes to stderr. Lines over 256 KiB are rejected.
+- Protocol messages use stdout; logging goes to stderr. Lines over 1 MiB are rejected; a run
+  request itself is limited to 256 KiB.
 
 The tests (`ctest -R launcher-mcp`, or `python3 tests/launcher_mcp_test.py`) use temporary
 directories and fake `darling`, `findmnt` and `pkexec` executables; they need no Darling,
