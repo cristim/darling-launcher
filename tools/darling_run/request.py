@@ -5,7 +5,7 @@ import json
 import os
 import re
 
-from . import fields, paths, verdict
+from . import fields, nightly, paths, verdict
 from .fields import RequestError
 
 MAX_REQUEST_BYTES = 256 * 1024
@@ -146,6 +146,10 @@ def validate(raw, config):
     install = _path(raw["install"], "install", config.install_roots, os.path.isdir)
     if not os.access(install + "/bin/darling", os.X_OK):
         raise RequestError(f"install has no executable bin/darling: {install}")
+    try:
+        nightly.check(nightly.data_dirs(config.data_dir, os.environ.get("HOME")), install + "/bin/darling")
+    except nightly.Refused as error:
+        raise RequestError(str(error))
     if not paths.shutdown_is_scoped(install + "/bin/darling"):
         raise RequestError(f"refusing {install}: its `darling shutdown` may signal every darlingserver of this user")
     apps, expect, loaded = [], {}, {}

@@ -8,7 +8,7 @@ import subprocess
 import time
 import traceback
 
-from . import config as configuration, evidence, gates, outcome, paths, rundir, spec, teardown
+from . import config as configuration, evidence, gates, nightly, outcome, paths, rundir, spec, teardown
 from .display import HeadlessDisplay
 
 POLL_S = 0.5
@@ -61,6 +61,7 @@ class Job:
         self.config, self.run_dir, self.env, self.gate = config, run, host_env(environ), gate
         self.req = run.read_request()
         self.darling = self.req["install"] + "/bin/darling"
+        self.data_dirs = nightly.data_dirs(config.data_dir, self.env.get("HOME"))
         self.signal = None
         self.end = None  # worst outcome so far; None means done
         self.state = {"state": "running", "install": None, "teardown": [], "arms": outcome.blank_arms(self.req, "never started")}
@@ -110,6 +111,7 @@ class Job:
         return self.state
 
     def _arms(self):
+        nightly.check(self.data_dirs, self.darling)  # before anything runs it
         version = subprocess.run([self.darling, "--version"], env=self.env, capture_output=True, timeout=30).stdout
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
                                  "version": evidence.clean(version.decode("utf-8", "replace").partition("\n")[0])}
@@ -173,6 +175,8 @@ class Job:
         spec.write_spec(spec_path, [spec.GuestApp(app["id"], paths.guest_path(app["exe"]), tuple(app["args"]),
                                                   self._app_env(arm, app, directory, display), app["bound_s"],
                                                   paths.guest_path(f"{directory}/apps/{app['id']}/log")) for app in apps])
+        # Rootless for every runtime: it only chooses between the unprivileged modes (a setuid darling ignores it), and
+        # the engine can only stop processes it may signal.
         env = {**self.env, "DPREFIX": self.req["dprefix"], "DARLING_INSTALL_PREFIX": self.req["install"], "DARLING_ROOTLESS": "1"}
         if "DARLING_LAUNCHD_STDERR" in arm["env"]:
             env["DARLING_LAUNCHD_STDERR"] = arm["env"]["DARLING_LAUNCHD_STDERR"]
@@ -184,6 +188,12 @@ class Job:
         foreign = teardown.find_servers(env["DPREFIX"])
         if foreign:
             self._abandon(index, f"prefix busy: darlingserver pid {foreign[0].pid} already owns {env['DPREFIX']}", "failed")
+            return False
+        # The store keeps a recorded nightly, and none is recorded while one is being removed.
+        try:
+            nightly.start(self.data_dirs, self.darling, env["DPREFIX"])
+        except nightly.Refused as error:
+            self._abandon(index, str(error), "failed")
             return False
         # stderr apart: launchd's messages must not mix into the records on stdout.
         with open(out, "wb") as sink, open(errors, "wb") as noise:

@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """job.py against fake_darling.py: guest.sh runs on the host, no guest."""
 import ctypes
+import fcntl
+import json
 import os
 from pathlib import Path
 import sys
@@ -48,6 +50,49 @@ class Fixture(unittest.TestCase):
         listed = [{"id": name, "exe": self.script("apps/" + name, body), "bound_s": 10, **extra} for name, body, extra in apps]
         return {"slot": self.top + "/slots/one", "install": self.top + "/install", "apps": listed,
                 "display": {"mode": "none"}, **more}
+
+
+class NightlyRunTest(Fixture):
+    def nightly(self, name, marker=True):
+        data = Path(self.top, "data")
+        root = data / "runtimes" / name / "opt/darling"
+        (root / "libexec/darling/private/etc").mkdir(parents=True)
+        (root / "bin").mkdir()
+        (root / "bin/darlingserver").write_text("x")
+        (root / "bin/darlingserver").chmod(0o755)
+        body = self.script("install/bin/darling.copy", Path(self.top, "install/bin/darling").read_text().partition("\n")[2])
+        (root / "bin/darling").write_text(Path(body).read_text() + ("# userns_allowed\n" if marker else ""))
+        (root / "bin/darling").chmod(0o755)
+        return str(root)
+
+    def run_on(self, install):
+        config_ = config.RunConfig(**{**self.config.__dict__, "install_roots": (self.top + "/data/runtimes",)})
+        run, fd = rundir.create(config_.data_dir, request.validate({**self.raw([("say", "true", {})]), "install": install}, config_))
+        self.addCleanup(os.close, fd)
+        return job.Job(config_, run, os.environ).run()
+
+    def records(self):
+        return sorted(Path(self.top, "data/prefix-records").glob("*.json"))
+
+    def test_a_nightly_run_is_recorded_and_refused_during_a_removal(self):
+        install = self.nightly("nightly-20261221-0123456789")
+        with open(self.top + "/data/runtimes/.archive.lock", "w") as removal:
+            fcntl.flock(removal, fcntl.LOCK_EX)
+            state = self.run_on(install)
+        self.assertIn("being removed", state["arms"][0]["apps"][0]["invalid_reason"])
+        self.assertEqual(self.records(), [])
+        self.assertEqual(self.run_on(install)["state"], "done")
+        self.assertEqual(json.loads(self.records()[0].read_text())["launcher"], install + "/bin/darling")
+        # The slot is initialized and recorded: another nightly does not start it.
+        os.makedirs(json.loads(self.records()[0].read_text())["prefix"] + "/private/etc", exist_ok=True)
+        state = self.run_on(self.nightly("nightly-20261222-abcdefabcd"))
+        self.assertIn("prefix_needs_update", state["arms"][0]["apps"][0]["invalid_reason"])
+
+    def test_an_older_nightly_is_refused_before_anything_runs_it(self):
+        install = self.nightly("nightly-20261221-0123456789", marker=False)
+        with self.assertRaisesRegex(request.RequestError, "too old"):
+            self.run_on(install)
+        self.assertFalse(self.calls.exists())
 
 
 class JobTest(Fixture):

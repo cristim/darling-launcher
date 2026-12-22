@@ -96,6 +96,14 @@ def update_message(update, prefix):
             f"Nothing was started. {again} another, empty folder.")
 
 
+def start(dirs, launcher, prefix):
+    """The hold and record of one start, for a caller with no preflight of its own."""
+    update = prefix_update(dirs, launcher, prefix)
+    if update:
+        raise Refused(update_message(update, prefix))
+    record(dirs, launcher, prefix)
+
+
 def record(dirs, launcher, prefix):
     """Records the runtime about to start prefix, in the data folder a nightly comes from, so that the store keeps it."""
     # The per-prefix start lock (a separate task) is to be taken here.
