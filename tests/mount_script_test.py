@@ -63,7 +63,9 @@ def as_root():
     # Tests cannot create root-owned directories, so the test user stands in for root and
     # fchown is recorded instead of performed.
     CHOWNS.clear()
-    with patch.object(mount, "root_owned", lambda status: status.st_uid in (0, UID) and not status.st_mode & 0o022), \
+    # A root-owned sticky folder passes too: the temporary folder is usually below /tmp.
+    with patch.object(mount, "root_owned", lambda status: (status.st_uid in (0, UID) and not status.st_mode & 0o022)
+                      or (status.st_uid == 0 and bool(status.st_mode & stat.S_ISVTX))), \
          patch.object(mount.os, "fchown", lambda fd, uid, gid: CHOWNS.append((os.fstat(fd).st_ino, uid, gid))):
         yield
 
