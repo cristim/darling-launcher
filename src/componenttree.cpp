@@ -57,6 +57,7 @@ ComponentTree::Tree ComponentTree::read(const QString &launcher) {
             return unusable(damaged + "an entry of component-tree.json is wrong.");
         tree.repos.insert(it.key(), sha.toString());
     }
+    tree.folder = folder + '/' + tree.nightly;
     return tree;
 }
 

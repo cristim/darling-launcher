@@ -121,6 +121,9 @@ private slots:
         if (patched) {
             const QString shown = owner.findChild<QTextEdit *>("fixResult")->toPlainText();
             QVERIFY2(shown.contains("+changed") && shown.contains("Left out of the patch") && shown.contains("fixture: repair<U+000A>Not verified<U+202E>"), qPrintable(shown));
+            QVERIFY(!owner.findChild<QPushButton *>("startFixVerify")->isEnabled());
+            const QString off = owner.findChild<QLabel *>("fixVerifyStatus")->text();
+            QVERIFY2(off.contains("only a fix for a missing symbol"), qPrintable(off));
             const QString saved = data + "/fixes/" + QFileInfo(job.workspace()).fileName() + ".patch";
             QFile patch(saved);
             QVERIFY(patch.open(QIODevice::ReadOnly));
@@ -227,6 +230,7 @@ private slots:
         QVERIFY(finished.wait(40000));
         const QString result = dialog.findChild<QTextEdit *>("fixResult")->toPlainText();
         QVERIFY2(result.contains("darlinghq/fixture at " + pinned), qPrintable(result));
+        QVERIFY2(dialog.findChild<QPushButton *>("startFixVerify")->isEnabled(), qPrintable(dialog.findChild<QLabel *>("fixVerifyStatus")->text()));
         QVERIFY(!QFileInfo::exists(job->workspace() + "/source/later.txt"));
         QFile asked(job->workspace() + "/ASKED");
         QVERIFY(asked.open(QIODevice::ReadOnly));

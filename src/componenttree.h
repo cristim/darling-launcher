@@ -9,6 +9,7 @@ namespace ComponentTree {
 struct Tree {
     QString nightly, commit, problem; // problem says why there is no usable tree
     QMap<QString, QString> repos;     // repository -> the commit the nightly pins
+    QString folder;                   // holds source/ and build/
     // The commit a fix of repo must start from; empty when the result cannot be verified, with the reason in why.
     QString base(const QString &repo, QString *why) const;
 };

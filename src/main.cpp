@@ -3,6 +3,7 @@
 #include "cli.h"
 #include "discovery.h"
 #include "displayprobe.h"
+#include "fixverify.h"
 #include "log.h"
 #include "nightlystore.h"
 #include "prsubmit.h"
@@ -10,6 +11,7 @@
 #include <QApplication>
 #include <QByteArray>
 #include <QDir>
+#include <QMessageBox>
 #include <QTextStream>
 #include <QTimer>
 #include <QtConcurrentRun>
@@ -51,6 +53,12 @@ int main(int argc, char **argv) {
     const bool mountAll = LauncherCli::parseMountAll(app.arguments());
     Window window({}, mountAll);
     window.show();
+    for (const auto &run : FixVerify::sweep()) {
+        const QString text = "The launcher ended while a fix was being verified. An app may still be running with the built library in " + run.prefix + ". Stop Darling in this prefix before you use it.";
+        LauncherLog::write("app", text);
+        auto *box = new QMessageBox(QMessageBox::Warning, "Interrupted verification", text, QMessageBox::Ok, &window);
+        box->setTextFormat(Qt::PlainText); box->setAttribute(Qt::WA_DeleteOnClose); box->show();
+    }
     QTimer::singleShot(0, &window, [&window] { window.offerRuntimeSetup(); });
     return app.exec();
 }

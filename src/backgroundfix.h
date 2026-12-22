@@ -2,6 +2,7 @@
 #pragma once
 #include "agentharvest.h"
 #include "fixrun.h"
+#include "fixverify.h"
 #include <QJsonObject>
 #include <QObject>
 #include <atomic>
@@ -48,7 +49,9 @@ private:
     // Takes the patch out of the workspace; only after every process of the run is gone.
     void harvest();
     void harvested(const AgentHarvest::Result &result);
-    // Shows the saved patch. It is not verified, so nothing here sends it anywhere.
+    // Fills in what verifying the saved patch takes; returns why it cannot be verified, else empty.
+    QString verification(const AgentHarvest::Result &result, const QString &saved, FixVerify::Options *options) const;
+    // Shows the saved patch and offers to verify it. Nothing here sends it anywhere.
     void show(const AgentHarvest::Result &result, const QString &saved);
     void end(const QString &message);
     Request request;

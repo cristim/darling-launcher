@@ -257,8 +257,15 @@ says so and yields no patch. For an app on an installed nightly with a component
 at the commit the nightly was built from and the agent is told to change existing files
 only; otherwise it starts at the newest commit and the confirmation says why the result
 cannot be verified. The patch is taken without running git in that folder, saved
-under `fixes/` and shown with what was left out or needs a look. It is not verified, so no
-PR is offered. Where bubblewrap cannot sandbox, the choices are disabled
+under `fixes/` and shown with what was left out or needs a look. No PR is offered.
+
+**Verify in this prefix** checks a patch for a missing symbol, for an app on an installed nightly
+with a component tree (below). The app is started as it is and has to fail as reported. The library
+is then built without and with the patch, in a sandbox. After you agree, the app starts three times
+with each, alternating; the libraries are handed to that one process and nothing is installed. The
+patch counts as verified only if every run without it fails as reported and every run with it exits
+normally or is still running when its time is up. An app that hangs also passes, so look at it
+yourself. The patched library is not sandboxed: it runs with your rights.  Where bubblewrap cannot sandbox, the choices are disabled
 and say why. The popup detects installed Claude, Codex and OpenCode CLIs;
 after you approve the displayed data, **Start selected agent** creates an independent
 workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a

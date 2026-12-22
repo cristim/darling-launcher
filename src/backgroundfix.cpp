@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "backgroundfix.h"
 #include "agentrun.h"
+#include "componenttree.h"
+#include "fixverifypanel.h"
 #include "log.h"
 #include "prsubmit.h"
 #include <QDialog>
@@ -8,6 +10,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QTextEdit>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -25,6 +28,13 @@ QString listed(const QString &what, const QStringList &names) {
     for (const QString &name : names) result += "\n  " + line(name);
     return result;
 }
+// Stays open while a verification runs: closing it would have to wait for the app to shut down.
+class ResultDialog : public QDialog {
+public:
+    using QDialog::QDialog;
+    FixVerifyPanel *panel = nullptr;
+    void reject() override { if (!panel->isRunning()) QDialog::reject(); }
+};
 }
 QString BackgroundFix::unavailable() { return AgentRun::unavailable(); }
 BackgroundJobs *BackgroundFix::jobs() {
@@ -122,23 +132,47 @@ void BackgroundFix::harvested(const AgentHarvest::Result &result) {
     show(result, saved);
     end((saved.isEmpty() ? QString("The agent finished without a source change.") : "The patch is saved to " + saved + ".") + " Not verified, no PR offered.");
 }
+QString BackgroundFix::verification(const AgentHarvest::Result &result, const QString &saved, FixVerify::Options *options) const {
+    const auto told = [this](const char *field) { return request.diagnostic.value(QLatin1String(field)).toString(); };
+    if (saved.isEmpty()) return "there is no patch.";
+    if (told("missingSymbol").isEmpty()) return "only a fix for a missing symbol can be verified, not one for another kind of failure.";
+    // Both come from the app's output and are quoted in the PR.
+    if ((told("missingSymbol") + told("missingLibrary")).contains(QRegularExpression("[`<]"))) return "the names in the failure are not those of a symbol and a library.";
+    // Read again: the tree may have changed or gone while the agent worked.
+    const ComponentTree::Tree tree = ComponentTree::read(told("launcher"));
+    QString why;
+    const QString base = tree.base(request.repo, &why);
+    if (base.isEmpty()) return why;
+    if (base != source.base) return "the source did not start from the commit " + tree.nightly + " was built from.";
+    options->prefix = told("prefix"); options->launcher = told("launcher");
+    if (!told("executable").isEmpty()) options->app = '/' + told("bundle") + "/Contents/MacOS/" + told("executable");
+    options->failure = {told("missingSymbol"), {}, told("missingLibrary")};
+    options->source = tree.folder + "/source"; options->build = tree.folder + "/build";
+    options->clone = source.cleanClone; options->repository = request.repo; options->base = base;
+    options->patch = saved; options->tree = result.tree;
+    return {};
+}
 void BackgroundFix::show(const AgentHarvest::Result &result, const QString &saved) {
     // proposal.json gives a title and a body, read without following anything the agent planted.
     QByteArray data; bool exists = false; QString error;
     AgentHarvest::readWorkspaceFile(source.workspace, "proposal.json", MaxProposal, &data, &exists, &error);
     const auto proposal = QJsonDocument::fromJson(data).object();
-    QString text = "Not verified, no PR offered. Nothing was sent.\nRepository: " + request.repo + " at " + source.base
+    QString text = "Nothing was sent and no PR is offered.\nRepository: " + request.repo + " at " + source.base
         + "\nPatch: " + (saved.isEmpty() ? QString("none, the agent changed no source file") : saved)
         + listed("Changed", result.changed) + listed("Look at these (CI, ignore rules, modes, names differing by case)", result.sensitive)
         + listed("Executable bit changed", result.execChanged) + listed("Left out of the patch (new binary or ignored files)", result.excluded)
         + "\n\n" + PrSubmission::visible(QString::fromUtf8(result.patch))
         + "\n\nThe agent's own description, not checked:\n" + line(proposal.value("title").toString()) + '\n' + PrSubmission::visible(proposal.value("body").toString());
     if (!error.isEmpty()) text += "\nproposal.json was not read: " + line(error);
-    auto *dialog = new QDialog(qobject_cast<QWidget *>(parent()));
-    dialog->setObjectName("fixResultDialog"); dialog->setWindowTitle("Agent patch, not verified"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(900, 700);
+    auto *dialog = new ResultDialog(qobject_cast<QWidget *>(parent()));
+    dialog->setObjectName("fixResultDialog"); dialog->setWindowTitle("Agent patch"); dialog->setAttribute(Qt::WA_DeleteOnClose); dialog->resize(900, 700);
     auto *layout = new QVBoxLayout(dialog);
     auto *view = new QTextEdit; view->setObjectName("fixResult"); view->setReadOnly(true); view->setPlainText(text); layout->addWidget(view);
+    FixVerify::Options options;
+    const QString off = verification(result, saved, &options);
+    dialog->panel = new FixVerifyPanel(options, off); layout->addWidget(dialog->panel);
     auto *close = new QPushButton("Close"); layout->addWidget(close); QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
+    QObject::connect(dialog->panel, &FixVerifyPanel::runningChanged, close, &QWidget::setDisabled);
     dialog->show();
 }
 void BackgroundFix::stop() {
