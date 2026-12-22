@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core.h"
+#include "appneeds.h"
 #include "sources.h"
 #include "prefixstate.h"
 #include "safefs.h"
@@ -491,13 +492,12 @@ bool runtimeShips(const QString &tree, const QString &rel, bool directory) {
 MissingSymbol diagnose(const QString &output) {
     QRegularExpression expression(R"(Symbol not found:\s*([^\s]+)\s+Referenced from:\s*([^\n]+)\n\s*Expected in:\s*(/[^\s]+))");
     auto match = expression.match(output);
-    if (!match.hasMatch()) {
-        QRegularExpression library(R"(Library not loaded:\s*(/[^\s]+)\s+Referenced from:\s*([^\n]+)\n\s*Reason:\s*image not found)");
-        auto missing = library.match(output);
-        if (!missing.hasMatch()) return {};
-        return {{}, missing.captured(2).trimmed(), missing.captured(1), true};
-    }
-    return {match.captured(1), match.captured(2).trimmed(), match.captured(3)};
+    if (match.hasMatch()) return {match.captured(1), match.captured(2).trimmed(), match.captured(3)};
+    static const QRegularExpression path(R"(^/\S+$)");
+    for (const auto &f : AppNeeds::parseLog(output))
+        if (f.kind == AppNeeds::Finding::Library && f.reason.startsWith("image not found") && path.match(f.name).hasMatch())
+            return {{}, f.referencedFrom, f.name, true};
+    return {};
 }
 
 QString catalogPath(const QString &prefix) { return prefix + "/.darling-launcher/catalog.json"; }

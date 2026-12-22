@@ -723,7 +723,7 @@ private slots:
         }
         if (wrapperStaysRunning) {
             fake.resize(0); fake.seek(0);
-            fake.write("#!/bin/sh\nif [ \"$1\" = shutdown ]; then touch \"$DPREFIX/stopped\"; exit 0; fi\nif [ -f \"$DPREFIX/usr/lib/libExample.dylib\" ]; then echo launched; exit 0; fi\nprintf 'Library not loaded: /usr/lib/libExample.dylib\\n  Referenced from: /Applications/Test.app/Contents/MacOS/Test\\n  Reason: image not found\\n'\nwhile [ ! -f \"$DPREFIX/stopped\" ]; do sleep 0.05; done\nexit 1\n");
+            fake.write("#!/bin/sh\nif [ \"$1\" = shutdown ]; then touch \"$DPREFIX/stopped\"; exit 0; fi\nif [ -f \"$DPREFIX/usr/lib/libExample.dylib\" ]; then echo launched; exit 0; fi\nprintf 'Library not loaded: /usr/lib/libExample.dylib\\n  Referenced from: /Applications/Test.app/Contents/MacOS/Test\\n'\nsleep 0.3; printf '  Reason: image not found\\n'\nwhile [ ! -f \"$DPREFIX/stopped\" ]; do sleep 0.05; done\nexit 1\n");
         }
         fake.close(); QVERIFY(QFile::setPermissions(fakePath, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
         Window window({}, false, [volume] { return QList<SourceMount>{{volume, "/dev/synthetic", "fuse", true}}; }); window.show();

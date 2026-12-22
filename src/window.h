@@ -111,9 +111,10 @@ private:
     bool importRunning = false, maintenanceRunning = false;
     QMap<QString, QJsonArray> chains;
     QMap<QString, QString> outputs;
+    QMap<QString, qsizetype> diagnosed; // how far outputs has been searched for a missing dependency
     QMap<QString, MissingSymbol> pending;
     QSet<QString> runningApps;
-    void diagnoseOutput(const QString &key);
+    void diagnoseOutput(const QString &key, bool ended = false);
     void updateSourceChoices();
     void updateContribution();
     void refresh();

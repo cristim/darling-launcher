@@ -146,7 +146,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         const QString path = prefixChoices->itemData(index).toString();
         if (path.isEmpty() || path == prefix->text()) return;
         if (activeProcesses > 0 || importRunning) { statusBar()->showMessage("Finish imports and stop this prefix’s processes before switching prefixes."); updatePrefixChoices(); return; }
-        prefix->setText(path); pending.clear(); failedApps.clear(); outputs.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); detectPaths(); load();
+        prefix->setText(path); pending.clear(); failedApps.clear(); outputs.clear(); diagnosed.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); detectPaths(); load();
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", path); settings.setValue("darling", darling->text()); settings.setValue("runtimeRoot", runtimeRoot->text());
         updatePrefixChoices();
         showPrefixUpdate(darling->text(), path);
@@ -366,7 +366,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     setCentralWidget(central);
     discoverMacPartitions(); updateSourceChoices(); load();
     statusBar()->showMessage(sourceSummary->text());
-    connect(prefix, &QLineEdit::textChanged, this, [this] { pending.clear(); failedApps.clear(); outputs.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); for (auto dialog : recoveryDialogs) if (dialog) dialog->close(); recoveryDialogs.clear(); updatePrefixChoices(); updateContribution(); });
+    connect(prefix, &QLineEdit::textChanged, this, [this] { pending.clear(); failedApps.clear(); outputs.clear(); diagnosed.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); for (auto dialog : recoveryDialogs) if (dialog) dialog->close(); recoveryDialogs.clear(); updatePrefixChoices(); updateContribution(); });
     auto *mountRefresh = new QTimer(this); mountRefresh->setInterval(3000);
     connect(mountRefresh, &QTimer::timeout, this, &Window::updateSourceChoices); mountRefresh->start();
     if (mountAll) QTimer::singleShot(0, this, [this] {
@@ -975,7 +975,7 @@ void Window::launch(const QString &key, bool retry) {
     }
     pending.remove(key);
     const AppEntry app = entries.value(key);
-    outputs[key].clear(); recoveryOutcomes.remove(key);
+    outputs[key].clear(); diagnosed.remove(key); recoveryOutcomes.remove(key);
     failedApps.remove(key); apps->setActivity(key, AppBrowser::State::Launching);
     updateContribution();
     runCommand(app.name, {"exec", "/" + app.relativeBundle + "/Contents/MacOS/" + app.executable}, key);
@@ -1027,7 +1027,7 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
             MissingSymbol missing = LauncherCore::diagnose(outputs.value(key));
 
             if (missing.valid() && !success) {
-                diagnoseOutput(key);
+                diagnoseOutput(key, true);
             } else {
                 apps->setActivity(key, success ? AppBrowser::State::Exited : AppBrowser::State::Failed);
                 apps->setStatus(key, success ? "Exited successfully" : "Exited " + QString::number(code));
@@ -1047,10 +1047,18 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
     process->start(darling->text(), args);
 }
 
-void Window::diagnoseOutput(const QString &key) {
+void Window::diagnoseOutput(const QString &key, bool ended) {
     if (pending.contains(key)) return;
-    const auto missing = LauncherCore::diagnose(outputs.value(key));
-    if (!missing.valid()) return;
+    const QString all = outputs.value(key);
+    const qsizetype from = ended ? 0 : diagnosed.value(key), end = ended ? all.size() : all.lastIndexOf('\n') + 1;
+    if (end <= from) return;
+    const auto missing = LauncherCore::diagnose(all.mid(from, end - from));
+    if (!missing.valid()) {
+        qsizetype keep = end; // a report spans three lines: look at the last two again with what follows
+        for (int i = 0; i < 2; ++i) keep = keep >= 2 ? all.lastIndexOf('\n', keep - 2) + 1 : 0;
+        diagnosed.insert(key, keep);
+        return;
+    }
     pending.insert(key, missing);
     failedApps.insert(key); apps->setActivity(key, AppBrowser::State::Failed); apps->setStatus(key, missing.missingLibrary ? "Needs " + QFileInfo(missing.expectedIn).fileName() : "Missing " + missing.symbol);
     setBusy(activeProcesses > 0, "Launch needs a dependency. Choose recovery actions in the popup.");
