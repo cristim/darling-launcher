@@ -317,6 +317,13 @@ bool validateLocations(const QString &volume, const QString &prefix, QString *er
     return true;
 }
 
+QString bundleExecutable(const QString &bundle) {
+    const QString plist = bundle + "/Contents/Info.plist"; // the bundle may be guest-writable: never open a pipe
+    const QString name = QFileInfo(plist).isFile() ? plistString(plist, "CFBundleExecutable") : QString();
+    const QString path = bundle + "/Contents/MacOS/" + name;
+    return !name.contains('/') && confinedRelative(name) && QFileInfo(path).isFile() ? path : QString();
+}
+
 bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error) {
     if (!validateLocations(volume, prefix, error)) return false;
     if (!confinedRelative(relativeBundle) || !relativeBundle.endsWith(".app") || !discoverApps(volume).contains(relativeBundle))

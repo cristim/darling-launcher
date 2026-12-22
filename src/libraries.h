@@ -29,7 +29,7 @@ QString idFor(const QString &installName);
 bool validInstallName(const QString &installName, QString *error);
 // Darling's own libraries (Cocotron AppKit/CoreGraphics/..., CoreFoundation, Foundation, libobjc, libSystem):
 // imports must not shadow them unless forced.
-bool isPinned(const QString &installName);
+bool isPinned(const QString &installName, Qt::CaseSensitivity cases = Qt::CaseSensitive);
 bool validRecord(const LibraryRecord &r, QString *error);
 QString librariesPath(const QString &prefix);
 QString storePath(const QString &prefix, const QString &id);

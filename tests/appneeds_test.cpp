@@ -2,6 +2,7 @@
 #include "appneeds.h"
 #include "core.h"
 #include <QtTest>
+#include <unistd.h>
 
 using AppNeeds::Finding;
 
@@ -26,6 +27,40 @@ const QString kCalculatorLog =
     "\t" + kSwiftAv + ": no matching architecture in universal wrapper\n";
 const QString kLangidLine = "Assertion failed: (stat(path, &stat_data) == 0), function _open_and_mmap_for_reading, file LanguageIdentifier.c, line 630.";
 const QString kEmojiLine = "CoreEmoji framework bundle could not be found";
+
+void put(const QString &path, const QByteArray &data = "x") {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    f.write(data);
+}
+const QString kEmoji = "/System/Library/PrivateFrameworks/CoreEmoji.framework";
+
+// A volume, a prefix holding one app, and a runtime tree.
+struct Setup {
+    QTemporaryDir dir;
+    const QString volume = dir.path() + "/volume", prefix = dir.path() + "/prefix", tree = dir.path() + "/runtime", log = dir.path() + "/run.log";
+    Setup() {
+        QDir().mkpath(volume + "/Applications"); QDir().mkpath(volume + "/System/Library"); QDir().mkpath(tree + "/System/Library");
+        put(prefix + "/Applications/T.app/Contents/MacOS/T");
+        put(prefix + "/Applications/T.app/Contents/Info.plist",
+            "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>T</string></dict></plist>");
+    }
+    AppNeeds::Request request() const { return {prefix, "Applications/T.app", tree, volume, log}; }
+    // The report for this log text, or a report that no assertion accepts when the check itself failed.
+    AppNeeds::Report run(const QString &text, AppNeeds::Request r) const {
+        put(log, text.toUtf8());
+        AppNeeds::Report report; QString code, error;
+        if (!AppNeeds::check(r, &report, &code, &error)) report.items << AppNeeds::Item{"failed", code, {}, error, {}, {}};
+        return report;
+    }
+    AppNeeds::Report run(const QString &text) const { return run(text, request()); }
+    QString status(const QString &text) const {
+        const auto report = run(text);
+        return report.items.size() == 1 ? report.items[0].status : QString("%1 items").arg(report.items.size());
+    }
+};
+QString notFound(const QString &name) { return "Library not loaded: " + name + "\n  Referenced from: /a\n  Reason: image not found\n"; }
 }
 
 class AppNeedsTest : public QObject {
@@ -64,6 +99,104 @@ private slots:
         const auto second = LauncherCore::diagnose("Library not loaded: @rpath/a\n Referenced from: /x\n Reason: image not found\n"
                                                    "Library not loaded: /usr/lib/b\n Referenced from: /y\n Reason: image not found\n");
         QCOMPARE(second.expectedIn, QString("/usr/lib/b")); QCOMPARE(second.referencedFrom, QString("/y"));
+    }
+    void libraries() {
+        Setup s;
+        put(s.volume + kHydra);
+        auto report = s.run(kPreviewLog);
+        QVERIFY(report.volumeAvailable && !report.satisfied()); QCOMPARE(report.items.size(), 1);
+        QCOMPARE(report.items[0].kind, QString("library")); QCOMPARE(report.items[0].status, QString("available"));
+        QCOMPARE(report.items[0].guestPath, kHydra);
+        put(s.tree + kSwiftAv);
+        report = s.run(kCalculatorLog);
+        QCOMPARE(report.items.size(), 1); QCOMPARE(report.items[0].status, QString("wrong_arch"));
+        QVERIFY(report.items[0].detail.contains("runtime problem"));
+        QCOMPARE(s.status(notFound(kSwiftAv)), QString("runtime"));
+        QCOMPARE(s.status(notFound("/usr/lib/libgone.dylib")), QString("not_on_volume"));
+        put(s.volume + "/System/Library/dyld/dyld_shared_cache_arm64e.map", "mapping  EX  544KB\n/usr/lib/libcached.dylib\n\t__TEXT\n");
+        QCOMPARE(s.status(notFound("/usr/lib/libcached.dylib")), QString("cache_only"));
+        QDir().mkpath(s.volume + "/System/Library/Frameworks/Cached.framework");
+        const auto unlisted = s.run(notFound("/System/Library/Frameworks/Cached.framework/Versions/A/Cached"));
+        QCOMPARE(unlisted.items.value(0).status, QString("not_on_volume"));
+        QVERIFY(unlisted.items.value(0).detail.contains("may be in its library cache"));
+        put(s.prefix + kHydra);
+        QVERIFY(s.run(kPreviewLog).satisfied()); QCOMPARE(s.status(kPreviewLog), QString("present"));
+        // A later, different reason outweighs "image not found"; neither is ever offered for import.
+        put(s.volume + "/usr/lib/liby.dylib");
+        QCOMPARE(s.status(notFound("/usr/lib/liby.dylib") + "Library not loaded: /usr/lib/liby.dylib\n Referenced from: /a\n Reason: Incompatible library version\n"),
+                 QString("load_failed"));
+    }
+    void doubtsStayOutstanding() {
+        for (const bool dangling : {false, true}) {   // a library behind a link in the prefix
+            Setup s;
+            put(s.volume + kHydra);
+            if (!dangling) put(s.dir.path() + "/elsewhere" + kHydra.mid(7));
+            QVERIFY(QFile::link(s.dir.path() + (dangling ? "/nowhere" : "/elsewhere"), s.prefix + "/System"));
+            const auto report = s.run(kPreviewLog);
+            QCOMPARE(report.items.value(0).status, QString("conflict"));
+            QVERIFY2(!report.items.value(0).detail.contains(s.prefix), qPrintable(report.items.value(0).detail));
+        }
+        {
+            Setup s;
+            const auto report = s.run("Library not loaded:\n  Referenced from: /a\n  Reason: image not found\n");
+            QCOMPARE(report.items.size(), 1); QCOMPARE(report.items[0].status, QString("unmapped"));
+            QVERIFY(report.items[0].name.isEmpty() && !report.satisfied());
+        }
+    }
+    void otherLetterCases() {
+        Setup s;
+        put(s.volume + "/System/Library/Frameworks/appkit.framework/Versions/C/AppKit");
+        QCOMPARE(s.status(notFound("/System/Library/Frameworks/appkit.framework/Versions/C/AppKit")), QString("runtime"));
+        put(s.tree + "/usr/lib/libz.dylib"); put(s.volume + "/usr/lib/libZ.dylib");
+        QCOMPARE(s.status(notFound("/usr/lib/libZ.dylib")), QString("runtime"));
+        put(s.tree + "/System/Library/Frameworks/Foo.framework/Versions/A/Foo");
+        QCOMPARE(s.status(notFound("/System/Library/Frameworks/foo.framework/Versions/A/Other")), QString("runtime"));
+        // A runtime folder that cannot be listed may hold the name in another case.
+        if (::geteuid() == 0) QSKIP("root can list every folder");
+        const QString locked = s.tree + "/usr/lib/Locked";
+        QDir().mkpath(locked);
+        QVERIFY(QFile::setPermissions(locked, {}));
+        const QString status = s.status(notFound("/usr/lib/locked/libq.dylib"));
+        QFile::setPermissions(locked, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QCOMPARE(status, QString("runtime"));
+    }
+    void hostileLines() {
+        Setup s;
+        put(s.dir.path() + "/secret");
+        for (const QString &name : {QString("/usr/lib/../../../secret"), QString("/etc/passwd"), QString("@rpath/x.dylib"), QString("/usr/lib/a\x1b[2Jb")}) {
+            const auto report = s.run(notFound(name));
+            QCOMPARE(report.items.size(), 1);
+            QCOMPARE(report.items[0].status, QString("unmapped")); QVERIFY(report.items[0].guestPath.isEmpty());
+            const QString all = report.items[0].name + report.items[0].evidence + report.items[0].detail;
+            for (const QChar c : all) QVERIFY(c.isPrint());
+        }
+        // A volume link that leads out of the volume is not on the volume.
+        QDir().mkpath(s.volume + "/usr/lib");
+        QVERIFY(QFile::link(s.dir.path() + "/secret", s.volume + "/usr/lib/libout.dylib"));
+        QCOMPARE(s.status(notFound("/usr/lib/libout.dylib")), QString("not_on_volume"));
+        // What the runtime has is never offered, forged or not.
+        put(s.volume + "/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit");
+        QCOMPARE(s.status(notFound("/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit")), QString("runtime"));
+        put(s.volume + "/usr/lib/libz.dylib"); put(s.tree + "/usr/lib/libz.dylib");
+        QCOMPARE(s.status(notFound("/usr/lib/libz.dylib")), QString("runtime"));
+    }
+    void caps() {
+        Setup s;
+        QString many;
+        for (int i = 0; i <= AppNeeds::kMaxItems; ++i) many += notFound(QString("/usr/lib/lib%1.dylib").arg(i));
+        auto report = s.run(many);
+        QCOMPARE(report.items.size(), AppNeeds::kMaxItems); QVERIFY(report.itemsTruncated && !report.logTruncated);
+        const QString padding(AppNeeds::kMaxLogBytes, ' ');
+        report = s.run(padding + "\n" + kEmojiLine);
+        QVERIFY(report.logTruncated); QCOMPARE(report.items.size(), 1);
+        // The cut goes through "CoreEmoji": the rest of that line is not another framework.
+        const QString after(AppNeeds::kMaxLogBytes - (kEmojiLine.size() - 4) - 1, ' ');
+        report = s.run("x\n" + kEmojiLine + "\n" + after);
+        QVERIFY(report.logTruncated && report.items.isEmpty());
+        report = s.run("x\n" + kEmojiLine + "\n" + QString(AppNeeds::kMaxLogBytes - kEmojiLine.size() - 1, ' '));
+        QCOMPARE(report.items.size(), 1); // a cut at a line end loses nothing
+        report = s.run(kEmojiLine + "\n" + padding); // the start is cut off: finding nothing is not "satisfied"
+        QVERIFY(report.logTruncated && report.items.isEmpty() && !report.satisfied());
     }
 };
 QTEST_GUILESS_MAIN(AppNeedsTest)

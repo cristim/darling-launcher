@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "systemresources.h"
 #include <QList>
 #include <QString>
 
@@ -14,6 +15,39 @@ struct Finding {
     bool wrongArch = false;  // Library only
     QString evidence;        // the log line that matched
 };
+// A log line that stands for data the line itself does not name.
+struct KnownNeed {
+    QString line;
+    SystemResources::Resource resource;
+};
+const QList<KnownNeed> &knownNeeds();
+
 // Every match in order, repeats included. The two resource-log formats the README mentions are not read: no real sample yet.
 QList<Finding> parseLog(const QString &text);
+
+constexpr qint64 kMaxLogBytes = qint64(8) << 20; // a longer log is read from its end
+constexpr int kMaxItems = 64;
+constexpr qint64 kMaxCacheListBytes = qint64(16) << 20;
+
+struct Request {
+    QString prefix, app;  // app: the bundle, below the prefix or absolute
+    QString runtimeTree;  // LauncherCore::runtimeTree
+    QString volume;       // may be empty or unusable: outstanding items then say so
+    QString log;
+};
+// status: available (on the volume), present (in the prefix), runtime (Darling's own, never imported), wrong_arch,
+// load_failed, cache_only (listed in the dyld cache), not_on_volume, volume_unavailable, unmapped, conflict (something
+// else is in the way), check_failed. Only present is not outstanding.
+struct Item {
+    QString kind, name, guestPath, status, evidence, detail; // kind: library, framework-resources or data
+};
+struct Report {
+    bool volumeAvailable = false, logTruncated = false, itemsTruncated = false;
+    QList<Item> items; // no control characters in any field
+    // Nothing outstanding, and nothing left unread.
+    bool satisfied() const;
+};
+// Reads only. False, with a stable `code`, when no answer can be given: bad-prefix, missing-binary, no-runtime,
+// unreadable-log or check-failed (volume and prefix are not separate). An empty report is never the result of one of these.
+bool check(const Request &request, Report *report, QString *code, QString *error);
 }

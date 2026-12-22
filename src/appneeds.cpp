@@ -1,12 +1,30 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "appneeds.h"
+#include "core.h"
+#include "libraries.h"
+#include "safefs.h"
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QHash>
 #include <QRegularExpression>
+#include <QSet>
+#include <cerrno>
+#include <fcntl.h>
+#include <optional>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace AppNeeds {
-namespace {
-const char *const kLangidAssertion =
-    "Assertion failed: (stat(path, &stat_data) == 0), function _open_and_mmap_for_reading, file LanguageIdentifier.c";
+const QList<KnownNeed> &knownNeeds() {
+    static const QList<KnownNeed> table{
+        {"Assertion failed: (stat(path, &stat_data) == 0), function _open_and_mmap_for_reading, file LanguageIdentifier.c",
+         {"langid", "usr/share/langid", "usr/share/langid", true}},
+    };
+    return table;
+}
 
+namespace {
 // The text after `label` on the next non-blank line when that line starts with it, else empty; `at` moves onto it.
 QString following(const QStringList &lines, qsizetype *at, const QString &label) {
     for (qsizetype i = *at + 1; i < lines.size(); ++i) {
@@ -40,8 +58,188 @@ QList<Finding> parseLog(const QString &text) {
         }
         const auto match = framework.match(line);
         if (match.hasMatch()) found << Finding{Finding::Framework, match.captured(1), {}, {}, false, line.trimmed()};
-        if (line.contains(kLangidAssertion)) found << Finding{Finding::Data, "langid", {}, {}, false, line.trimmed()};
+        for (const KnownNeed &need : knownNeeds())
+            if (line.contains(need.line)) found << Finding{Finding::Data, need.resource.name, {}, {}, false, line.trimmed()};
     }
     return found;
+}
+
+namespace {
+using LauncherCore::fail;
+using LauncherCore::within;
+
+// Printable characters only, and bounded: names and lines come from the app, paths from the volume.
+QString clean(const QString &text) {
+    QString out = text.left(300);
+    for (QChar &c : out)
+        if (!c.isPrint() || c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph) c = '?';
+    return out;
+}
+
+// The last kMaxLogBytes of a regular file; opening never blocks on a pipe or device.
+bool readLog(const QString &path, QString *text, bool *truncated, QString *error) {
+    SafeFs::Fd fd(::open(QFile::encodeName(path).constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+    struct stat st;
+    if (fd.fd < 0 || ::fstat(fd.fd, &st) != 0 || !S_ISREG(st.st_mode)) return fail(error, "Cannot read the log, or it is not a regular file: " + path);
+    *truncated = st.st_size > kMaxLogBytes;
+    QByteArray bytes(qsizetype(qMin<qint64>(st.st_size, kMaxLogBytes + 1)), Qt::Uninitialized); // one extra: was the cut at a line end?
+    if (!SafeFs::preadFull(fd.fd, bytes.data(), bytes.size(), st.st_size - bytes.size())) return fail(error, "Cannot read the log: " + path);
+    if (*truncated) { // drop the line the cut went through: half a name is another name
+        const qsizetype end = bytes.indexOf('\n');
+        bytes = end < 0 ? QByteArray() : bytes.mid(end + 1);
+    }
+    *text = QString::fromUtf8(bytes);
+    return true;
+}
+
+bool onVolume(const QString &volume, const QString &rel) {
+    const QString canonical = QFileInfo(volume + '/' + rel).canonicalFilePath();
+    return !canonical.isEmpty() && within(canonical, QFileInfo(volume).canonicalFilePath());
+}
+
+void set(Item *item, const char *status, const QString &detail) {
+    item->status = status;
+    item->detail = detail;
+}
+
+// Whether the tree has `rel` in any letter case: the macOS volume may not tell the cases apart. Unknown counts as yes.
+bool shipsInAnyCase(const QString &tree, const QString &rel) {
+    if (LauncherCore::runtimeShips(tree, rel)) return true;
+    QStringList at{tree};
+    for (const QString &part : rel.split('/')) {
+        QStringList next;
+        for (const QString &dir : at) {
+            const QFileInfo folder(dir);
+            if (folder.isDir() && !folder.isReadable()) return true;
+            for (const QString &name : QDir(dir).entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot))
+                if (name.compare(part, Qt::CaseInsensitive) == 0) next << dir + '/' + name;
+        }
+        if (next.isEmpty()) return false;
+        at = next;
+    }
+    return true;
+}
+
+// True when the prefix has nothing at `rel`. Otherwise sets the item: a plain readable file behind plain folders is
+// present, anything else is a conflict.
+bool absentFromPrefix(const QString &prefix, const QString &rel, Item *item) {
+    const QStringList parts = rel.split('/');
+    QString path = prefix;
+    for (int i = 0; i < parts.size(); ++i) {
+        path += '/' + parts[i];
+        struct stat st;
+        if (::lstat(QFile::encodeName(path).constData(), &st) != 0) {
+            if (errno == ENOENT) return true;
+            set(item, "conflict", "cannot look at /" + parts.mid(0, i + 1).join('/') + " in the prefix");
+            return false;
+        }
+        if (i + 1 < parts.size() ? !S_ISDIR(st.st_mode) : !S_ISREG(st.st_mode)) {
+            set(item, "conflict", "a link or another kind of file is in the way in the prefix: /" + parts.mid(0, i + 1).join('/'));
+            return false;
+        }
+    }
+    qint64 size = 0;
+    QString why;
+    SafeFs::Fd file(SafeFs::openRead(prefix, rel, &size, &why));
+    if (file.fd < 0) set(item, "conflict", why);
+    else set(item, "present", "already in the prefix");
+    return false;
+}
+
+// The names the lists of the volume's dyld cache hold, read on first use and kept for the rest of the check.
+using CacheNames = std::optional<QSet<QByteArray>>;
+bool cacheLists(const QString &volume, const QString &name, CacheNames *names) {
+    if (!*names) {
+        names->emplace();
+        const QString folder = "System/Library/dyld";
+        for (const QString &map : QDir(volume + '/' + folder).entryList({"dyld_shared_cache_*.map"}, QDir::Files)) {
+            QFile file(volume + '/' + folder + '/' + map);
+            if (!onVolume(volume, folder + '/' + map) || file.size() > kMaxCacheListBytes || !file.open(QIODevice::ReadOnly)) continue;
+            while (!file.atEnd())
+                if (const QByteArray line = file.readLine().trimmed(); line.startsWith('/')) (*names)->insert(line);
+        }
+    }
+    return (*names)->contains(name.toUtf8());
+}
+
+void libraryStatus(const Request &r, bool volume, const Finding &f, CacheNames *cache, Item *item) {
+    if (f.name.isEmpty()) return set(item, "unmapped", "dyld named no library");
+    QString why;
+    if (clean(f.name) != f.name || !Libraries::validInstallName(f.name, &why))
+        return set(item, "unmapped", why.isEmpty() ? QString("not a library name the launcher can look for") : why);
+    item->guestPath = f.name;
+    const QString rel = f.name.mid(1);
+    static const QRegularExpression framework(R"((^|/)[^/]+\.framework(?=/))");
+    const auto match = framework.match(rel);
+    const bool shipped = Libraries::isPinned(f.name, Qt::CaseInsensitive)
+        || shipsInAnyCase(r.runtimeTree, match.hasMatch() ? rel.left(match.capturedEnd()) : rel);
+    if (f.wrongArch)
+        return set(item, "wrong_arch", shipped ? "no matching architecture, and Darling ships this itself: a runtime problem, not something to import"
+                                               : "no matching architecture");
+    if (!f.reason.startsWith("image not found"))
+        return set(item, "load_failed", f.reason.isEmpty() ? QString("dyld printed no reason") : "dyld: " + f.reason);
+    if (shipped) return set(item, "runtime", "Darling provides this or its whole framework; it is never imported over");
+    if (!absentFromPrefix(r.prefix, rel, item)) return;
+    if (!volume) return set(item, "volume_unavailable", "volume unavailable");
+    if (QFileInfo(r.volume + f.name).isFile() && onVolume(r.volume, rel)) return set(item, "available", "a file on the macOS volume");
+    if (cacheLists(r.volume, f.name, cache)) return set(item, "cache_only", "listed in the volume's dyld cache, not a file on it");
+    set(item, "not_on_volume", "not a file on this volume; it may be in its library cache");
+}
+
+// Which of two reports of one library says more; a reason other than "not found" must not be lost.
+int weight(const Finding &f) { return f.wrongArch ? 3 : f.reason.isEmpty() ? 0 : f.reason.startsWith("image not found") ? 1 : 2; }
+}
+
+bool Report::satisfied() const {
+    for (const Item &item : items)
+        if (item.status != "present") return false;
+    return !logTruncated && !itemsTruncated;
+}
+
+bool check(const Request &request, Report *report, QString *code, QString *error) {
+    *report = {};
+    const auto failed = [&](const char *what, const QString &message) {
+        *code = what;
+        *error = clean(message);
+        return false;
+    };
+    Request r = request;
+    if (!QFileInfo(r.prefix).isDir()) return failed("bad-prefix", "Select an existing prefix directory: " + r.prefix);
+    if (LauncherCore::bundleExecutable(QDir(r.prefix).filePath(r.app)).isEmpty())
+        return failed("missing-binary", "The app has no executable named by its Info.plist: " + r.app);
+    if (r.runtimeTree.isEmpty()) return failed("no-runtime", "Cannot tell which Darling runtime this prefix runs on; pass --runtime-root DIR.");
+    QString text, why;
+    if (!readLog(r.log, &text, &report->logTruncated, &why)) return failed("unreadable-log", why);
+    report->volumeAvailable = !r.volume.isEmpty() && LauncherCore::looksLikeMacVolume(r.volume);
+    if (report->volumeAvailable && !LauncherCore::validateLocations(r.volume, r.prefix, &why)) return failed("check-failed", why);
+
+    QList<Finding> unique;
+    QHash<QString, int> seen;
+    for (const Finding &f : parseLog(text)) {
+        const QString key = QString::number(f.kind) + f.name;
+        const auto it = seen.constFind(key);
+        if (it != seen.cend()) {
+            if (weight(f) > weight(unique[*it])) unique[*it] = f;
+        } else if (unique.size() < kMaxItems) {
+            seen.insert(key, int(unique.size()));
+            unique << f;
+        } else report->itemsTruncated = true;
+    }
+    CacheNames cache;
+    for (const Finding &f : unique) {
+        Item item;
+        item.name = f.name;
+        item.evidence = f.evidence;
+        if (f.kind == Finding::Library) {
+            item.kind = "library";
+            libraryStatus(r, report->volumeAvailable, f, &cache, &item);
+        } else {
+            item.kind = f.kind == Finding::Framework ? "framework-resources" : "data";
+            set(&item, "check_failed", "this kind of item is not checked yet");
+        }
+        for (QString *field : {&item.name, &item.guestPath, &item.evidence, &item.detail}) *field = clean(*field);
+        report->items << item;
+    }
+    return true;
 }
 }

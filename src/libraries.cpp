@@ -51,11 +51,11 @@ bool validInstallName(const QString &installName, QString *error) {
     return true;
 }
 
-bool isPinned(const QString &installName) {
+bool isPinned(const QString &installName, Qt::CaseSensitivity cases) {
     for (const char *name : kPinnedFrameworks)
-        if (installName.startsWith("/System/Library/Frameworks/" + QString::fromLatin1(name) + ".framework/")) return true;
+        if (installName.startsWith("/System/Library/Frameworks/" + QString::fromLatin1(name) + ".framework/", cases)) return true;
     for (const char *prefix : kPinnedLibPrefixes)
-        if (installName.startsWith(QLatin1String(prefix))) return true;
+        if (installName.startsWith(QLatin1String(prefix), cases)) return true;
     return false;
 }
 
