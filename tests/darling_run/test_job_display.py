@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """job.py with a display, against fake sway, swaymsg and grim."""
+import json
 import os
 from pathlib import Path
 import shutil
@@ -129,6 +130,15 @@ class JobX11Test(test_job.Fixture):
             state, _ = self.run_job([("x", "sleep 30", {"display": "x11"})])
         self.assertEqual(state["state"], "partial")
         self.assert_x_stopped()
+
+    def test_a_reused_id_is_new_again_because_the_list_is_polled_while_no_x11_app_runs(self):
+        windows, one = f"{self.x}/windows", json.dumps({"0x10": ["IsViewable", 5, 5, "one"]})
+        state, apps = self.run_job([
+            ("first", f"echo '{one}' > {windows}; sleep 2", {"display": "x11"}),
+            ("between", f"echo '{{}}' > {windows}; sleep 2; echo '{one}' > {windows}", {}),
+            ("later", "sleep 2", {"display": "x11"})])
+        self.assertEqual([apps[k]["first_window"] and apps[k]["first_window"]["title"] for k in ("first", "later")],
+                         ["one", "one"], state)
 
     def test_the_text_of_one_app_takes_no_screenshot_for_another(self):
         say = {"screenshot_on": "now then"}
