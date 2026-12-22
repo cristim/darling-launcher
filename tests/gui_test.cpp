@@ -348,6 +348,9 @@ private slots:
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
         LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
         QList<SourceMount> mounts{{source, "/dev/synthetic", "fuse", true}};
+        // The mount button below needs a macOS partition to offer, whatever disks this computer has.
+        QFile lsblk(temporary.path() + "/lsblk"); QVERIFY(lsblk.open(QIODevice::WriteOnly)); lsblk.write("#!/bin/sh\necho '{\"blockdevices\":[{\"path\":\"/dev/synthetic\",\"type\":\"part\",\"subsystems\":\"block:scsi:pci\",\"fstype\":\"apfs\",\"mountpoints\":[]}]}'\n"); lsblk.close(); QVERIFY(lsblk.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        const auto path = qgetenv("PATH"); auto restore = qScopeGuard([=] { qputenv("PATH", path); }); qputenv("PATH", temporary.path().toUtf8() + ':' + path);
         Window window({}, false, [&mounts] { return mounts; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
         auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0); launchSelected(window);
         QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 5000);
