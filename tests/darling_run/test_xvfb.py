@@ -76,6 +76,7 @@ print('WM_CLASS = "inst", "Cl\\\\"ass"')
 IMPORT = """#!/bin/sh
 echo "$@" >> "$FAKE_X_TMP/imports"
 echo "$XAUTHORITY" >> "$FAKE_X_TMP/authorities"
+[ -z "$FAKE_IMPORT_HANG" ] || exec sleep 20
 for last; do :; done
 echo png > "$last"
 """
@@ -328,6 +329,17 @@ class WindowTest(Stands):
                    "0x12": ["IsViewable", 5, 5, "é"]})
         with self.server() as server:
             self.assertEqual([w["title"] for w in server.windows().values()], ["new é", "", "é"])
+
+    def test_a_screenshot_has_its_own_time_apart_from_the_looks(self):
+        self.show({})
+        with self.server() as server:
+            server.windows()
+            server._deadline = 0  # the look used all of its time
+            self.assertIsNotNone(server.screenshot(self.dir / "s.png"))
+            with mock.patch.object(display, "SHOT_TIMEOUT", 1.0), mock.patch.dict(os.environ, {"FAKE_IMPORT_HANG": "1"}):
+                began = time.monotonic()
+                self.assertIsNone(server.screenshot(self.dir / "t.png"))
+                self.assertLess(time.monotonic() - began, 5)
 
     def test_an_id_that_is_gone_is_new_again_but_a_failed_query_drops_nothing(self):
         one, two = ["IsViewable", 5, 5, "one"], ["IsViewable", 5, 5, "two"]

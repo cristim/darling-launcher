@@ -1,6 +1,7 @@
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -24,6 +25,7 @@ if sys.argv[-1] == "exit": open(os.path.join(run, "exit"), "w").close()
 else: print(open(os.environ["FAKE_TREE"]).read())
 """
 GRIM = """#!/bin/sh
+[ -z "$FAKE_GRIM_HANG" ] || exec sleep 20
 echo png > "$1"
 """
 
@@ -153,6 +155,35 @@ class DisplayTest(unittest.TestCase):
             self.assertEqual((failed.windows_late, failed.screenshots["late"]), (None, str(self.dir / "c.late.png")))
             self.assertEqual((failed.failed_looks, watch.failed_looks), (1, 0))
             self.assertIsNone(display.watch_app(self.dir / "d", 60).windows_late)
+
+    def test_a_screenshot_that_failed_is_tried_again_at_most_three_times(self):
+        log, calls, failures = self.dir / "log", [], {"first": 2, "late": 9, "marker": 1}
+        log.write_text("text")
+        self.tree.write_text(tree((10, "w")))
+
+        def shoot(path):
+            kind = Path(path).name.split(".")[1]
+            calls.append(kind)
+            failures[kind] -= 1
+            return path if failures[kind] < 0 else None
+
+        with HeadlessDisplay(self.dir, "8x8") as display:
+            display.screenshot = shoot
+            watch = display.watch_app(self.dir / "a", 0, "text", [str(log)])
+            for _ in range(10):
+                watch.tick()
+        # A failed one ends the tick's screenshots.
+        self.assertEqual(calls, ["first", "first", "first", "late", "late", "late", "marker", "marker"])
+        self.assertEqual({k: v and Path(v).name for k, v in watch.screenshots.items()},
+                         {"first": "a.first.png", "late": None, "marker": "a.marker.png"})
+
+    def test_a_screenshot_has_a_time_limit_of_its_own(self):
+        module = sys.modules[HeadlessDisplay.__module__]
+        with HeadlessDisplay(self.dir, "8x8") as display, mock.patch.object(module, "SHOT_TIMEOUT", 1.0), \
+                mock.patch.dict(os.environ, {"FAKE_GRIM_HANG": "1"}):
+            began = time.monotonic()
+            self.assertIsNone(display.screenshot(self.dir / "s.png"))
+            self.assertLess(time.monotonic() - began, 5)
 
     def test_the_window_lists_hold_64(self):
         many = {n: {"title": str(n), "app_id": "x"} for n in range(300)}

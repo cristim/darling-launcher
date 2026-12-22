@@ -19,7 +19,8 @@ X_TMP = "/tmp"  # where X servers keep their locks and sockets
 FIRST_NUMBER, NUMBERS = 200, 50
 START_TIMEOUT = 10.0
 CALL_TIMEOUT = 15.0
-LOOK_TIMEOUT = 5.0  # for all queries of one look at the X server, and the screenshots that follow it
+LOOK_TIMEOUT = 5.0  # for all queries of one look at the X server
+SHOT_TIMEOUT, SHOT_TRIES = 5.0, 3
 MAX_IDS = 256  # asked in one look
 MAX_LISTED = 64  # windows in an app's result
 # What xwininfo and xprop say of a window that is not there (any more).
@@ -121,8 +122,9 @@ class HeadlessDisplay(_Display):
             time.sleep(0.1)
         raise DisplayError(f"headless sway did not start, see {self.log_dir / 'sway.log'}")
 
-    def _run(self, argv):
-        return _call(argv, dict(os.environ, XDG_RUNTIME_DIR=self.runtime_dir, WAYLAND_DISPLAY=self.wayland_display))
+    def _run(self, argv, timeout=None):
+        env = dict(os.environ, XDG_RUNTIME_DIR=self.runtime_dir, WAYLAND_DISPLAY=self.wayland_display)
+        return _call(argv, env, timeout)
 
     def windows(self):
         """{sway id: {"title", "app_id"}}, or None when the query failed."""
@@ -139,7 +141,7 @@ class HeadlessDisplay(_Display):
         return found
 
     def screenshot(self, path):
-        done = self._run(["grim", str(path)])
+        done = self._run(["grim", str(path)], SHOT_TIMEOUT)
         return str(path) if done is not None and done.returncode == 0 else None
 
     def stop(self):
@@ -245,10 +247,11 @@ class XvfbDisplay(_Display):
     def _x(self, tool, *args):
         """None when the tool did not end within what is left of the look's time."""
         left = self._deadline - time.monotonic()
-        if left <= 0:
-            return None
+        return self._client(tool, args, left) if left > 0 else None
+
+    def _client(self, tool, args, timeout):
         env = dict(os.environ, LC_ALL="C.UTF-8", XAUTHORITY=self.authority)
-        return _call([tool, "-display", self.display, *args], env, left)
+        return _call([tool, "-display", self.display, *args], env, timeout)
 
     def windows(self):
         """{X id: {"title", "app_id"}} of the root's viewable children, menus too. No window manager runs, so these
@@ -308,7 +311,7 @@ class XvfbDisplay(_Display):
             self._seen.update(found)
 
     def screenshot(self, path):
-        done = self._x("import", "-window", "root", str(path))
+        done = self._client("import", ["-window", "root", str(path)], SHOT_TIMEOUT)
         return str(path) if done is not None and done.returncode == 0 else None
 
     def watch_app(self, *args, **more):
@@ -383,7 +386,8 @@ class AppWatch:
         self.screenshots = {"first": None, "late": None, "marker": None}
         self.failed_looks = 0
         self.logs, self.marker_seen = logs, False
-        self._tried_late = self.skip_tick = False
+        self._late_due = self.skip_tick = False
+        self._tries = dict.fromkeys(self.screenshots, 0)
 
     def tick(self):
         if self.skip_tick:
@@ -402,11 +406,17 @@ class AppWatch:
                 self.windows.append(window)
             if self.first_window is None:
                 self.first_window = {"epoch": int(time.time()), **window}
-                self.screenshots["first"] = self._display.screenshot(self._prefix + ".first.png")
-        if not self._tried_late and time.monotonic() >= self._late_at:
-            self._tried_late = True
+        if not self._late_due and time.monotonic() >= self._late_at:
+            self._late_due = True
             self.windows_late = None if current is None else list(current.values())[:MAX_LISTED]
-            self.screenshots["late"] = self._display.screenshot(self._prefix + ".late.png")
-        if not self.marker_seen and any(log.look() for log in self.logs):
-            self.marker_seen = True
-            self.screenshots["marker"] = self._display.screenshot(self._prefix + ".marker.png")
+        self.marker_seen = self.marker_seen or any(log.look() for log in self.logs)
+        self._shoot(first=self.first_window, late=self._late_due, marker=self.marker_seen)
+
+    def _shoot(self, **due):
+        """Takes the screenshots that are due and missing; one that failed is tried again at a later tick."""
+        for kind, wanted in due.items():
+            if wanted and self.screenshots[kind] is None and self._tries[kind] < SHOT_TRIES:
+                self._tries[kind] += 1
+                self.screenshots[kind] = self._display.screenshot(f"{self._prefix}.{kind}.png")
+                if self.screenshots[kind] is None:
+                    break  # what holds one up would likely hold up the next one too

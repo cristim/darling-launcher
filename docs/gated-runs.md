@@ -282,6 +282,8 @@ the screenshot comes up to 0.5 s after the text, and later still when the app bu
 `windows` and `windows_late` hold at most 64 entries. `failed_looks` counts the looks at the display that failed
 while the app ran (normally 0, `null` with `display.mode` `none`): when it is not 0, a missing window or screenshot
 may be the display's doing and not the app's.
+A screenshot has 5 s; one that failed is tried again at the next poll while the app runs, 3 times in all, so a `null`
+screenshot can also mean that all tries failed, or that the app ended before a try succeeded.
 `screenshot_on_seen` says whether the text is in the log after the app ended: `true` with a `null` `marker` means it
 was said but no screenshot could be taken, or too late for one. At most 64 MiB of each of the two files are read for it;
 when the text is not found by then, `screenshot_on_seen` is `null` (not known). `windows_late` lists all windows open when the `late`
