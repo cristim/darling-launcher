@@ -88,7 +88,7 @@ private slots:
         QTest::addColumn<bool>("mountPointLeft"); QTest::addColumn<QString>("launcher"); QTest::addColumn<int>("expected");
         for (bool left : {true, false}) {
             const char *disk = left ? "empty" : "gone";
-            QTest::addRow("%s-no-record", disk) << left << QString() << int(Hold::Unknown);
+            QTest::addRow("%s-no-record", disk) << left << QString() << int(Hold::None);
             QTest::addRow("%s-silent-record", disk) << left << QString("") << int(Hold::Unknown);
             QTest::addRow("%s-other-runtime", disk) << left << QString("/other") << int(Hold::None);
             QTest::addRow("%s-this-runtime", disk) << left << QString("this") << int(Hold::Recorded);

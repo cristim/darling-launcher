@@ -11,7 +11,6 @@
 #include <QJsonObject>
 #include <QRandomGenerator>
 #include <QRegularExpression>
-#include <QSet>
 #include <QSettings>
 #include <cerrno>
 #include <cstdio>
@@ -61,14 +60,7 @@ Hold hold(const QString &dataRoot, const QStringList &names, QString *by, QStrin
             if (within(QDir::cleanPath(path), dataRoot + "/runtimes/" + names[i]) || within(QFileInfo(path).canonicalFilePath(), reals[i])) return true;
         return false;
     };
-    // Outside the data folder a missing or empty prefix may be an unmounted disk, whose record cannot be read.
-    const auto unreachable = [&](const QString &prefix) {
-        if (within(QDir::cleanPath(prefix), QDir::cleanPath(dataRoot))) return false;
-        const QDir dir(prefix);
-        return !dir.exists() || !dir.isReadable() || dir.isEmpty(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
-    };
     if (inside(settings.value("darling").toString()) || inside(settings.value("runtimeRoot").toString())) return Hold::Selected;
-    QSet<QString> recorded; // prefixes whose record names their runtime
     const QFileInfo records(dataRoot + "/prefix-records");
     if (records.exists() && !records.isReadable()) return unknown(records.filePath() + " cannot be read.");
     for (const QString &name : QDir(records.filePath()).entryList({"*.json"}, QDir::Files | QDir::Hidden)) {
@@ -83,18 +75,15 @@ Hold hold(const QString &dataRoot, const QStringList &names, QString *by, QStrin
             if (record) *record = file;
             return Hold::Recorded;
         }
-        recorded << QDir::cleanPath(prefix);
     }
     QString chosen = settings.value("prefix").toString();
     if (chosen.isEmpty()) chosen = LauncherDiscovery::managedPrefix(dataRoot);
     QStringList prefixes = QStringList{chosen} + settings.value("knownPrefixes").toStringList();
     for (const QString &name : QDir(dataRoot + "/prefixes").entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot))
         prefixes << dataRoot + "/prefixes/" + name;
+    // Only for what a prefix says of itself. One that cannot be reached and has no record was never started with a
+    // nightly: every start of one records it first, outside the prefix.
     for (const QString &prefix : prefixes) {
-        if (unreachable(prefix)) {
-            if (recorded.contains(QDir::cleanPath(prefix))) continue;
-            return unknown("the prefix " + prefix + " cannot be reached and no record says which runtime it uses. Reconnect it, or remove it from the saved prefixes.");
-        }
         QJsonObject built;
         if (!readObject(prefix + "/.darling-launcher/build-provenance.json", &built)) return unknown("the build record of " + prefix + " cannot be read.");
         if (!inside(built.value("launcher")) && !inside(built.value("runtime_install_root"))) continue;
