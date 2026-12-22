@@ -259,6 +259,16 @@ class ComponentTree(unittest.TestCase):
         self.assertIn("already complete", output)
         self.assertEqual((status, len(self.calls())), (0, calls))
 
+    def test_finishes_removing_the_git_data_on_a_later_run(self):
+        with mock.patch.object(tool.shutil, "rmtree", side_effect=OSError("killed")):
+            self.assertEqual(self.run_tool()[0], 1)
+        status, output = self.run_tool()
+        self.assertIn("already complete", output)
+        self.assertEqual(list(self.tree.rglob(".git")) + list(self.tree.glob("history.git")), [])
+        (self.tree / "source/.git").mkdir()  # the user's own, made afterwards
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertTrue((self.tree / "source/.git").is_dir())
+
     def test_resumes_in_little_space_once_everything_is_fetched(self):
         os.environ["FAKE_FAIL"] = "cmake"
         self.refused("cmake failed")
@@ -328,6 +338,31 @@ class ComponentTree(unittest.TestCase):
         with open(self.tree / f".component-tree-{self.nightly}", "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
             self.refused("another run")
+
+    def test_stops_under_the_disk_floor(self):
+        free = [0]
+        with mock.patch.object(tool.shutil, "disk_usage", lambda path: mock.Mock(free=int(free[0] * (1 << 30)))):
+            free[0] = 7
+            status, output = self.run_tool("--reserve-gb", "4")
+            self.assertEqual(status, 1)
+            self.assertIn("stopped before starting", output)
+            self.assertFalse((self.tree / "history.git").exists())
+            # a GiB more than the steps and the default reserve add up to is asked for at the start
+            free[0] = 8.5
+            # default reserve, which is 4 GiB
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(tool.main([self.nightly, "--data", str(self.data)]), 1)
+            self.assertIn("4 GiB are to stay free", err.getvalue())
+
+    def test_checks_the_floor_before_each_large_step(self):
+        for step in ("fetching the commit history", "fetching the superproject", "fetching src/external/x",
+                     "configuring", "building the linker"):
+            def need(tree, size, name, real=tool.Tree.need, step=step):
+                with mock.patch.object(tool.shutil, "disk_usage",
+                                       lambda path: mock.Mock(free=0 if name.startswith(step) else 1 << 50)):
+                    real(tree, size, name)
+            with mock.patch.object(tool.Tree, "need", need):
+                self.refused(f"stopped before {step}")
 
     def test_fetches_over_https_only(self):
         with mock.patch.object(tool, "PROTOCOL", "https"):
