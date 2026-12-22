@@ -181,6 +181,12 @@ The install is identified by the path and SHA-256 of its `bin/darling`, and for 
 `version` (its id) and `commit` of its receipt. The run never asks the binary: anything but `status` sets up or
 changes `DPREFIX`, or `~/.darling` without one, and older builds do not know `status`.
 
+A nightly's files under `libexec/darling` are compared with the manifest recorded at its installation before anything
+of the run is started, and again before each arm. `install.runtime_files` is `checked`, or `no_manifest` for a
+nightly installed before there were manifests; it is absent for another install. When something differs, or cannot be
+compared, nothing more is started: the apps not yet run are `INVALID` with the difference and the way out. A cancel
+ends the comparison.
+
 `crashed` and `crash` are about the started program, by the process id in Darling's crash report (a report that names
 none counts as its own). Crashes of other processes, forked children included, leave the status alone and are in
 `child_crashes` (`count`, `first`); `"fail_on_child_crash": true` on an app makes any of them `crashed`, which an `exe`

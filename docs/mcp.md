@@ -36,6 +36,11 @@ environment never reach a child process. The server itself sets `DPREFIX` (the p
 when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` children. A selected nightly adds
 `DARLING_ROOTLESS=1`, and `launch_app` refuses with `prefix_needs_update` to start an initialized prefix that another runtime started, when either of the two is a nightly.
 
+Before anything of a nightly is run, `launch_app` compares its `opt/darling/libexec/darling` with the file manifest
+recorded at its installation, as the launcher window does, and starts and records nothing when something differs or
+the comparison cannot be made. The message names the first difference and the way out. The result says
+`runtime_files`: `checked`, or `no_manifest` for a nightly installed before there were manifests.
+
 Like the launcher window, `launch_app` and gated runs keep a start apart from a change to the
 prefix. A start holds `<prefix>/.darling-launcher/lock` shared until the prefix's Darling server
 is seen or the started process ends, not for `wait_seconds`. It is also released when the MCP

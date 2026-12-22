@@ -1062,7 +1062,8 @@ def build_tools(server):
         if update:
             raise ToolError(nightlies.update_message(update, prefix))
         with prefixgate.Start(str(prefix)) as start:  # first: nothing is run or recorded for a prefix being updated
-            if nightlies.locate(dirs, binary)[0]:
+            files = nightlies.check_files(dirs, binary)  # before anything of a nightly runs
+            if files:
                 nightly_preflight(binary, env)
             nightlies.record(dirs, binary, str(prefix))
             server.launch_logs()  # refuses a symlinked logs directory
@@ -1104,9 +1105,10 @@ def build_tools(server):
                 "state": "running" if code is None else "exited", "exit_code": code, "output": output}
         summary = (f"{app['name']} is still running (pid {proc.pid}); it was left running." if code is None
                    else f"{app['name']} exited with code {code}.")
-        if nightlies.locate(dirs, binary)[0]:  # only the launcher checks them against the manifest
-            data["runtime_files"] = "unchecked"
-            summary += " The nightly's files were not checked."
+        if files:
+            data["runtime_files"] = files
+        if files == "no_manifest":
+            summary += " The nightly was installed without a file manifest, so its files were not checked."
         return data, summary
 
     def stop_prefix(args):
@@ -1443,7 +1445,8 @@ def build_tools(server):
              "Waits up to wait_seconds, then reports whether it exited or is still running; a running app is left running and is never killed. "
              "Its output goes to its own file under logs/mcp-launch (newest: tail_log source 'mcp-launch'); the file grows without a size cap while the app runs, and "
              "only files beyond the newest 20 that were last written over an hour ago are deleted. "
-             "A darlinghq nightly is refused when it is damaged, too old to have `darling status`, or cannot use the prefix; a start is refused with a message "
+             "A darlinghq nightly is refused when it is damaged, too old to have `darling status`, has files that differ from its file manifest, "
+             "or cannot use the prefix; a start is refused with a message "
              "beginning prefix_needs_update when another runtime last started the initialized prefix and either of the two is a nightly. It is also refused "
              "with a message beginning prefix_busy, prefix_update_unfinished or prefix_lock_unusable while the prefix is being changed, has an update that "
              "did not finish, or its start lock cannot be used.",

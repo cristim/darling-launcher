@@ -123,6 +123,19 @@ class Job:
         self._save()
         return self.state
 
+    def _files_unchanged(self, index):
+        """False when nothing more may start: the nightly's files differ from its manifest, or the run was stopped while
+        they were compared."""
+        try:
+            files = nightly.check_files(self.data_dirs, self.darling, self._stop)
+        except nightly.Refused as error:
+            if not self._stop():
+                self._abandon(index, str(error), "failed")
+            return False
+        if files:
+            self.state["install"]["runtime_files"] = files
+        return True
+
     def _arms(self):
         nightly.check(self.data_dirs, self.darling)  # before anything runs it
         if any(app["display"] == "x11" for app in self.req["apps"]):
@@ -131,8 +144,8 @@ class Job:
         # older build would run even `status` in a guest.
         self.state["install"] = {**outcome.hashed(self.darling), "path": self.req["install"],
                                  **nightly.identity(self.data_dirs, self.darling)}
-        if nightly.locate(self.data_dirs, self.darling)[0]:
-            self.state["install"]["runtime_files"] = "unchecked"  # only the launcher checks them against the manifest
+        if not self._files_unchanged(0):
+            return
         for index, arm in enumerate(self.req["arms"]):
             if self._stop():
                 return
@@ -148,6 +161,8 @@ class Job:
                 for app in result["apps"]:
                     app["invalid_reason"] = invalid
                 continue
+            if not self._files_unchanged(index):
+                return
             result.update(outcome.describe_arm(arm))
             apps = self.req["apps"]
             for number, group in enumerate([apps] if arm["session"] == "shared" else [[app] for app in apps]):
