@@ -16,7 +16,7 @@ enum class Status { Released, Rejected, Unsafe }; // check_handoff.py exit codes
 struct Result {
     Status status = Status::Unsafe;
     QList<HandoffCheck::Hit> reasons; // rule text only, never the matched content
-    QString released, sha256, error;
+    QString released, sha256, error; QString recordHash; // of the audit record submit appended; empty if none
     bool reportToCompliance = false;
     QStringList complianceRules; // R1, R3, R5, R10 (or E hits of them): report to compliance, never drop
 };
@@ -28,7 +28,7 @@ struct Release {
 };
 QList<Release> releases(const QString &runRoot, QString *error);
 // Pipeline events (verdict = STAGE, TAINT, DELIVER, CANCEL, TIMEOUT, DONE, FAILED, ...) on the same chain.
-QString appendEvent(const QString &runRoot, const QString &verdict, QJsonObject fields);
+QString appendEvent(const QString &runRoot, const QString &verdict, QJsonObject fields, QString *recordHash = nullptr);
 struct Chain { int exitCode = 2; QStringList problems, warnings; QString summary; };
 Chain verifyChain(const QString &runRoot, bool check = true);
 }

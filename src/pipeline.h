@@ -40,7 +40,7 @@ public:
         int stageTimeoutSeconds = 30 * 60;
         // Tests inject store failures and exceptions here; empty means HandoffStore::submit.
         std::function<HandoffStore::Result(const QString &, const QString &, const QString &, const QString &, const QString &, const QStringList &)> submit;
-        std::function<QString(const QString &, const QString &, QJsonObject)> appendEvent;  // default HandoffStore::appendEvent
+        std::function<QString(const QString &, const QString &, QJsonObject, QString *)> appendEvent;  // default HandoffStore::appendEvent
         std::function<bool(const QString &, const QString &)> complianceLog;               // default LauncherLog::writeChecked
     };
     static constexpr int MaxReplacements = 2, MaxRevisions = 2, MaxValidationRounds = 2, StopGraceSeconds = 10;
@@ -69,6 +69,7 @@ signals:
 private:
     void launch(const QString &stage);
     void stageExited(int code, QProcess::ExitStatus status);
+    bool onlyTheCheckWrote(const HandoffStore::Result &result) const;
     void submitted(const HandoffStore::Result &result);
     void handOff(const HandoffStore::Release &release);
     void revise(const QStringList &reasons);

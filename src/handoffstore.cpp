@@ -137,9 +137,12 @@ Fd lockAudit(int handoffFd) {
     if (::flock(fd.fd, LOCK_EX) != 0 || ::fchmod(fd.fd, 0600) != 0) throw Unsafe{"cannot lock AUDIT.jsonl: " + sysError()};
     return fd;
 }
-void appendRecord(int auditFd, const QList<QByteArray> &lines, QJsonObject record) {
+// Returns the hash the next record will chain to.
+QString appendRecord(int auditFd, const QList<QByteArray> &lines, QJsonObject record) {
     record.insert("prev_hash", lines.isEmpty() ? HandoffStore::Genesis : sha256(lines.last()));
-    writeAll(auditFd, QJsonDocument(record).toJson(QJsonDocument::Compact) + '\n');
+    const QByteArray line = QJsonDocument(record).toJson(QJsonDocument::Compact);
+    writeAll(auditFd, line + '\n');
+    return sha256(line);
 }
 struct Released { QString sha256, to, from; };
 std::map<QString, Released> releasedMap(const QList<QByteArray> &lines) {
@@ -252,7 +255,7 @@ HandoffStore::Result HandoffStore::submit(const QString &runRoot, const QString 
             }
             ids.removeDuplicates(); ids.sort(); result.complianceRules.removeDuplicates(); result.complianceRules.sort();
             rec.insert("verdict", "REJECT"); rec.insert("rules", array(ids)); rec.insert("output", QJsonValue()); rec.insert("report_to_compliance", result.reportToCompliance);
-            appendRecord(audit.fd, lines, rec);
+            result.recordHash = appendRecord(audit.fd, lines, rec);
             result.status = Status::Rejected;
             return result;
         }
@@ -271,7 +274,7 @@ HandoffStore::Result HandoffStore::submit(const QString &runRoot, const QString 
         }
         rec.insert("verdict", "RELEASE"); rec.insert("rules", QJsonArray()); rec.insert("output_sha256", inHash); rec.insert("output", name);
         try {
-            appendRecord(audit.fd, lines, rec);
+            result.recordHash = appendRecord(audit.fd, lines, rec);
             writeAll(manifest.fd, (name + ' ' + inHash + ' ' + from + ' ' + HandoffCheck::parseSources(body).join(';') + '\n').toUtf8());
             if (::linkat(hand.fd, local(tmp).constData(), hand.fd, local(name).constData(), 0) != 0) throw Unsafe{"cannot link " + name + ": " + sysError()};
         } catch (...) { ::unlinkat(hand.fd, local(tmp).constData(), 0); throw; }
@@ -298,13 +301,14 @@ QList<HandoffStore::Release> HandoffStore::releases(const QString &runRoot, QStr
     } catch (const Unsafe &e) { if (error) *error = e.message; return {}; }
     return out;
 }
-QString HandoffStore::appendEvent(const QString &runRoot, const QString &verdict, QJsonObject fields) {
+QString HandoffStore::appendEvent(const QString &runRoot, const QString &verdict, QJsonObject fields, QString *recordHash) {
     try {
         const QString root = cleanRoot(runRoot);
         const Fd rootFd = openRunRoot(root), hand = openHandoff(rootFd.fd, root, true), audit = lockAudit(hand.fd);
         const QList<QByteArray> lines = readRecords(audit.fd);
         fields.insert("time", nowUtc()); fields.insert("verdict", verdict);
-        appendRecord(audit.fd, lines, fields);
+        const QString hash = appendRecord(audit.fd, lines, fields);
+        if (recordHash) *recordHash = hash;
     } catch (const Unsafe &e) { return e.message; }
     return {};
 }

@@ -28,6 +28,8 @@ bool needsFirewall(const QString &stage) { return stage == "impl" || stage == "v
 QStringList names(const QList<HandoffStore::Release> &releases) { QStringList out; for (const auto &r : releases) out << r.name; return out; }
 // "records=N last_hash=H": what an outside edit of AUDIT.jsonl would change.
 QString chainHead(const QString &root) { return HandoffStore::verifyChain(root, false).summary.section(' ', 0, 1); }
+// The anchor after the one record with this hash, without rereading the log: it may have grown meanwhile.
+QString nextAnchor(const QString &anchor, const QString &recordHash) { return QString("records=%1 last_hash=%2").arg(anchor.section(' ', 0, 0).section('=', 1).toLongLong() + 1).arg(recordHash); }
 QString describe(const HandoffCheck::Hit &h) { return QString("line %1: [%2] %3").arg(h.line).arg(h.rule, h.description); }
 constexpr qint64 ScanChunk = 4 * 1024 * 1024, ScanOverlap = 4096;
 const char *Marker = "DARLING_PIPELINE_AGENT";
@@ -267,8 +269,9 @@ MissingSymbolPipeline::~MissingSymbolPipeline() {
 bool MissingSymbolPipeline::record(const QString &verdict, QJsonObject fields) {
     if (!anchor.isEmpty() && chainHead(ws.root) != anchor) { finish(State::Failed, "The audit log changed outside the launcher; the run is stopped."); return false; }
     const auto append = opts.appendEvent ? opts.appendEvent : HandoffStore::appendEvent;
-    if (const QString error = append(ws.root, verdict, fields); !error.isEmpty()) { finish(State::Failed, "Cannot write the audit log: " + error); return false; }
-    anchor = chainHead(ws.root);
+    QString hash;
+    if (const QString error = append(ws.root, verdict, fields, &hash); !error.isEmpty()) { finish(State::Failed, "Cannot write the audit log: " + error); return false; }
+    anchor = nextAnchor(anchor, hash);
     return true;
 }
 void MissingSymbolPipeline::start() {
@@ -472,7 +475,8 @@ void MissingSymbolPipeline::stageExited(int code, QProcess::ExitStatus) {
             const auto chain = HandoffStore::verifyChain(ws.root);
             if (chain.exitCode != 0) { finish(State::Failed, "The audit chain does not verify: " + chain.problems.join("; ")); return; }
             if (record("DONE", {{"stage", "validate"}, {"agent", agentId}, {"report_sha256", QString::fromLatin1(QCryptographicHash::hash(body.toUtf8(), QCryptographicHash::Sha256).toHex())}}))
-                finish(State::Done, "Validation passed. Audit: " + HandoffStore::verifyChain(ws.root).summary);
+                // Nothing is appended after DONE, so this is the last comparison of the run.
+                chainHead(ws.root) == anchor ? finish(State::Done, "Validation passed. Audit: " + anchor) : finish(State::Failed, "The audit log changed outside the launcher; the run is stopped.");
             return;
         }
         if (verdict != "VERDICT: MISMATCH") { revise({"the first line of OUTPUT.md must be VERDICT: PASS or VERDICT: MISMATCH"}); return; }
@@ -523,8 +527,25 @@ bool MissingSymbolPipeline::reportCompliance(const QStringList &rules, QString *
         + (moveError.isEmpty() ? "the stage was moved to " + activeStage + ".tainted/" + agentId : "the stage could NOT be moved aside (" + moveError + "); nothing was released") + " and the run stopped.");
     return false;
 }
+// The check may have added its own record on top of the anchored chain and nothing else.
+bool MissingSymbolPipeline::onlyTheCheckWrote(const HandoffStore::Result &result) const {
+    QFile f(ws.root + "/handoff/AUDIT.jsonl");
+    if (anchor.isEmpty() || !f.open(QIODevice::ReadOnly)) return false;
+    QList<QByteArray> lines;
+    for (const QByteArray &l : f.readAll().split('\n')) if (!l.isEmpty()) lines << l;
+    const qsizetype known = anchor.section(' ', 0, 0).section('=', 1).toLongLong();
+    const QString head = anchor.section("last_hash=", 1);
+    const bool wrote = !result.recordHash.isEmpty();
+    if (known < 1 || lines.size() != known + (wrote ? 1 : 0)
+        || QString::fromLatin1(QCryptographicHash::hash(lines[known - 1], QCryptographicHash::Sha256).toHex()) != head) return false;
+    if (!wrote) return result.status == HandoffStore::Status::Unsafe; // a check that failed early
+    return QString::fromLatin1(QCryptographicHash::hash(lines.last(), QCryptographicHash::Sha256).toHex()) == result.recordHash
+        && QJsonDocument::fromJson(lines.last()).object().value("prev_hash").toString() == head;
+}
 void MissingSymbolPipeline::submitted(const HandoffStore::Result &result) {
-    anchor = chainHead(ws.root);
+    const bool intact = onlyTheCheckWrote(result);
+    // Without a match record() refuses to add to the changed log.
+    if (intact && !result.recordHash.isEmpty()) anchor = nextAnchor(anchor, result.recordHash);
     if (current != State::Running) return;
     QStringList reasons; for (const auto &h : result.reasons) reasons << describe(h);
     // A compliance hit is reported before anything else can end the run: cancel, store failure, taint limit.
@@ -532,6 +553,7 @@ void MissingSymbolPipeline::submitted(const HandoffStore::Result &result) {
     const QStringList rules = result.reportToCompliance ? result.complianceRules : result.status == HandoffStore::Status::Unsafe ? submittedRules : QStringList();
     QString report;
     if (!rules.isEmpty() && !reportCompliance(rules, &report)) return;
+    if (!intact) { finish(State::Failed, "The audit log changed outside the launcher; the run is stopped."); return; }
     if (result.status == HandoffStore::Status::Unsafe) {
         if (!report.isEmpty() && !discard(report, rules)) return;
         finish(State::Failed, "Cannot check the " + activeStage + " output: " + result.error); return;
@@ -611,10 +633,10 @@ void MissingSymbolPipeline::finish(State state, const QString &message) {
     timeout.stop();
     if (logFd >= 0) { ::close(logFd); logFd = -1; }
     if (!keepLocked) { bool tampered = false; ws.unlock(&tampered); } // no-op unless a launch failed after locking
-    if (state == State::Failed && !keepLocked) HandoffStore::appendEvent(ws.root, "FAILED", {{"stage", activeStage}, {"reason", message}});
-    // The chain head at the end of the run, read-only, so a later rewrite of the log shows against it.
-    if (!keepLocked) {
-        const QByteArray head = (HandoffStore::verifyChain(ws.root, false).summary + '\n').toUtf8();
+    if (QString hash; state == State::Failed && !keepLocked && HandoffStore::appendEvent(ws.root, "FAILED", {{"stage", activeStage}, {"reason", message}}, &hash).isEmpty()) anchor = nextAnchor(anchor, hash);
+    // The launcher's own chain head, read-only, so any other record or a later rewrite of the log shows against it.
+    if (!keepLocked && !anchor.isEmpty()) {
+        const QByteArray head = (anchor + '\n').toUtf8();
         const int fd = ::open(QFile::encodeName(ws.root + "/AUDIT-HEAD.txt").constData(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0400);
         if (fd >= 0) { if (::write(fd, head.constData(), size_t(head.size())) < 0) {} ::close(fd); }
     }

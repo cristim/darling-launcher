@@ -18,6 +18,7 @@
 #include <QtTest>
 #include <cstring>
 #include <stdexcept>
+#include <fcntl.h>
 #include <signal.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -88,7 +89,7 @@ private slots:
         QCOMPARE(releases, QStringList({"01-research-to-spec.md", "02-spec-to-impl.md", "03-impl-to-validate.md"}));
         QCOMPARE(verdicts(r.ws).first(), QString("START")); QCOMPARE(verdicts(r.ws).last(), QString("DONE"));
         QCOMPARE(HandoffStore::verifyChain(r.ws.root).exitCode, 0);
-        QCOMPARE(read(r.ws.root + "/AUDIT-HEAD.txt").trimmed(), HandoffStore::verifyChain(r.ws.root, false).summary); // chain head saved read-only
+        QCOMPARE(read(r.ws.root + "/AUDIT-HEAD.txt").trimmed(), HandoffStore::verifyChain(r.ws.root, false).summary.section(' ', 0, 1)); // chain head saved read-only
         QCOMPARE(QFileInfo(r.ws.root + "/AUDIT-HEAD.txt").permissions() & (QFile::WriteOwner | QFile::ReadGroup | QFile::ReadOther), QFileDevice::Permissions());
         QCOMPARE(read(fake + "/calls"), QString("claude research 1\ncodex spec 1\nopencode impl 1\nclaude validate 1\n"));
         QVERIFY(QFileInfo::exists(r.ws.stageDir("validate") + "/inputs/02-spec-to-impl.md")); // spec delivered, not cited
@@ -267,7 +268,7 @@ private slots:
         const auto failing = [](const QString &root, const QString &from, const QString &to, const QString &file, const QString &agent, const QStringList &in) {
             auto r = HandoffStore::submit(root, from, to, file, agent, in);
             if (from != "spec") return r;
-            HandoffStore::Result unsafe; unsafe.error = "injected store failure"; unsafe.reasons = r.reasons; unsafe.reportToCompliance = r.reportToCompliance; unsafe.complianceRules = r.complianceRules;
+            HandoffStore::Result unsafe; unsafe.error = "injected store failure"; unsafe.reasons = r.reasons; unsafe.reportToCompliance = r.reportToCompliance; unsafe.complianceRules = r.complianceRules; unsafe.recordHash = r.recordHash;
             return unsafe;
         };
         const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [&](MissingSymbolPipeline &p) { watchReports(p, &reported); }, [&](MissingSymbolPipeline::Options &o) { o.submit = failing; });
@@ -355,7 +356,7 @@ private slots:
         plan(timeoutPath ? "spec 1 r10sleep\n" : "spec 1 r10\n"); QStringList reported;
         const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, timeoutPath ? 3 : 60, [&](MissingSymbolPipeline &p) { watchReports(p, &reported); }, [&](MissingSymbolPipeline::Options &o) {
             if (sink == "log") o.complianceLog = [](const QString &, const QString &) { return false; };
-            else o.appendEvent = [](const QString &root, const QString &verdict, QJsonObject f) { return verdict == "COMPLIANCE_REPORT" ? QString("injected audit failure") : HandoffStore::appendEvent(root, verdict, f); };
+            else o.appendEvent = [](const QString &root, const QString &verdict, QJsonObject f, auto... hash) { return verdict == "COMPLIANCE_REPORT" ? QString("injected audit failure") : HandoffStore::appendEvent(root, verdict, f, hash...); };
         });
         QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains(sink == "log" ? "could not be written to the launcher log" : "Cannot write the audit log: injected"), qPrintable(r.message));
         QCOMPARE(reported, QStringList{"spec:R10"});
@@ -757,6 +758,83 @@ private slots:
             });
         });
         QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+    }
+    // A correctly chained record added while the output is being checked is not adopted with the check's own.
+    // The next stage follows the record's "to", which verdict, prev_hash and output_sha256 do not cover.
+    void checksOwnRecordRewrittenStopsTheRun() {
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, {}, [](MissingSymbolPipeline::Options &o) {
+            o.submit = [](const QString &root, const QString &from, const QString &to, const QString &file, const QString &agent, const QStringList &in) {
+                const auto result = HandoffStore::submit(root, from, to, file, agent, in);
+                QFile log(root + "/handoff/AUDIT.jsonl");
+                if (from != "spec" || !log.open(QIODevice::ReadWrite)) return result;
+                QByteArray all = log.readAll();
+                all.replace(all.lastIndexOf("\"to\":\"impl\""), 11, "\"to\":\"spec\"");
+                log.seek(0); log.write(all);
+                return result;
+            };
+        });
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+        QVERIFY(!read(fake + "/calls").contains(" impl "));
+    }
+    void recordForgedDuringTheCheckStopsTheRun_data() { QTest::addColumn<bool>("before"); QTest::newRow("before the check's record") << true; QTest::newRow("after it") << false; }
+    void recordForgedDuringTheCheckStopsTheRun() {
+        QFETCH(bool, before);
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, {}, [before](MissingSymbolPipeline::Options &o) {
+            o.submit = [before](const QString &root, const QString &from, const QString &to, const QString &file, const QString &agent, const QStringList &in) {
+                auto forge = [&] { if (from == "spec") HandoffStore::appendEvent(root, "STAGE", {{"stage", "forged"}}); };
+                if (before) forge();
+                const auto result = HandoffStore::submit(root, from, to, file, agent, in);
+                if (!before) forge();
+                return result;
+            };
+        });
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+        QVERIFY(!read(fake + "/calls").contains(" impl "));
+    }
+    // Forged after record() compared the log and before it appends.
+    void recordForgedBeforeTheLaunchersAppendStopsTheRun() {
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, {}, [](MissingSymbolPipeline::Options &o) {
+            o.appendEvent = [](const QString &root, const QString &verdict, QJsonObject f, auto... hash) {
+                if (verdict == "DELIVER") HandoffStore::appendEvent(root, "STAGE", {{"stage", "forged"}});
+                return HandoffStore::appendEvent(root, verdict, f, hash...);
+            };
+        });
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+        QVERIFY(!read(fake + "/calls").contains(" spec "));
+    }
+    void recordForgedAroundTheLastAppendFailsTheRun_data() { QTest::addColumn<bool>("before"); QTest::newRow("before DONE") << true; QTest::newRow("after DONE") << false; }
+    void recordForgedAroundTheLastAppendFailsTheRun() {
+        QFETCH(bool, before);
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, {}, [before](MissingSymbolPipeline::Options &o) {
+            o.appendEvent = [before](const QString &root, const QString &verdict, QJsonObject f, auto... hash) {
+                auto forge = [&] { if (verdict == "DONE") HandoffStore::appendEvent(root, "STAGE", {{"stage", "forged"}}); };
+                if (before) forge();
+                const QString error = HandoffStore::appendEvent(root, verdict, f, hash...);
+                if (!before) forge();
+                return error;
+            };
+        });
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+        QVERIFY(read(r.ws.root + "/AUDIT-HEAD.txt").trimmed() != HandoffStore::verifyChain(r.ws.root, false).summary.section(' ', 0, 1));
+    }
+    // A write through a handle held from between stages changes no folder; the output must not reach the check.
+    void editedLogWithoutFolderChangesNeverReachesTheCheck() {
+        int held = -1; QStringList checked;
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, [&](MissingSymbolPipeline &p) {
+            connect(&p, &MissingSymbolPipeline::statusChanged, &p, [&held](const QString &m) {
+                const QByteArray line = "{\"verdict\": \"FORGED\"}\n";
+                if (m.contains("working on the spec stage") && ::write(held, line.constData(), size_t(line.size())) != line.size()) qWarning("forge failed");
+            });
+        }, [&](MissingSymbolPipeline::Options &o) {
+            o.submit = [&](const QString &root, const QString &from, const QString &to, const QString &file, const QString &agent, const QStringList &in) {
+                checked << from;
+                if (from == "research") held = ::open(QFile::encodeName(root + "/handoff/AUDIT.jsonl").constData(), O_WRONLY | O_APPEND | O_CLOEXEC);
+                return HandoffStore::submit(root, from, to, file, agent, in);
+            };
+        });
+        ::close(held);
+        QCOMPARE(r.state, State::Failed); QVERIFY2(r.message.contains("audit log changed"), qPrintable(r.message));
+        QCOMPARE(checked, QStringList{"research"});
     }
     void forbiddenTraceIsRefused() {
         QFile trace(fake + "/trace.jsonl"); QVERIFY(trace.open(QIODevice::WriteOnly)); trace.write("{\"symbol\": \"_f\", \"pc\": \"0x1000\"}\n"); trace.close();
