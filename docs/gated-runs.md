@@ -259,9 +259,9 @@ then skipped.
 
 No window manager runs on that server, so `windows` and `first_window` list the viewable children of the root window
 that are larger than 1x1, menus included, with `_NET_WM_NAME`, or without it `WM_NAME`, as `title` and the class of
-`WM_CLASS` as `app_id`. One look at the server, its screenshots included, has 5 s and takes at most 256 windows: over
-that, or when one query fails (an app that grabs the server does that), the look reports nothing and takes no
-screenshot; the next one tries again. X
+`WM_CLASS` as `app_id`. One look at the server has 5 s: over that, or when one query fails (an app that grabs the
+server does that), the look reports nothing and takes no screenshot; the next one tries again. A look asks at most
+256 windows, those not asked before first. X
 gives a later app the window ids of an earlier one; the window list is polled between apps for that reason, but an
 app that opens a window with a reused id between two polls (0.5 s or less) is missed. A window opened while no app
 runs (by a process an earlier app left behind) belongs to no later app; one it opens while another app runs, or so
@@ -279,6 +279,9 @@ Each app may get three screenshots: `first` when its first window appears, `late
 still running, and `marker` the first time its log (or its separate stderr) contains the app's `screenshot_on`, a
 text of 1 to 200 characters on one line, which needs `display.screenshots`. The log is looked at once per poll, so
 the screenshot comes up to 0.5 s after the text, and later still when the app buffers its output.
+`windows` and `windows_late` hold at most 64 entries. `failed_looks` counts the looks at the display that failed
+while the app ran (normally 0, `null` with `display.mode` `none`): when it is not 0, a missing window or screenshot
+may be the display's doing and not the app's.
 `screenshot_on_seen` says whether the text is in the log after the app ended: `true` with a `null` `marker` means it
 was said but no screenshot could be taken, or too late for one. At most 64 MiB of each of the two files are read for it;
 when the text is not found by then, `screenshot_on_seen` is `null` (not known). `windows_late` lists all windows open when the `late`

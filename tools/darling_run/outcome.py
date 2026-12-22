@@ -90,7 +90,7 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     result = {"display": app["display"], "sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
               "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
               "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
-              "windows_late": watch and watch.windows_late,
+              "windows_late": watch and watch.windows_late, "failed_looks": watch.failed_looks if watch else 0,
               "screenshots": watch.screenshots if watch else {"first": None, "late": None, "marker": None}}
     if stderr:
         result["stderr"] = stderr

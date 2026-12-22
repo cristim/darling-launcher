@@ -256,20 +256,48 @@ class WindowTest(Stands):
             self.assertLess(time.monotonic() - began, 2.8)
             self.assertEqual(server._seen, {"0x99"})
 
-    def test_a_look_takes_256_ids_and_no_more(self):
+    def listing(self, server, ids, windows):
+        """server answers from ids, the list as xwininfo gives it, and windows, the ids that are windows."""
         def answer(tool, *args):
             if args[0] == "-root":
-                out = "".join(f"     0x{n:x} (has no name)\n" for n in range(16, 16 + count))
+                out = "".join(f"     {i} (has no name)\n" for i in ids)
+            elif args[1] not in windows:
+                return subprocess.CompletedProcess([], 1, b"", b"No such window")
             else:
                 out = "Width: 5\n Height: 5\n Map State: IsViewable\n" if tool == "xwininfo" else ""
             return subprocess.CompletedProcess([], 0, out.encode(), b"")
 
+        patch = mock.patch.object(server, "_x", answer)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_of_more_than_256_ids_the_newest_are_asked_first_and_the_rest_are_not_gone(self):
+        ids = [hex(n) for n in range(0x100, 0x100 + 300)]
         server = self.server()
-        with mock.patch.object(server, "_x", answer):
-            count = 256
-            self.assertEqual(len(server.windows()), 256)
-            count = 257
-            self.assertIsNone(server.windows())
+        self.listing(server, ids, set(ids))
+        server._seen.update((ids[-1], "0x99"))
+        self.assertEqual(list(server.windows()), ids[:256])
+        self.assertEqual(server._seen, {ids[-1]})
+        self.assertEqual(list(server.windows()), ids[:212] + ids[256:])
+
+    def test_forged_rows_hide_no_window(self):
+        forged = [hex(n) for n in range(0x1000, 0x1000 + 260)]
+        ids, windows = ["0xf0"] + forged, {"0xf0"}  # 0xf0: the window whose title forges them
+        server = self.server()
+        self.listing(server, ids, windows)
+        watch = server.watch_app(self.dir / "a", 60)
+        watch._display.screenshot = lambda path: path
+        ids.append("0xa0")  # listed behind every forged row
+        windows.add("0xa0")
+        watch.tick()
+        self.assertIsNotNone(watch.first_window)
+        for _ in range(3):
+            self.assertEqual(list(server.windows()), ["0xf0", "0xa0"])
+
+    def test_a_row_forged_many_times_counts_once(self):
+        server = self.server()
+        self.listing(server, ["0xdead"] * 300 + ["0xa0"], {"0xa0"})
+        self.assertEqual(list(server.windows()), ["0xa0"])
 
     def test_a_failed_look_takes_no_screenshot_and_the_next_one_does(self):
         self.show("fail")
@@ -282,7 +310,9 @@ class WindowTest(Stands):
                              ({None}, None, False))
             self.assertFalse((self.x / "imports").exists())
             self.show({"0x10": ["IsViewable", 5, 5, "one"]})
+            self.assertEqual(watch.failed_looks, 2)  # that of watch_app and one tick
             watch.tick()
+            self.assertEqual(watch.failed_looks, 2)
             self.assertNotIn(None, watch.screenshots.values())
             self.assertEqual(watch.windows_late[0]["title"], "one")
 

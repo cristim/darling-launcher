@@ -20,7 +20,8 @@ FIRST_NUMBER, NUMBERS = 200, 50
 START_TIMEOUT = 10.0
 CALL_TIMEOUT = 15.0
 LOOK_TIMEOUT = 5.0  # for all queries of one look at the X server, and the screenshots that follow it
-MAX_WINDOWS = 256
+MAX_IDS = 256  # asked in one look
+MAX_LISTED = 64  # windows in an app's result
 # What xwininfo and xprop say of a window that is not there (any more).
 GONE = re.compile(rb"No such window|Bad ?Window|Bad ?Drawable")
 MAX_LOOK = 1 << 20  # of a log, per look for an app's text
@@ -203,6 +204,7 @@ class XvfbDisplay(_Display):
         self.display = self.authority = self._number = self._auth_dir = None
         self._earlier = set()  # the running watch's
         self._deadline = 0  # of the last look
+        self._answers = {}  # listed id: whether it was a window when last asked
 
     def __enter__(self):
         log_path = self.log_dir / "xvfb.log"
@@ -250,26 +252,34 @@ class XvfbDisplay(_Display):
 
     def windows(self):
         """{X id: {"title", "app_id"}} of the root's viewable children, menus too. No window manager runs, so these
-        are the apps' own windows. None when a query failed, or for more ids or more time than a look may take."""
+        are the apps' own windows. None when a query failed or the look took too long. Of more than MAX_IDS ids only
+        that many are asked."""
         self._deadline = time.monotonic() + LOOK_TIMEOUT
         listed = self._x("xwininfo", "-root", "-children")
         if listed is None or listed.returncode:
             return None
         text = listed.stdout.decode("utf-8", "replace")
         root = re.search(r"Window id: (0x[0-9a-f]+)", text)
-        found, existing = {}, set()
+        found = {}
         # Only ids are taken from the list: a title may hold a newline and so forge a row.
         # A forged id 0 would make xwininfo wait for a click.
-        ids = [i for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", text) if int(i, 16) and not (root and i == root[1])]
-        if len(ids) > MAX_WINDOWS:
-            return None
+        ids = [i for i in dict.fromkeys(re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", text))
+               if int(i, 16) and not (root and i == root[1])]
+        self._answers = {i: self._answers[i] for i in ids if i in self._answers}
+        # The list is newest first, and a title can forge rows anywhere in it. So ids never asked go first, then the
+        # windows, and last the ids that were no window.
+        rank = {None: 0, True: 1, False: 2}
+        asked = set(sorted(ids, key=lambda i: rank[self._answers.get(i)])[:MAX_IDS])
         for ident in ids:
+            if ident not in asked:
+                continue
             about = self._x("xwininfo", "-id", ident)
             if about is None or about.returncode:
                 if about and GONE.search(about.stderr):
+                    self._answers[ident] = False
                     continue
                 return None
-            existing.add(ident)
+            self._answers[ident] = True
             # The title comes first in this output, so the last match is the server's own field.
             fields = dict(re.findall(r"(?m)^\s*(Width|Height|Map State): (\w+)", about.stdout.decode("utf-8", "replace")))
             if fields.get("Map State") != "IsViewable" or int(fields["Width"]) * int(fields["Height"]) <= 1:
@@ -278,15 +288,16 @@ class XvfbDisplay(_Display):
             named = self._x("xprop", "-id", ident, "-notype", *as_bytes, "_NET_WM_NAME", "WM_NAME", "WM_CLASS")
             if named is None or named.returncode:
                 if named and GONE.search(named.stderr):
-                    existing.discard(ident)
+                    self._answers[ident] = False
                     continue
                 return None
             said = named.stdout.decode("utf-8", "replace")
             kind = re.search(r'(?m)^WM_CLASS = "(?:\\.|[^"\\])*", "((?:\\.|[^"\\])*)"', said)
             found[ident] = {"title": clean(_title(said)), "app_id": clean(_unescape(kind[1])) if kind else ""}
-        # X gives a later client the ids of an earlier one, so an id that is gone is nobody's.
-        self._seen &= existing
-        self._earlier &= existing
+        # X gives a later client the ids of an earlier one, so an id that is gone is nobody's. One not asked is not gone.
+        there = {i for i in ids if i not in asked or self._answers[i]}
+        self._seen &= there
+        self._earlier &= there
         return found
 
     def look_between(self, still_idle):
@@ -304,6 +315,7 @@ class XvfbDisplay(_Display):
         failed = self.windows() is None
         watch = super().watch_app(*args, **more)
         watch.skip_tick = failed  # one failed look has been waited out already
+        watch.failed_looks = int(failed)
         self._earlier = watch._earlier
         return watch
 
@@ -369,6 +381,7 @@ class AppWatch:
         self.windows = []
         self.windows_late = None  # all open when the late screenshot was due
         self.screenshots = {"first": None, "late": None, "marker": None}
+        self.failed_looks = 0
         self.logs, self.marker_seen = logs, False
         self._tried_late = self.skip_tick = False
 
@@ -377,20 +390,22 @@ class AppWatch:
             self.skip_tick = False
             return
         current = self._display.windows()
-        if current is None and self._display.shots_need_windows:
-            return
+        if current is None:
+            self.failed_looks += 1
+            if self._display.shots_need_windows:
+                return
         for key, window in (current or {}).items():
             if key in self._earlier:
                 continue
             self._display._seen.add(key)
-            if window not in self.windows and len(self.windows) < MAX_WINDOWS:
+            if window not in self.windows and len(self.windows) < MAX_LISTED:
                 self.windows.append(window)
             if self.first_window is None:
                 self.first_window = {"epoch": int(time.time()), **window}
                 self.screenshots["first"] = self._display.screenshot(self._prefix + ".first.png")
         if not self._tried_late and time.monotonic() >= self._late_at:
             self._tried_late = True
-            self.windows_late = None if current is None else list(current.values())[:MAX_WINDOWS]
+            self.windows_late = None if current is None else list(current.values())[:MAX_LISTED]
             self.screenshots["late"] = self._display.screenshot(self._prefix + ".late.png")
         if not self.marker_seen and any(log.look() for log in self.logs):
             self.marker_seen = True

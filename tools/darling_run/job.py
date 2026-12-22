@@ -319,7 +319,7 @@ class Job:
                                                  watches.get(app["id"]), self.req["collect_missing"],
                                                  outcome.changed_files(app, roots)))
                 if not displays:
-                    result["display"] = None  # display.mode none: the engine gave it none
+                    result["display"] = result["failed_looks"] = None  # display.mode none: the engine gave it none
         if timed_out:
             self._abandon(index, "not reached: overall timeout", "partial")
         return not timed_out

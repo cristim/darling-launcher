@@ -151,14 +151,15 @@ class DisplayTest(unittest.TestCase):
             with mock.patch.object(display, "windows", lambda: None):
                 failed.tick()
             self.assertEqual((failed.windows_late, failed.screenshots["late"]), (None, str(self.dir / "c.late.png")))
+            self.assertEqual((failed.failed_looks, watch.failed_looks), (1, 0))
             self.assertIsNone(display.watch_app(self.dir / "d", 60).windows_late)
 
-    def test_the_window_lists_hold_256(self):
+    def test_the_window_lists_hold_64(self):
         many = {n: {"title": str(n), "app_id": "x"} for n in range(300)}
         with HeadlessDisplay(self.dir, "8x8") as display, mock.patch.object(display, "windows", lambda: many):
             watch = display.watch_app(self.dir / "a", 0)
             watch.tick()
-        self.assertEqual((len(watch.windows), len(watch.windows_late)), (256, 256))
+        self.assertEqual((len(watch.windows), len(watch.windows_late)), (64, 64))
 
     def test_clear_reasons(self):
         with mock.patch.dict(os.environ, {"PATH": str(self.dir)}):

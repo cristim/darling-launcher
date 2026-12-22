@@ -46,7 +46,7 @@ class JobDisplayTest(test_job.Fixture):
         self.assertEqual([Path(p).name for p in shots], ["screen.first.png", "screen.late.png"])
         self.assertTrue(all(Path(p).is_file() for p in shots))
         self.assertEqual((app["screenshots"]["marker"], app["windows_late"][0]["title"], app["display"]), (None, "Calc", "wayland"))
-        self.assertEqual(Path(app["log"]).read_text(), "wayland-1 wayland\n")
+        self.assertEqual((app["failed_looks"], Path(app["log"]).read_text()), (0, "wayland-1 wayland\n"))
 
     def test_compositor_that_does_not_start_or_dies_is_invalid(self):
         with patch.dict(os.environ, {"FAKE_SWAY_FAIL": "1"}):
@@ -75,7 +75,7 @@ class JobDisplayTest(test_job.Fixture):
         run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
         self.addCleanup(os.close, fd)
         app = job.Job(self.config, run, os.environ).run()["arms"][0]["apps"][0]
-        self.assertEqual((app["status"], app["display"]), ("exited", None))
+        self.assertEqual((app["status"], app["display"], app["failed_looks"]), ("exited", None, None))
 
 
 class JobX11Test(test_job.Fixture):

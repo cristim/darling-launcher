@@ -38,7 +38,7 @@ class OutcomeTest(unittest.TestCase):
             reader.look()
             log.write_text("now")  # a fresh reader would find it
             watch = types.SimpleNamespace(logs=[reader], marker_seen=False, first_window=None, windows=[],
-                                          windows_late=None, screenshots={})
+                                          windows_late=None, screenshots={}, failed_looks=0)
             app = {"id": "a", "exe": str(log), "separate_stderr": False, "sha256": None, "display": "x11",
                    "screenshot_on": "now"}
             arm = {"expect": {}, "expect_loaded": {"a": []}, "prepend": {"framework": [], "library": [], "insert": []}}
