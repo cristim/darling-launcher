@@ -20,6 +20,7 @@ public:
     bool isRunning() const { return running; }
 signals:
     void runningChanged(bool running);
+    void judged(bool verified);
 private:
     enum Answer { Open, Yes, No };
     // Shared with the thread that verifies.

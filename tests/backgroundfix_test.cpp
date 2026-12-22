@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "fixverifypanel.h"
 #include "nightlyruntime.h"
 #include "troubleshooting.h"
 #include <QCheckBox>
@@ -231,6 +232,19 @@ private slots:
         const QString result = dialog.findChild<QTextEdit *>("fixResult")->toPlainText();
         QVERIFY2(result.contains("darlinghq/fixture at " + pinned), qPrintable(result));
         QVERIFY2(dialog.findChild<QPushButton *>("startFixVerify")->isEnabled(), qPrintable(dialog.findChild<QLabel *>("fixVerifyStatus")->text()));
+        // A PR is offered only while the last verification stands.
+        auto *panel = dialog.findChild<FixVerifyPanel *>();
+        auto *offer = dialog.findChild<QPushButton *>("offerDraftPr");
+        QVERIFY(!offer->isEnabled());
+        emit panel->judged(false);
+        QVERIFY(!offer->isEnabled());
+        emit panel->judged(true);
+        QVERIFY(offer->isEnabled());
+        offer->click();
+        auto *pr = dialog.findChild<QDialog *>("draftPrDialog");
+        QVERIFY(pr && pr->findChild<QLineEdit *>("draftPrTitle")->text().startsWith("fixture: repair") && !pr->findChild<QPushButton *>("submitDraftPr")->isEnabled());
+        emit panel->runningChanged(true);
+        QVERIFY(!offer->isEnabled());
         QVERIFY(!QFileInfo::exists(job->workspace() + "/source/later.txt"));
         QFile asked(job->workspace() + "/ASKED");
         QVERIFY(asked.open(QIODevice::ReadOnly));

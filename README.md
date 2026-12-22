@@ -254,10 +254,11 @@ existing issues and PRs are searched, and the agent then works in a new folder u
 reach only its model service. A run that was cancelled, timed out or ran out of memory
 says so and yields no patch. For an app on an installed nightly with a component tree
 (`~/.darling-launcher/component-trees/<nightly id>/component-tree.json`), the copy starts
-at the commit the nightly was built from and the agent is told to change existing files
-only; otherwise it starts at the newest commit and the confirmation says why the result
-cannot be verified. The patch is taken without running git in that folder, saved
-under `fixes/` and shown with what was left out or needs a look. No PR is offered.
+at the commit the nightly was built from; otherwise it starts at the newest commit. When the
+app also failed on a missing symbol, the agent is told to change existing files only, so that
+the patch can be verified. In all other cases the confirmation says why it cannot be. The patch
+is taken without running git in that folder, saved under `fixes/` and shown with what was left
+out or needs a look. Where bubblewrap cannot sandbox, the choices are disabled and say why.
 
 **Verify in this prefix** checks a patch for a missing symbol, for an app on an installed nightly
 with a component tree (below). The app is started as it is and has to fail as reported. The library
@@ -265,8 +266,15 @@ is then built without and with the patch, in a sandbox. After you agree, the app
 with each, alternating; the libraries are handed to that one process and nothing is installed. The
 patch counts as verified only if every run without it fails as reported and every run with it exits
 normally or is still running when its time is up. An app that hangs also passes, so look at it
-yourself. The patched library is not sandboxed: it runs with your rights.  Where bubblewrap cannot sandbox, the choices are disabled
-and say why. The popup detects installed Claude, Codex and OpenCode CLIs;
+yourself. The patched library is not sandboxed: it runs with your rights.
+
+**Draft PR…** is offered only for a verified patch. The first button makes the commit in a private
+clone, searches existing issues and PRs again and shows everything that would be sent, including your
+git name and address. Only the second button pushes one new branch to your own fork and opens a
+**draft** PR that says an AI agent wrote the patch and what was tested. The launcher never creates a
+fork, marks a PR ready or merges one.
+
+**Start an agent yourself:** the popup detects installed Claude, Codex and OpenCode CLIs;
 after you approve the displayed data, **Start selected agent** creates an independent
 workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a
 terminal. No Apple payloads are attached. Tools keep their configured authentication and

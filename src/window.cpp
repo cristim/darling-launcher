@@ -7,6 +7,7 @@
 #include <memory>
 #include "mountdialog.h"
 #include "appbrowser.h"
+#include "prdialog.h"
 #include "prefixdialog.h"
 #include "fixverifypanel.h"
 #include "nightlyruntime.h"
@@ -1188,6 +1189,7 @@ void Window::closeEvent(QCloseEvent *event) {
         for (auto *process : dialog->findChildren<QProcess *>()) if (process->state() != QProcess::NotRunning) { statusBar()->showMessage("Wait for the approved issue submission to finish before closing."); event->ignore(); return; }
     for (auto *job : findChildren<BackgroundFix *>()) if (job->isRunning()) { statusBar()->showMessage("A source-fix agent is running. Finish it or use Settings → Stop background agents before closing."); event->ignore(); return; }
     for (auto *panel : findChildren<FixVerifyPanel *>()) if (panel->isRunning()) { statusBar()->showMessage("A fix is being verified. Finish or stop it before closing."); event->ignore(); return; }
+    for (auto *pr : findChildren<DraftPrDialog *>()) if (pr->isBusy()) { statusBar()->showMessage("A draft PR is being prepared or sent. Wait until it is finished."); event->ignore(); return; }
     if (prefixInit && prefixInit->isRunning()) { prefixInit->cancel(); statusBar()->showMessage("Cancelling the prefix initialization; close again once it has finished."); event->ignore(); return; }
     if (importRunning) { statusBar()->showMessage("Finish the current import and catalog update before closing the launcher."); event->ignore(); return; }
     if (mountDialog && mountDialog->isMounting()) {

@@ -4,6 +4,8 @@
 #include "componenttree.h"
 #include "fixverifypanel.h"
 #include "log.h"
+#include "nightlyruntime.h"
+#include "prdialog.h"
 #include "prsubmit.h"
 #include <QDialog>
 #include <QFutureWatcher>
@@ -173,6 +175,17 @@ void BackgroundFix::show(const AgentHarvest::Result &result, const QString &save
     dialog->panel = new FixVerifyPanel(options, off); layout->addWidget(dialog->panel);
     auto *close = new QPushButton("Close"); layout->addWidget(close); QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
     QObject::connect(dialog->panel, &FixVerifyPanel::runningChanged, close, &QWidget::setDisabled);
+    auto *offer = new QPushButton("Draft PR…"); offer->setObjectName("offerDraftPr"); offer->setEnabled(false);
+    offer->setToolTip("Only a verified patch can become a PR."); layout->insertWidget(layout->indexOf(close), offer);
+    QObject::connect(dialog->panel, &FixVerifyPanel::runningChanged, offer, [offer] { offer->setEnabled(false); });
+    QObject::connect(dialog->panel, &FixVerifyPanel::judged, offer, &QWidget::setEnabled);
+    const QString symbol = options.failure.symbol, library = options.failure.expectedIn, runs = QString::number(FixVerdict::kRuns);
+    const PrSubmission::Request pr{request.repo, "fix/" + result.tree.left(12), proposal.value("title").toString(), proposal.value("body").toString(), result, source.base,
+        {result.tree, "This patch was written by an AI agent (" + request.agent + ") and tested by darling-launcher on " + NightlyRuntime::id(options.launcher)
+            + ".\n\nAn app failed to start because `" + symbol + "` is missing in `" + library + "`. The library was built from " + source.base + " without and with this patch, and the app was started "
+            + runs + " times with each. Without the patch it failed the same way every time. With it, that failure never came back: the app exited normally or was still running when its time was up. "
+              "Nothing else was tested."}};
+    QObject::connect(offer, &QPushButton::clicked, dialog, [dialog, pr, symbol, library] { (new DraftPrDialog(pr, PrSearch::terms(symbol, {library}), dialog))->open(); });
     dialog->show();
 }
 void BackgroundFix::stop() {

@@ -89,4 +89,5 @@ void FixVerifyPanel::done(const FixVerify::Result &result) {
     status->setText(said);
     LauncherLog::writeChecked("agent", said);
     setRunning(false);
+    emit judged(result.verified);
 }
