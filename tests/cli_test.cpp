@@ -288,7 +288,7 @@ private slots:
         QTest::newRow("langid-failure") << QStringList{"--headless", "langid-import", "--volume", "missing", "--prefix", "missing"} << 1 << QByteArray();
         QTest::newRow("dyld-cache-usage") << QStringList{"--headless", "dyld-cache"} << 2 << QByteArray("usage error: missing verb");
         QTest::newRow("nightly-usage") << QStringList{"--headless", "nightly"} << 2 << QByteArray("usage: darling-launcher nightly list");
-        QTest::newRow("deps-usage") << QStringList{"--headless", "deps"} << 2 << QByteArray("usage error: the only verb is check");
+        QTest::newRow("deps-usage") << QStringList{"--headless", "deps"} << 2 << QByteArray("usage error: the verbs are check and import");
     }
     void textCommands() {
         QFETCH(QStringList, arguments); QFETCH(int, code); QFETCH(QByteArray, message); QTemporaryDir home; QVERIFY(home.isValid());

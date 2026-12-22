@@ -354,6 +354,7 @@ private slots:
         QCOMPARE(run(base + QStringList{"--log", s.log}), 0); QVERIFY(out.contains("does not mean the app works"));
         QCOMPARE(run(base), 2); // no --log
         QCOMPARE(run({"import"}), 2);
+        QCOMPARE(run(base + QStringList{"--log", s.log, "--agree", "data:langid"}), 2); // check agrees to nothing
         QCOMPARE(run(base + QStringList{"--log", s.log, "--prefix", s.prefix}), 2);
         QCOMPARE(run({"--help"}), 0); QVERIFY(out.startsWith("usage: darling-launcher deps check") && out.contains("does not mean the app works"));
     }
