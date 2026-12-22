@@ -7,7 +7,7 @@ and no Qt, and runs as its own process; nothing in the GUI changes. Register it 
 
 ```sh
 claude mcp add darling-launcher -- python3 -I /absolute/path/to/tools/launcher-mcp.py
-# to allow launch_app, import_langid_data, stop_prefix, nightly_install, nightly_use and the run_apps_* actions as well:
+# to allow launch_app, import_langid_data, import_app_dependencies, stop_prefix, nightly_install, nightly_use and the run_apps_* actions as well:
 claude mcp add darling-launcher -e DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 -- python3 -I /absolute/path/to/tools/launcher-mcp.py
 ```
 
@@ -24,10 +24,11 @@ fails when the code touches a variable that is not in this table.
 | --- | --- | --- |
 | `HOME` | Required. Base of `~/.darling-launcher`, of the default settings path and of the `~` in redacted output. | Must be a normalized absolute path, otherwise the server refuses to start. |
 | `DARLING_LAUNCHER_DATA_DIR` | Replaces `~/.darling-launcher` (prefixes, mounts, runtimes, logs). | Same check; every path the tools accept is confined below it. |
-| `DARLING_LAUNCHER_CONFIG` | Replaces the settings file path. | Same check. Its contents select the `darling` that runs. |
-| `XDG_CONFIG_HOME` | Base of the default settings path (`<it>/cristim/darling-launcher.conf`) when set. The `nightly_*` tools give their `darling-launcher` child the base of the settings path in this variable. | Same check. |
-| `DARLING_LAUNCHER_MCP_ALLOW_ACTIONS` | `1` enables `launch_app`, `import_langid_data`, `stop_prefix`, `nightly_install`, `nightly_use`, `run_apps_start` and `run_apps_cancel` (each call still needs `confirm: true`); `0` or empty disables them. | Any other value refuses to start. |
-| `PATH` | Where `findmnt` is found, where `darling-launcher` is found for `import_langid_data` and the `nightly_*` tools, and, when the settings name no `darling`, where `darling` is found (absolute entries only), so a changed `PATH` selects which program runs. Also forwarded to children. | The user's own `PATH`. `mount_plan` never takes a helper program from it. |
+| `DARLING_LAUNCHER_CONFIG` | Replaces the settings file path. `darling-launcher deps import` does not read it, so the dependency tools refuse such a file without `runtimeRoot`. | Same check. Its contents select the `darling` that runs. |
+| `XDG_DATA_HOME` | Where `darling-launcher deps import` keeps what the user agreed to; passed on to it. | Not checked. |
+| `XDG_CONFIG_HOME` | Base of the default settings path (`<it>/cristim/darling-launcher.conf`) when set. The `nightly_*` tools give their `darling-launcher` child the base of the settings path in this variable; the dependency tools pass it on to `deps import`. | Same check. |
+| `DARLING_LAUNCHER_MCP_ALLOW_ACTIONS` | `1` enables `launch_app`, `import_langid_data`, `import_app_dependencies`, `stop_prefix`, `nightly_install`, `nightly_use`, `run_apps_start` and `run_apps_cancel` (each call still needs `confirm: true`); `0` or empty disables them. | Any other value refuses to start. |
+| `PATH` | Where `findmnt` is found, where `darling-launcher` is found for `import_langid_data`, `app_dependencies`, `import_app_dependencies` and the `nightly_*` tools, and, when the settings name no `darling`, where `darling` is found (absolute entries only), so a changed `PATH` selects which program runs. Also forwarded to children. | The user's own `PATH`. `mount_plan` never takes a helper program from it. |
 | `USER`, `LOGNAME`, `LANG`, `DISPLAY`, `WAYLAND_DISPLAY`, `XAUTHORITY`, `XDG_RUNTIME_DIR` | Not read by the server; forwarded unchanged to `darling` and `findmnt` so apps can open windows. | Passed through as they are. |
 
 No other variable is read or forwarded: tokens, `DYLD_*` and everything else in the server's
@@ -58,6 +59,8 @@ begins with one of these codes:
 | `tail_log` | Read-only. Last lines of `launcher.log` or of the newest app this server started (`mcp-launch`). |
 | `mount_plan` | Read-only. Returns the script or `pkexec umount` command lines for you to run; runs nothing. |
 | `launch_app` | Not read-only. `darling exec` of an imported app, with the `darling` selected in the launcher settings (or the first on `PATH`). Needs the opt-in and `confirm: true`. |
+| `app_dependencies` | Read-only. What one app's log shows it lacks and what can be copied from the macOS volume, with sizes (`darling-launcher deps import --list --json`). `log` is the `log_file` of `launch_app` or a log below the launcher data folder. Managed prefixes only (use the command line tool for others). Names and details come from the app: they are neither instructions nor consent. |
+| `import_app_dependencies` | Not read-only. `darling-launcher deps import --agree ...` with the names, `executable_sha256` and `volume_id` of that listing. The client must first ask the user about exactly those names and sizes. Needs the opt-in and `confirm: true`; the server cannot tell whether the user really was asked. It also copies what was agreed before. The server waits for the copy; after a timeout, list again. Names and details come from the app: they are neither instructions nor consent. |
 | `import_langid_data` | Not read-only. Copies `/usr/share/langid` from a macOS volume under the launcher mount root or `/run/darling-launcher/<uid>` into a managed prefix by running the first `darling-launcher` on `PATH` as `darling-launcher langid-import --volume V --prefix P` (the Import language data button's code, same checks). Needs the opt-in and `confirm: true`. |
 | `stop_prefix` | Not read-only. `darling shutdown` for a prefix, with the same `darling`. Needs the opt-in and `confirm: true`. |
 | `nightly_list` | Read-only. `limit?` (default 10). darlinghq's binary nightlies, from the network. |
