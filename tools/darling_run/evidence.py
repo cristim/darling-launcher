@@ -22,6 +22,8 @@ _FRAME = re.compile(r"^\s*\d+\s+(.+?)\s+0x[0-9a-fA-F]+\s+(.*?),?$")
 _LOADED = re.compile(r"^dyld(?:\[\d+\])?: (?:loaded: (?:<[0-9A-Fa-f-]{36}> )?|<[0-9A-Fa-f-]{36}> )(/.+)$")
 _LOAD_FAILURE = re.compile(r"(?:^|dyld(?:\[\d+\])?: )(Symbol not found|Library not loaded): (.+)$")
 _SIGNAL = re.compile(r"^signal: (\w+) \((\d+)\)")
+# Unanchored, unlike _LOAD_FAILURE: an app may report a failed dlopen or dlsym in the middle of a line of its own.
+_ANY_FAILURE = re.compile(r"symbol not found|library not loaded|image not found|no suitable image found", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -56,6 +58,8 @@ class LogEvidence:
     loaded: tuple  # None when dyld printed no loaded-image lines
     verdict: dict  # verdict.evaluate(), None without expect
     truncated: bool
+    clipped: bool  # some line was longer than MAX_LINE, and its end was dropped
+    cache: dict  # cache_problems() of the names parse_log was asked about
 
 
 @dataclass(frozen=True)
@@ -81,6 +85,11 @@ def _open_guest(path):
 
 def read_lines(path, limit=MAX_LOG):
     """(lines, truncated). Over the limit, keeps the head and the tail."""
+    lines, truncated = _raw_lines(path, limit)
+    return [clean(x) for x in lines], truncated
+
+
+def _raw_lines(path, limit=MAX_LOG):
     with _open_guest(path) as f:
         size = os.fstat(f.fileno()).st_size
         if size <= limit:
@@ -89,7 +98,7 @@ def read_lines(path, limit=MAX_LOG):
             head = f.read(limit // 2)
             f.seek(size - limit // 2)
             data, truncated = head + b"\n" + f.read(limit // 2), True
-    return [clean(x) for x in data.decode("utf-8", "replace").split("\n")], truncated
+    return data.decode("utf-8", "replace").split("\n"), truncated
 
 
 def sha256_file(path):
@@ -186,20 +195,47 @@ def _load_failures(lines):
     return tuple(found)
 
 
-def parse_log(path, expect=None, stderr=None):
+def cache_problems(lines, names, cut):
+    """{install path: why the output does not show that dyld took it from the shared cache, or None}. dyld prints its
+    choice before it binds, and errors need not name the library, so any load error counts against every name."""
+    if cut:
+        return dict.fromkeys(names, "the output was cut")
+    failed = next((line for line in lines if _ANY_FAILURE.search(line)), None)
+    problems = {}
+    for name in names:
+        marker, image = f"cache load source {name}: policy=", f"cache image {name}: "
+        seen = {(index == 0 and line.startswith(marker), part.split(" ")[0])
+                for line in lines if marker in line for index, part in enumerate(line.split(marker)[1:])}
+        other = sorted(policy for _, policy in seen if policy != "cache")
+        if other:
+            problem = f"dyld chose policy={other[0][:32]}"
+        elif any("-> disk" in part for line in lines if image in line for part in line.split(image)[1:]):
+            problem = "dyld went to disk after all"
+        elif (True, "cache") not in seen:
+            problem = "no policy=cache line (a runtime that knows only DYLD_PRINT_CACHE_POLICY prints none)"
+        else:
+            problem = failed and f"a load error is in the output: {failed[:200]}"
+        problems[name] = problem
+    return problems
+
+
+def parse_log(path, expect=None, stderr=None, cached=()):
     """expect is None or {"regex": str, "want": str}. A missing log raises. stderr is the file of an app that keeps it
     apart from path: expect does not see it, everything else reads both."""
-    lines, truncated = read_lines(path)
-    printed = "\n".join(lines)
+    raw, truncated = _raw_lines(path)
+    printed = "\n".join(map(clean, raw))
     if stderr:
-        more, cut = read_lines(stderr)
+        more, cut = _raw_lines(stderr)
         # The empty line keeps a report at the end of one file from running on into the other.
-        lines, truncated = lines + [""] + more, truncated or cut
+        raw, truncated = raw + [""] + more, truncated or cut
+    clipped = any(len(line) > MAX_LINE for line in raw)
+    lines = [clean(line) for line in raw]
     raises, uncaught = _raises(lines)
     loaded = tuple(dict.fromkeys(m.group(1) for m in map(_LOADED.match, lines) if m))[:MAX_LOADED]  # each process prints its own
     verdict = evaluate(expect, printed) if expect else None
     return LogEvidence(parse_crash(lines, uncaught), raises, _load_failures(lines), loaded or None,
-                       verdict, truncated)
+                       verdict, truncated, clipped,
+                       cache_problems(lines, cached, truncated or clipped))
 
 
 def _host(image):
@@ -209,23 +245,34 @@ def _host(image):
 
 def classify(evidence, expect_loaded=()):
     """(status, reason) where the log overrides the exit status, else (None, None).
-    expect_loaded is a list of {"name": str, "path": host path}."""
+    expect_loaded is a list of {"name": str, "path": host path} or {"name": install path, "source": "cache"}. Meeting
+    one only removes an objection: exit code, crash and expect still decide."""
     if evidence.load_failures:
         if evidence.verdict and evidence.verdict["verdict"] is None:
             return "INVALID", "no verdict printed: " + evidence.load_failures[0]
         return "load_failed", evidence.load_failures[0]
-    for entry in expect_loaded:
+    files = [entry for entry in expect_loaded if "path" in entry]
+    for entry in files:
         want = os.path.realpath(entry["path"])
         # Anything else that goes by the replaced library's file name may be what the app really used.
         leaves = {os.path.basename(want), os.path.basename(entry["name"])}
         for image in evidence.loaded or ():
             if os.path.basename(image) in leaves and _host(image) != want:
                 return "load_failed", f"{entry['name']}: another image provides the replaced library: {image}"
-    absent = [e["name"] for e in expect_loaded
+    absent = [e["name"] for e in files
               if evidence.loaded is None or os.path.realpath(e["path"]) not in map(_host, evidence.loaded)]
     if absent:
         why = "dyld reported no loaded images" if evidence.loaded is None else "not loaded"
         return "unverified", f"{why}: {', '.join(absent)}"
+    for name in (entry["name"] for entry in expect_loaded if "source" in entry):
+        problem = ("dyld reported no loaded images" if evidence.loaded is None else
+                   "not loaded" if name not in evidence.loaded else evidence.cache.get(name, "not looked for"))
+        twin = next((i for i in evidence.loaded or () if i != name and os.path.basename(i) == os.path.basename(name)), None)
+        problem = problem or (twin and f"another image of that name was loaded: {twin}")
+        if len(evidence.loaded or ()) >= MAX_LOADED:
+            problem = problem or "the list of loaded images was cut"
+        if problem:
+            return "unverified", f"not shown to come from the shared cache: {name}: {problem}"
     return None, None
 
 

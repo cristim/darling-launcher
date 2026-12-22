@@ -66,6 +66,17 @@ class RequestTest(unittest.TestCase):
         self.assertTrue(self.check(app={"separate_stderr": True})["apps"][0]["separate_stderr"])
         self.refused("separate_stderr must be true or false", app={"separate_stderr": "yes"})
 
+    def test_cache_expectations_name_a_full_install_path(self):
+        entry = {"name": "/usr/lib/libv.dylib", "source": "cache"}
+        got = self.check(app={"expect_loaded": [entry]}, env={"DARLING_DYLD_POLICY_LOG": "1"})["arms"][0]
+        self.assertEqual((got["expect_loaded"]["a"], got["env"]), ([entry], {"DARLING_DYLD_POLICY_LOG": "1"}))
+        for pattern, item in (("absolute install path", {**entry, "name": "libv.dylib"}),
+                              ("absolute install path", {**entry, "name": "/usr/lib/../lib/libv.dylib"}),
+                              ("source must be one of", {**entry, "source": "disk"}),
+                              ("either path or source", {**entry, "path": "/a"}),
+                              ("either path or source", {"name": "a"})):
+            self.refused(pattern, app={"expect_loaded": [item]})
+
     def test_env_expect_prepend_per_arm(self):
         lib, over = self.top + "/over/lib", self.top + "/over"
         regex = r"RESULT (\w+)"

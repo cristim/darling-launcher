@@ -67,7 +67,7 @@ Also accepted: `env` (top level and per arm: the split-cache directory and polic
 `DYLD_LIBRARY_PATH` and inserted libraries only through `prepend`; the fallback paths may also
 name guest directories such as `/System/Library/Frameworks`), `expect.rc` (the exit code that
 counts, default 0), `expect_loaded`
-(`[{name, path}]`, per app and per arm), `session` (`shared`, the default, or `per_app`) and
+(`[{name, path}]` or `[{name, source: "cache"}]`, per app and per arm), `session` (`shared`, the default, or `per_app`) and
 `display` (`{"mode": "headless" | "none", "size": "1280x720", "screenshots": true}`; headless
 needs `sway`, `swaymsg` and `grim`).
 
@@ -75,6 +75,27 @@ An app's stdout and stderr share one log. With `"separate_stderr": true` on the 
 a second file, `stderr`, beside it, so that output which is compared byte for byte is not interleaved
 with dyld's messages. `expect` then reads stdout only (`context` too); crash, missing-library and
 loaded-image evidence reads both files, and `log_truncated` says that either was cut.
+
+`{"name": "/System/Library/Frameworks/Accelerate.framework/Versions/A/Frameworks/vImage.framework/Versions/A/vImage",
+"source": "cache"}` in `expect_loaded` requires that dyld took a library from the shared cache.
+`name` is the full install path; nothing else is accepted. The run sets `DARLING_DYLD_POLICY_LOG=1`
+and `DYLD_PRINT_LIBRARIES=1` itself (a request may also set the former without such an entry).
+The app is `unverified` unless all of these hold: there is a line `cache load source <name>:
+policy=cache ...`, none for `<name>` with another policy and no `cache image <name>: ... -> disk`
+line; the path is in dyld's list of loaded images and no other image of that file name is; the
+output has no `symbol not found`, `library not loaded`, `image not found` or `no suitable image
+found` (any case, anywhere in a line); and nothing was cut, neither a log nor a line longer than
+4096 characters (`log_clipped`). Because such errors need not name the library, any of them counts
+against every cache entry, so a failed optional `dlopen` of something unrelated also gives
+`unverified`. A runtime whose dyld knows only `DYLD_PRINT_CACHE_POLICY` prints no policy lines,
+so the result there is `unverified` unless the request sets that variable; the run never does.
+A run that loaded 4000 or more different images counts as cut, too.
+
+This is necessary evidence only: it shows which source dyld chose and that no load error was
+reported, not that a given call was served from the cache, and the exit code, a crash and `expect`
+still decide the result. It does not show that a `prepend` override was loaded. The app writes
+the same output and can forge every such line, so this guards against mistakes, not against a
+hostile app.
 
 Results:
 
@@ -85,8 +106,8 @@ Results:
 - App status: `passed` or `unmet` (with `expect`), `exited`, `crashed`, `load_failed` (a symbol
   or library was missing, or another image with the file name of an `expect_loaded` entry's
   `name` or `path` was loaded, so set `name` to the file name of the library being replaced),
-  `unverified` (an expected library was not seen loaded, or an arm with `prepend` has no
-  `expect_loaded`) or `INVALID` (with `invalid_reason`: never ran, or nothing can be concluded).
+  `unverified` (an expected library was not seen loaded or not shown to come from the cache, or an arm with
+  `prepend` has no `expect_loaded` path) or `INVALID` (with `invalid_reason`: never ran, or nothing can be concluded).
   `passed` needs the wanted verdict and the wanted exit code; `expectation_met` is `null` for
   any status other than `passed` and `unmet`.
 - Per app: exit code, times, `verdict` and `context`, crash and `raises`, missing-symbol

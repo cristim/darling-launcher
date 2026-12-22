@@ -166,6 +166,8 @@ class Job:
                 env[name] = paths.host_and_guest(":".join(arm["prepend"][key]))["guest"]
         if arm["expect_loaded"][app["id"]] or any(arm["prepend"].values()):
             env["DYLD_PRINT_LIBRARIES"] = "1"
+        if any("source" in entry for entry in arm["expect_loaded"][app["id"]]):
+            env["DARLING_DYLD_POLICY_LOG"] = "1"
         if self.req["collect_missing"]:
             env["DARLING_DYLD_COLLECT_MISSING"] = paths.guest_path(f"{directory}/apps/{app['id']}/missing")
         if display:

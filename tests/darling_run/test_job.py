@@ -208,6 +208,32 @@ class JobTest(Fixture):
         state = job.Job(self.config, queued.run_dir, os.environ).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "exited", state)
 
+    def test_a_cache_source_is_necessary_evidence_and_never_a_pass_of_its_own(self):
+        lib = "/usr/lib/libv.dylib"
+        expect = {"regex": r"RESULT (\w+)", "want": "PASS"}
+        proof = f'echo "cache load source {lib}: policy=cache allow_list=hit" >&2; echo "dyld: loaded: {lib}" >&2; '
+        extra = {"expect": expect, "separate_stderr": True, "expect_loaded": [{"name": lib, "source": "cache"}]}
+        state = self.job([
+            ("good", proof + 'echo "RESULT PASS|$DARLING_DYLD_POLICY_LOG|$DYLD_PRINT_LIBRARIES" >&2; echo RESULT PASS', extra),
+            ("code", proof + "echo RESULT PASS; exit 3", extra),
+            ("wrong", proof + "echo RESULT FAIL", extra),
+            ("crash", proof + "echo '=== darling crash report v1 ===' >&2; echo RESULT PASS", extra),
+            ("none", "echo RESULT PASS", extra)]).run()
+        got = self.apps_of(state)
+        self.assertEqual({name: app["status"] for name, app in got.items()},
+                         {"good": "passed", "code": "unmet", "wrong": "unmet", "crash": "crashed", "none": "unverified"})
+        self.assertIn("RESULT PASS|1|1", Path(got["good"]["stderr"]).read_text())
+        self.assertIn("no loaded images", got["none"]["reason"])
+
+    def test_a_cache_source_does_not_show_that_a_prepend_was_loaded(self):
+        lib = self.top + "/over/lib/a.dylib"
+        cached = "/usr/lib/libv.dylib"
+        body = f'echo "cache load source {cached}: policy=cache"; echo "dyld: loaded: {cached}"'
+        state = self.job([("a", body, {"expect_loaded": [{"name": cached, "source": "cache"}]})],
+                         arms=[{"name": "x", "prepend": {"insert": [lib]}}]).run()
+        self.assertEqual(self.apps_of(state)["a"]["status"], "unverified")
+        self.assertIn("prepend", self.apps_of(state)["a"]["reason"])
+
 
 class PrefixGateRunTest(Fixture):
     """Gated runs keep the same start lock as launch_app and the launcher."""

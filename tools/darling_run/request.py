@@ -19,7 +19,8 @@ PATH_ENV_NAMES = (SPLIT_DIR, SPLIT_POLICY, "DYLD_FALLBACK_FRAMEWORK_PATH", "DYLD
 # Only through arm prepend, so override_roots and the dangling-symlink check cannot be bypassed.
 PREPEND_ONLY = ("DYLD_FRAMEWORK_PATH", "DYLD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES")
 ENV_NAMES = PATH_ENV_NAMES + ("DYLD_PRINT_CACHE_POLICY", "DARLING_DISABLE_PTRAUTH", "DARLING_OSLOG_STDERR", "DARLING_CRASH_REPORT",
-                              "DARLING_LAUNCHD_STDERR", "DARLING_APPKIT_BACKEND", "OBJC_PRINT_EXCEPTIONS")
+                              "DARLING_LAUNCHD_STDERR", "DARLING_APPKIT_BACKEND", "OBJC_PRINT_EXCEPTIONS",
+                              "DARLING_DYLD_POLICY_LOG")
 ENGINE_OWNED = ("DPREFIX", "DARLING_INSTALL_PREFIX", "DARLING_ROOTLESS", "DARLING_DYLD_COLLECT_MISSING",
                 "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XAUTHORITY", "SWAYSOCK")
 
@@ -71,7 +72,16 @@ def _env(value, label, config):
 def _loaded(value, label):
     loaded = []
     for item in fields.items(value, label, MAX_EXPECT_LOADED):
-        fields.mapping(item, label, ("name", "path"), ("name", "path"))
+        fields.mapping(item, label, ("name", "path", "source"), ("name",))
+        if ("path" in item) == ("source" in item):
+            raise RequestError(f"{label} needs either path or source")
+        if "source" in item:
+            # dyld's policy lines name install paths, and libraries of one file name are not the same library.
+            name = fields.text(item["name"], f"{label}.name")
+            if not name.startswith("/") or os.path.normpath(name) != name:
+                raise RequestError(f"{label}.name must be a normalized absolute install path")
+            loaded.append({"name": name, "source": fields.choice(item["source"], f"{label}.source", ("cache",))})
+            continue
         path = fields.text(item["path"], f"{label}.path")
         if not path.startswith("/") or os.path.normpath(path) != path:
             raise RequestError(f"{label}.path must be a normalized absolute host path")

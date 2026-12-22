@@ -78,6 +78,52 @@ class EvidenceTest(unittest.TestCase):
         with self.assertRaises(OSError):
             evidence.parse_log(out, None, errors)
 
+    def test_cache_source_needs_a_clean_policy_line_a_loaded_image_and_no_load_error(self):
+        lib = "/System/Library/Frameworks/V.framework/Versions/A/V"
+        want = [{"name": lib, "source": "cache"}]
+        line = f"cache load source {lib}: policy=cache allow_list=hit\n"
+        loaded = f"dyld: loaded: {lib}\n"
+
+        def status(text):
+            path = self.dir / "log"
+            path.write_text(text)
+            return evidence.classify(evidence.parse_log(path, cached=[lib]), want)
+
+        self.assertEqual(status(line + loaded), (None, None))
+        other = "cache load source /usr/lib/V: policy=disk allow_list=miss\ndyld: cache image /usr/lib/V: old -> disk\n"
+        self.assertEqual(status(line + loaded + other), (None, None))
+        errors = (
+            f"PROV dlopen failed: dlopen({lib}, 2): Symbol not found: _u\n  Referenced from: /x/usr/lib/a\n",
+            f"x dlopen({lib}, 2): no suitable image found.  Did find:\n",
+            "dlsym(0x1, _f): symbol not found\n",
+            "dlopen(/usr/lib/libz.dylib, 2): Symbol not found: _u\n",
+            "/opt/probe: Symbol not found: _u\n",
+            "optional Library not loaded: /opt/unrelated\n",
+            "  Reason: image not found\n")
+        for why, text in [("load error", line + loaded + error) for error in errors] + [
+                ("no policy=cache line", loaded),
+                ("DYLD_PRINT_CACHE_POLICY", loaded),
+                ("no policy=cache line", loaded + "echoed " + line),
+                ("no policy=cache line", loaded + line.replace(lib, "/other" + lib)),
+                ("policy=disk", line + loaded + line.replace("=cache", "=disk")),
+                ("policy=disk", loaded + "cut" + line.replace("=cache", "=disk")),
+                ("policy=disk", loaded + line.rstrip() + " " + line.replace("=cache", "=disk")),
+                ("went to disk", line + loaded + f"dyld: cache image {lib}: from-darling entry '{lib}' -> disk\n"),
+                ("output was cut", line + loaded + "y" * 5000 + " Symbol not found: _u\n"),
+                ("another image", line + loaded + "dyld: loaded: /opt/V\n"),
+                ("list of loaded images", line + loaded + "".join(f"dyld: loaded: /i/{n}\n" for n in range(evidence.MAX_LOADED))),
+                ("not loaded", line + "dyld: loaded: /usr/lib/other\n"),
+                ("no loaded images", line)]:
+            got = status(text)
+            self.assertEqual(got[0], "unverified", text[:300])
+            self.assertIn(why, got[1], text[:300])
+        self.assertFalse(evidence.parse_log(self.dir / "log").clipped)
+        (self.dir / "log").write_text("y" * 5000 + "\n")
+        self.assertTrue(evidence.parse_log(self.dir / "log").clipped)
+        path = self.dir / "log"
+        path.write_text(line + loaded + "y\n" * (evidence.MAX_LOG // 2 + 1))
+        self.assertEqual(evidence.parse_log(path, cached=[lib]).cache, {lib: "the output was cut"})
+
     def test_load_failure_status(self):
         expect = {"regex": "RESULT (PASS|FAIL)", "want": "FAIL"}
         got = self.log(LOAD)
