@@ -14,7 +14,9 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
-from darling_run import config, job, paths, prefixgate, request, rundir, teardown  # noqa: E402
+from darling_run import config, job, manifest, paths, prefixgate, request, rundir, teardown  # noqa: E402
+sys.path.insert(0, str(HERE))
+import manifest_fixture  # noqa: E402
 
 
 class Fixture(unittest.TestCase):
@@ -95,12 +97,60 @@ class NightlyRunTest(Fixture):
             with self.subTest(mode), self.assertRaisesRegex(request.RequestError, "rootless only"):
                 self.run_on(install, mode=mode)
         state = self.run_on(install)
-        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("done", "unchecked"))
+        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("done", "no_manifest"))
         self.assertEqual(json.loads(self.records()[0].read_text())["launcher"], install + "/bin/darling")
         # The slot is initialized and recorded: another nightly does not start it.
         os.makedirs(json.loads(self.records()[0].read_text())["prefix"] + "/private/etc", exist_ok=True)
         state = self.run_on(self.nightly("nightly-20261222-abcdefabcd"))
         self.assertIn("prefix_needs_update", state["arms"][0]["apps"][0]["invalid_reason"])
+
+    def recorded_nightly(self):
+        install = self.nightly("nightly-20261221-0123456789")
+        system = Path(install, "libexec/darling/system")
+        system.write_text("installed")
+        manifest_fixture.record(self.top + "/data", "nightly-20261221-0123456789")
+        return install, system
+
+    def test_a_nightly_with_a_changed_file_is_not_started(self):
+        install, system = self.recorded_nightly()
+        state = self.run_on(install)
+        self.assertEqual((state["state"], state["install"]["runtime_files"]), ("done", "checked"))
+        record = self.records()[0]
+        record.unlink()
+        self.calls.unlink()
+        system.write_text("changed!!")
+        state = self.run_on(install)
+        self.assertEqual(state["state"], "failed")
+        self.assertIn("system was changed", state["arms"][0]["apps"][0]["invalid_reason"])
+        self.assertEqual((self.called(), self.records()), ("", []))
+
+    def test_each_arm_compares_the_files_again(self):
+        install, system = self.recorded_nightly()
+        arms = [{"name": "one"}, {"name": "two"}]
+        apps = self.raw([("grow", f"echo longer >> '{system}'", {})])["apps"]
+        with patch.object(job.nightly, "check_files", wraps=job.nightly.check_files) as compared:
+            state = self.run_on(install, apps=apps, arms=arms)
+        self.assertEqual(compared.call_count, 3)  # once for the run, then before each arm
+        self.assertEqual(state["state"], "partial")
+        self.assertEqual(state["arms"][0]["apps"][0]["rc"], 0)
+        self.assertIn("system was changed", state["arms"][1]["apps"][0]["invalid_reason"])
+        self.assertEqual(self.called().count("shell"), 1)
+
+    def test_a_cancel_ends_the_comparison(self):
+        install = self.recorded_nightly()[0]
+        real = manifest._mount_id
+
+        def cancel(fd, name):
+            for run in Path(self.top, "data").rglob("state.json"):
+                run.with_name("cancel").touch()
+            return real(fd, name)
+
+        with patch.object(manifest, "_mount_id", side_effect=cancel) as looked:
+            state = self.run_on(install)
+        self.assertEqual(state["state"], "cancelled")
+        self.assertEqual(state["arms"][0]["apps"][0]["invalid_reason"], "cancelled")
+        self.assertEqual(looked.call_count, 1)
+        self.assertEqual((self.called(), self.records()), ("", []))
 
     def test_an_older_nightly_is_refused_before_anything_runs_it(self):
         install = self.nightly("nightly-20261221-0123456789", marker=False)

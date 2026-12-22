@@ -25,6 +25,8 @@ SCRIPT = Path(__file__).resolve().parents[1] / "tools/launcher-mcp.py"
 spec = importlib.util.spec_from_file_location("launcher_mcp", SCRIPT)
 mcp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mcp)
+sys.path.insert(0, str(SCRIPT.parents[1] / "tests/darling_run"))
+import manifest_fixture  # noqa: E402
 
 USER = "alice"
 READ_TIMEOUT = 15
@@ -1154,7 +1156,7 @@ class ActionToolsTest(unittest.TestCase):
         (root / "libexec/darling/private/etc").mkdir(parents=True)
         (root / "bin").mkdir()
         for tool, body in (("darlingserver", ""), ("darling", f"""# userns_allowed: only a launcher with `status` holds it
-[ "$1" = status ] && {{ echo '{status}'; exit 0; }}
+[ "$1" = status ] && {{ : > "$DPREFIX.status"; echo '{status}'; exit 0; }}
 echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$DPREFIX.calls"
 """)):
             (root / "bin" / tool).write_text("#!/bin/sh\n" + body)
@@ -1168,7 +1170,7 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         # The output shows the home folder as ~.
         launched = self.ok("launch_app", launch)
         self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", launched["output"])
-        self.assertEqual(launched["runtime_files"], "unchecked")
+        self.assertEqual(launched["runtime_files"], "no_manifest")
         self.nightly("nightly-20261222-abcdefabcd")
         (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
         self.refused("launch_app", launch, "prefix_needs_update")
@@ -1206,6 +1208,21 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         self.nightly("nightly-20261222-abcdefabcd", '{"mode":{"selected":"rootless"},"host":{"userns_allowed":true},'
                      '"prefix":{"state":"uninitialized"},"image":{"exists":true},"container":{}}')
         self.refused("launch_app", launch, "not empty")
+
+    def test_a_nightly_with_a_changed_file_is_not_run(self):
+        launch = {"prefix": "default", "app": "Calc", "confirm": True}
+        system = self.nightly() / "libexec/darling/system"
+        system.write_text("installed")
+        manifest_fixture.record(self.fx.data, "nightly-20261221-0123456789")
+        self.assertEqual(self.ok("launch_app", launch)["runtime_files"], "checked")
+        shutil.rmtree(self.fx.data / "prefix-records")
+        called = [Path(str(self.fx.data / "prefixes/default") + end) for end in (".calls", ".status")]
+        for path in called:
+            path.unlink()
+        system.write_text("changed!!")
+        self.refused("launch_app", launch, "system was changed")
+        self.assertEqual([path.exists() for path in called], [False, False])
+        self.assertFalse((self.fx.data / "prefix-records").exists())
 
     def test_an_older_nightly_is_never_run(self):
         root = self.nightly()
