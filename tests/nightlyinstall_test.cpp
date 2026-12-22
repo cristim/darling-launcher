@@ -283,6 +283,26 @@ private slots:
         QCOMPARE(refusal.value("code").toString(), QString("refused"));
         QVERIFY(refusal.value("message").toString().contains("already exists"));
     }
+    void buildsWithoutStatusAreMarkedAndNeverFetched() {
+        QTemporaryDir home; const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", home.path().toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        const QString stem = "darling-20261217-a187a99405-macho.tar.xz";
+        FakeBucket bucket;
+        bucket.files["list"] = QJsonDocument(QJsonObject{{"objects", QJsonArray{QJsonObject{{"name", "nightly/20261217/" + stem}, {"size", 1}, {"timeModified", "2026-12-17T01:00:00.000Z"}}}}}).toJson();
+        QString output, errors;
+        QTextStream out(&output), err(&errors);
+        QCOMPARE(nightliesMainAt(bucket.url(), {"list"}, out, err), 0);
+        QVERIFY2(output.contains("\ttoo-old\t"), qPrintable(output));
+        const int requests = bucket.requests.size();
+        QCOMPARE(nightliesMainAt(bucket.url(), {"install", "nightly-20261217-a187a99405"}, out, err), 3);
+        QVERIFY2(errors.contains("is too old"), qPrintable(errors));
+        QCOMPARE(bucket.requests.size(), requests);
+        Fixture f;
+        f.request.macho.replace("20261221", "20261217"); f.request.host.replace("20261221", "20261217");
+        f.pack();
+        QVERIFY(f.refused().contains("is too old"));
+    }
     void installsAnIdFromTheBucket() {
         Fixture f; f.request.arch = hostArchitecture();
         if (f.request.arch != "x86_64") f.request.host.replace("x86_64", "arm64");
@@ -350,7 +370,7 @@ private slots:
         QCOMPARE(QDir(data + "/downloads").entryList(QDir::Files), QStringList{id + ".lock"});
         const int before = bucket.count(macho);
         QVERIFY(install(id).second.value("message").toString().contains("already exists"));
-        QVERIFY(install("nightly-20260101-0000000000").second.value("message").toString().contains("there is no nightly"));
+        QVERIFY(install("nightly-20261231-0000000000").second.value("message").toString().contains("there is no nightly"));
         QCOMPARE(bucket.count(macho), before);
         const int requests = bucket.requests.size();
         QCOMPARE(install("nightly-2026-x").first, 2);

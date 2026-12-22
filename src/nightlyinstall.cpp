@@ -39,6 +39,7 @@ static QString run(const Request &request, const DiskCheck &diskFloor, const Can
         names << info.fileName();
         compressed += info.size();
     }
+    if (Nightlies::tooOld(QDate::fromString(build.section('-', 0, 0), "yyyyMMdd"))) return "nightly " + build + " " + Nightlies::kTooOld;
     const QString runtimes = request.dataRoot + "/runtimes", id = "nightly-" + build;
     if (!QDir().mkpath(runtimes)) return "cannot create " + runtimes;
     RuntimesLock lock;
@@ -149,6 +150,8 @@ static std::atomic<bool> interrupted{false};
 static QString download(const QString &id, const QUrl &bucket, LauncherNightly::Request *request, QString *code, QTextStream &err) {
     QList<Nightly> builds;
     QString error;
+    *code = "refused";
+    if (Nightlies::tooOld(QDate::fromString(id.section('-', 1, 1), "yyyyMMdd"))) return id + " " + Nightlies::kTooOld;
     *code = "source-unavailable";
     if (!Nightlies::list(request->arch == "aarch64" ? QString("arm64") : request->arch, &builds, &error, bucket)) return error;
     *code = "refused";

@@ -12,7 +12,7 @@ int finish(bool json, int exitCode, const QString &code, const QString &message,
 }
 // `darling-launcher nightly <verb> ...`; args follow "nightly".
 // list [--json] [--limit N]: N newest builds, default 20.
-// TSV per build: id, complete|incomplete, bytes of the usable files, modified (UTC) or "-", missing files or "-".
+// TSV per build: id, too-old|complete|incomplete, bytes of the usable files, modified (UTC) or "-", missing files or "-".
 // Text and usage say that nightlies are unsigned (the listing note goes to err); --json data has "signed": false.
 // --json follows `apps list`: {"ok", "exitCode", "data": {"builds", "signed", "unrecognised"}} or {"ok", "exitCode", "error": {"code", "message"}}.
 // Each build keeps the reasons for unusable files in "problems".

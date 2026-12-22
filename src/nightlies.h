@@ -28,6 +28,10 @@ namespace Nightlies {
 extern const char *const kBucketUrl;
 // The largest archive the installer takes; it includes this header to share the value.
 constexpr qint64 kMaxArchiveBytes = qint64(2) << 30;
+// `darling status`, which a nightly is checked with before it is run, arrived late on 2026-12-17 (darlinghq/darling
+// cb1679e5c), so builds dated up to that day cannot be used. An installed one is also checked by its binary.
+inline bool tooOld(const QDate &date) { return date < QDate(2026, 12, 18); }
+constexpr const char *kTooOld = "is too old to use: it has no `darling status`. Pick a nightly dated 2026-12-18 or later.";
 // Newest first, incomplete builds included. arch is "x86_64" or "arm64". Needs a QCoreApplication.
 // unrecognised counts objects under nightly/ that are no known file; it fails when there are some and no build at all.
 // baseUrl and timeoutMs (for the whole listing) are arguments for tests only.

@@ -65,9 +65,9 @@ int listVerb(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTe
         const QString modified = build.modified.toUTC().toString(Qt::ISODate); // empty when there is no usable file
         if (json) array.append(QJsonObject{{"id", build.id}, {"date", build.date.toString(Qt::ISODate)}, {"sha", build.sha},
                                            {"modified", modified.isEmpty() ? QJsonValue() : QJsonValue(modified)},
-                                           {"complete", build.complete()}, {"missing", QJsonArray::fromStringList(missing)},
+                                           {"complete", build.complete()}, {"tooOld", Nightlies::tooOld(build.date)}, {"missing", QJsonArray::fromStringList(missing)},
                                            {"problems", problems}, {"files", files}});
-        else out << build.id << '\t' << (build.complete() ? "complete" : "incomplete") << '\t' << bytes << '\t' << (modified.isEmpty() ? QString("-") : modified) << '\t'
+        else out << build.id << '\t' << (Nightlies::tooOld(build.date) ? "too-old" : build.complete() ? "complete" : "incomplete") << '\t' << bytes << '\t' << (modified.isEmpty() ? QString("-") : modified) << '\t'
                  << (missing.isEmpty() ? QString("-") : missing.join(',')) << '\n';
     }
     if (!json && builds.isEmpty()) out << "no nightlies\n";
