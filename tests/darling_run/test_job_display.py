@@ -60,6 +60,24 @@ class JobDisplayTest(test_job.Fixture):
         self.assertEqual(len(state["teardown"]), 1)
 
 
+    def test_a_stored_request_without_a_display_name_runs_as_wayland(self):
+        running = self.job('echo "$DARLING_APPKIT_BACKEND"; sleep 2')
+        stored = running.run_dir.read_request()
+        del stored["apps"][0]["display"]  # as a version before X11 apps queued it
+        with patch.object(running.run_dir, "read_request", lambda: stored):
+            old = job.Job(self.config, running.run_dir, os.environ)
+        app = old.run()["arms"][0]["apps"][0]
+        self.assertEqual((app["status"], app["display"], Path(app["log"]).read_text()), ("exited", "wayland", "wayland\n"))
+
+
+    def test_without_a_display_the_result_names_none(self):
+        raw = self.raw([("a", "true", {})])  # display.mode none
+        run, fd = rundir.create(self.config.data_dir, request.validate(raw, self.config))
+        self.addCleanup(os.close, fd)
+        app = job.Job(self.config, run, os.environ).run()["arms"][0]["apps"][0]
+        self.assertEqual((app["status"], app["display"]), ("exited", None))
+
+
 class JobX11Test(test_job.Fixture):
     SHOW = ('echo "${DARLING_APPKIT_BACKEND-unset}|${DISPLAY-unset}|${XAUTHORITY-unset}|${WAYLAND_DISPLAY-unset}|'
             '${XDG_RUNTIME_DIR-unset}"')
@@ -142,6 +160,16 @@ class JobX11Test(test_job.Fixture):
             ("later", f"echo '{one}' > {windows}; sleep 2", {"display": "x11"})])
         self.assertEqual([apps[k]["first_window"] and apps[k]["first_window"]["title"] for k in ("first", "later")],
                          ["one", "one"], state)
+
+    def test_screenshots_switched_off_are_off_on_both_displays(self):
+        window = json.dumps({"0x10": ["IsViewable", 5, 5, "one"]})
+        running = self.job([("x", f"echo '{window}' > {self.x}/windows; sleep 6", {"display": "x11"}),
+                            ("way", "sleep 6", {})])
+        running.req["display"]["screenshots"] = False
+        apps = running.run()["arms"][0]["apps"]
+        self.assertEqual(apps[0]["first_window"]["title"], "one")
+        self.assertEqual([set(app["screenshots"].values()) for app in apps], [{None}, {None}])
+        self.assertFalse((self.x / "imports").exists())
 
     def test_a_text_not_found_within_the_read_limit_is_not_known(self):
         say = {"screenshot_on": "now then", "display": "x11"}

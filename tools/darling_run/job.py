@@ -318,6 +318,8 @@ class Job:
                 result.update(outcome.app_result(outcome.effective(arm, app), app, record, f"{directory}/apps/{app['id']}",
                                                  watches.get(app["id"]), self.req["collect_missing"],
                                                  outcome.changed_files(app, roots)))
+                if not displays:
+                    result["display"] = None  # display.mode none: the engine gave it none
         if timed_out:
             self._abandon(index, "not reached: overall timeout", "partial")
         return not timed_out

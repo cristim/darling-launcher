@@ -283,4 +283,4 @@ the screenshot comes up to 0.5 s after the text, and later still when the app bu
 was said but no screenshot could be taken, or too late for one. At most 64 MiB of each of the two files are read for it;
 when the text is not found by then, `screenshot_on_seen` is `null` (not known). `windows_late` lists all windows open when the `late`
 screenshot was due, those of earlier apps too; it is `null` when the app had ended by then or the query failed. Each
-app's result also names its `display`.
+app's result also names its `display`, `null` with `display.mode` `none`.
