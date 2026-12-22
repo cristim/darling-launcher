@@ -4,6 +4,7 @@
 bubblewrap and owns the private credential copy; "inside" exposes that socket on the sandbox loopback."""
 import ctypes
 import fcntl
+import io
 import ipaddress
 import json
 import os
@@ -17,6 +18,12 @@ import tempfile
 import threading
 import time
 import uuid
+
+# IPv6 ranges that carry an IPv4 address inside them (mapped, translated, NAT64, 6to4, Teredo) can
+# reach a private one while counting as global.
+TRANSLATED = [ipaddress.ip_network(network) for network in
+              ("::/96", "::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96", "64:ff9b:1::/48", "2001::/32",
+               "2002::/16", "192.88.99.0/24")]
 
 
 def relay(left, right):
@@ -49,7 +56,7 @@ def dial(name):
     found = socket.getaddrinfo(name, 443, type=socket.SOCK_STREAM)
     for entry in found:
         address = ipaddress.ip_address(entry[4][0].split("%")[0])
-        if not address.is_global or address.is_multicast:
+        if not address.is_global or address.is_multicast or any(address in network for network in TRANSLATED):
             raise PermissionError("address refused")
     for family, kind, protocol, _, target in found:
         upstream = socket.socket(family, kind, protocol)
@@ -62,6 +69,57 @@ def dial(name):
         upstream.settimeout(None)
         return upstream
     raise OSError("unreachable")
+
+
+def take(stream, count):
+    piece = stream.read(count)
+    if len(piece) != count:
+        raise ValueError("truncated ClientHello")
+    return piece
+
+
+def block(stream, width):
+    """A length-prefixed TLS vector."""
+    return io.BytesIO(take(stream, int.from_bytes(take(stream, width))))
+
+
+def server_names(hello):
+    take(hello, 34)  # version and random
+    for width in (1, 2, 1):  # session id, cipher suites, compression
+        block(hello, width)
+    extensions, names = block(hello, 2), []
+    while extensions.tell() < len(extensions.getvalue()):
+        kind, body = int.from_bytes(take(extensions, 2)), block(extensions, 2)
+        if kind == 0:
+            entries = block(body, 2)
+            while entries.tell() < len(entries.getvalue()):
+                if take(entries, 1) != b"\0":
+                    raise ValueError("unknown server name type")
+                names.append(block(entries, 2).getvalue().lower())
+    return names
+
+
+def require_hello(client, data, name):
+    """Reads until data holds one whole ClientHello, in a single TLS record, whose only SNI is name."""
+    def fill(size):
+        nonlocal data
+        while len(data) < size:
+            chunk = client.recv(size - len(data))
+            if not chunk:
+                raise ValueError("closed before the ClientHello")
+            data += chunk
+
+    fill(5)
+    length = int.from_bytes(data[3:5])
+    if data[:2] != b"\x16\x03" or not 4 <= length <= 16384:
+        raise ValueError("not a TLS handshake")
+    fill(5 + length)
+    message = data[5:5 + length]
+    if message[0] != 1 or int.from_bytes(message[1:4]) != length - 4:
+        raise ValueError("not one whole ClientHello")
+    if server_names(io.BytesIO(message[4:])) != [name.lower().encode()]:
+        raise ValueError("the server name is not " + name)
+    return data
 
 
 def tunnel(client, allowed):
@@ -85,7 +143,14 @@ def tunnel(client, allowed):
             return
         with upstream:
             client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            upstream.sendall(head.split(b"\r\n\r\n", 1)[1])
+            try:
+                client.settimeout(30)
+                hello = require_hello(client, head.split(b"\r\n\r\n", 1)[1], name)
+                client.settimeout(None)
+            except (OSError, ValueError) as error:
+                say(f"tunnel to {name} closed: {error}")
+                return
+            upstream.sendall(hello)
             relay(client, upstream)
 
 

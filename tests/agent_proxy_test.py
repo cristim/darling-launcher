@@ -6,6 +6,7 @@ import os
 import pathlib
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,17 @@ spec.loader.exec_module(proxy)
 def resolves_to(*addresses):
     return mock.patch.object(proxy.socket, "getaddrinfo",
                              return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, 443)) for a in addresses])
+
+
+def client_hello(name):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    outgoing = ssl.MemoryBIO()
+    try:
+        context.wrap_bio(ssl.MemoryBIO(), outgoing, server_hostname=name).do_handshake()
+    except ssl.SSLWantReadError:
+        pass
+    return outgoing.read()
 
 
 class Tunnel(unittest.TestCase):
@@ -46,21 +58,40 @@ class Tunnel(unittest.TestCase):
             self.assertIn(b"403", self.connect(b"GET http://api.example/ HTTP/1.1\r\n\r\n").recv(200))
 
     def test_refuses_addresses_that_are_not_public(self):
-        for address in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "0.0.0.0"):
+        for address in ("127.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "0.0.0.0",
+                        "::1", "::ffff:93.184.216.34", "::7f00:1", "64:ff9b::7f00:1", "64:ff9b:1::1", "2002:7f00:1::1", "2001::1", "192.88.99.1"):
             with self.subTest(address), resolves_to("93.184.216.34", address):
                 self.assertEqual(self.refusal("api.example:443"), b"HTTP/1.1 403 address refused")
 
-    def test_relays_an_allowed_host_including_early_bytes(self):
+    def open_tunnel(self, sent):
         upstream, far = socket.socketpair()
+        self.addCleanup(far.close)
         far.settimeout(10)
         with mock.patch.object(proxy, "dial", return_value=upstream):
-            client = self.connect(b"CONNECT api.example:443 HTTP/1.1\r\n\r\nhello")
-            self.assertIn(b" 200 ", client.recv(200))
-            self.assertEqual(far.recv(5), b"hello")
-            far.sendall(b"world")
-            self.assertEqual(client.recv(5), b"world")
-            client.shutdown(socket.SHUT_WR)
-            far.close()
+            client = self.connect(b"CONNECT api.example:443 HTTP/1.1\r\n\r\n" + sent)
+            self.assertIn(b" 200 ", client.recv(39))
+        return client, far
+
+    def test_relays_a_hello_naming_the_host_including_early_bytes(self):
+        hello = client_hello("api.example")
+        client, far = self.open_tunnel(hello)
+        self.assertEqual(far.recv(len(hello), socket.MSG_WAITALL), hello)
+        far.sendall(b"world")
+        self.assertEqual(client.recv(5), b"world")
+        client.shutdown(socket.SHUT_WR)
+        far.close()
+
+    def test_sends_nothing_upstream_without_a_matching_hello(self):
+        good = client_hello("api.example")
+        body = good[5:]
+        fragmented = b"".join(good[:3] + len(part).to_bytes(2) + part for part in (body[:100], body[100:]))
+        for label, sent in (("another name", client_hello("other.example")), ("no name", client_hello(None)),
+                            ("fragmented", fragmented), ("oversized", good[:3] + b"\xff\xff" + body),
+                            ("not TLS", b"GET / HTTP/1.1\r\n\r\n"), ("truncated", good[:40])):
+            with self.subTest(label):
+                client, far = self.open_tunnel(sent)
+                client.shutdown(socket.SHUT_WR)
+                self.assertEqual(far.recv(100), b"")
 
 
 class CopyBack(unittest.TestCase):
