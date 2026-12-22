@@ -52,7 +52,8 @@ else:
 """
 XPROP = """#!/usr/bin/env python3
 import json, os, sys
-entry = json.load(open(os.environ["FAKE_X_TMP"] + "/windows"))[sys.argv[sys.argv.index("-id") + 1]]
+windows = json.load(open(os.environ["FAKE_X_TMP"] + "/windows"))
+entry = windows.get(sys.argv[sys.argv.index("-id") + 1], [None] * 4)  # the root has no name
 print('WM_NAME(STRING) = "%s"' % entry[3] if entry[3] is not None else "WM_NAME:  not found.")
 print('WM_CLASS(STRING) = "inst", "Cl\\\\"ass"')
 """

@@ -105,6 +105,9 @@ class JobX11Test(test_job.Fixture):
         for name in ("x", "x2"):
             self.assertEqual((said[name][:2], said[name][3:]), (["x11", ":200"], ["unset", "unset"]))
             self.assertTrue(said[name][2].endswith("/Xauthority"))
+        # guest.sh unsets the wayland names for an X11 app; the engine must not hand them over in the first place.
+        spec = next(Path(self.config.data_dir).rglob("0.spec")).read_bytes().split(b"\0")
+        self.assertEqual(sum(token.startswith(b"WAYLAND_DISPLAY=") for token in spec), 1)
         self.assertEqual(said["way"][:4], ["wayland", "unset", "unset", "wayland-1"])
         self.assertNotEqual(said["way"][4], "unset")
         self.assertEqual(self.x_started(), 1)
