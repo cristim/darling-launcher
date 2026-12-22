@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "manifest.h"
+#include "prefixstate.h"
 #include <QHash>
+#include <unistd.h>
 #include <array>
 
 // The dry run of a prefix update: what of a prefix would be moved away as an old copy of Darling's own files, what
@@ -55,4 +57,21 @@ private:
     QList<QByteArray> opaque; // opaque directories above the current entry
     QVector<Manifest::Entry> tree; // a directory where the new runtime has a non-directory, and what follows below it
 };
+
+struct Request {
+    QString prefix, from, to; // from and to are nightly ids; from may be empty when the record says it
+    qint64 listLimit = 100000;
+    // test seams
+    qint64 minFreeBytes = qint64(256) << 20;
+    uint uid = ::getuid();
+    PrefixState::ProcFs *procFs = nullptr;
+};
+struct Plan {
+    QString from, to;
+    bool markersReadable = false;
+    Result result;
+};
+// Reads the prefix, both runtimes and the record, and writes nothing. False with *error when the prefix cannot be
+// updated or something needed to decide is unknown. *error may hold names chosen by the guest.
+bool make(const Request &request, Plan *plan, QString *error);
 }
