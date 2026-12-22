@@ -276,6 +276,12 @@ git name and address. Only the second button pushes one new branch to your own f
 **draft** PR that says an AI agent wrote the patch and what was tested. The launcher never creates a
 fork, marks a PR ready or merges one.
 
+Limits of verified fixes: only a missing symbol is verified, not a missing library or a crash. The
+loader names one missing symbol at a time, so a patch that adds only that one can fail at the next.
+The app is started without arguments and has to be an app bundle. "Verified" means that the
+app exited normally or was still running when its time was up, in the tested prefix. It says nothing
+about what the added code does, so read the patch.
+
 **Start an agent yourself:** the popup detects installed Claude, Codex and OpenCode CLIs;
 after you approve the displayed data, **Start selected agent** creates an independent
 workspace, saves diagnostic JSON and clean-room instructions, and opens the CLI in a

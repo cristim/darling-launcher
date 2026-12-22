@@ -335,7 +335,8 @@ private slots:
         const QString before = git({"--git-dir=fork.git", "rev-parse", "main"});
         git({"--git-dir=fork.git", "branch", "fix", "main"});
         auto pr = submission(request(change())); QVERIFY2(pr.prepare(), qPrintable(pr.error()));
-        QVERIFY(pr.submit(pr.commit(), pr.tree()).error.contains("other content")); QVERIFY(!calls().contains("pr create"));
+        const QString error = pr.submit(pr.commit(), pr.tree()).error;
+        QVERIFY2(error.contains("another commit") && error.contains("you added nothing to it") && error.contains("delete that branch on GitHub"), qPrintable(error)); QVERIFY(!calls().contains("pr create"));
         QCOMPARE(git({"--git-dir=fork.git", "rev-parse", "fix"}), before);
     }
     void checksGitHub_data() {

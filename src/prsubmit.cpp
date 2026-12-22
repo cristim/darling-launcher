@@ -206,7 +206,8 @@ PrSubmission::Outcome PrSubmission::publish(const QString &confirmedCommit, cons
         return refuse("The prepared commit no longer matches what was shown.");
     if (!git({"ls-remote", forkUrl, ref}, &out)) return refuse("Cannot read the fork's branches: " + processError);
     if (out.isEmpty()) { if (!git({"push", "-q", forkUrl, sha + ':' + ref})) return refuse("Cannot push to " + fork + ": " + processError); }
-    else if (!out.startsWith((sha + '\t').toUtf8())) return refuse(fork + " already has a branch " + branch + " with other content.");
+    else if (!out.startsWith((sha + '\t').toUtf8())) return refuse(fork + " already has a branch " + branch + " with another commit. If an earlier attempt "
+                                                                       "left it there, you added nothing to it and no PR uses it, delete that branch on GitHub and try again.");
     if (!gh({"api", "repos/" + request.repo + "/compare/" + baseBranch + "..." + request.head}, &out)) return refuse("Cannot compare the pushed branch: " + processError);
     const QJsonObject compared = object(out);
     const QJsonArray commits = compared.value("commits").toArray();
