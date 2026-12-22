@@ -9,6 +9,7 @@
 #include <QHash>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <optional>
@@ -64,18 +65,18 @@ QList<Finding> parseLog(const QString &text) {
     return found;
 }
 
-namespace {
-using LauncherCore::fail;
-using LauncherCore::within;
-using FrameworkResources::Plan;
-
-// Printable characters only, and bounded: names and lines come from the app, paths from the volume.
-QString clean(const QString &text) {
-    QString out = text.left(300);
+// Names and lines come from the app and from files a guest can write, paths from the volume.
+QString printable(const QString &text, int max) {
+    QString out = text.left(max);
     for (QChar &c : out)
         if (!c.isPrint() || c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph) c = '?';
     return out;
 }
+
+namespace {
+using LauncherCore::fail;
+using LauncherCore::within;
+using FrameworkResources::Plan;
 
 // The last kMaxLogBytes of a regular file; opening never blocks on a pipe or device.
 bool readLog(const QString &path, QString *text, bool *truncated, QString *error) {
@@ -119,6 +120,13 @@ bool shipsInAnyCase(const QString &tree, const QString &rel) {
         at = next;
     }
     return true;
+}
+
+// Whether the volume reaches `rel` through a linked folder, such as a framework's Versions/Current.
+bool linkedFolder(const QString &volume, const QString &rel) {
+    for (qsizetype at = rel.indexOf('/'); at >= 0; at = rel.indexOf('/', at + 1))
+        if (QFileInfo(volume + '/' + rel.left(at)).isSymLink()) return true;
+    return false;
 }
 
 // True when the prefix has nothing at `rel`. Otherwise sets the item: a plain readable file behind plain folders is
@@ -166,7 +174,7 @@ bool cacheLists(const QString &volume, const QString &name, CacheNames *names) {
 void libraryStatus(const Request &r, bool volume, const Finding &f, CacheNames *cache, Item *item) {
     if (f.name.isEmpty()) return set(item, "unmapped", "dyld named no library");
     QString why;
-    if (clean(f.name) != f.name || !Libraries::validInstallName(f.name, &why))
+    if (printable(f.name) != f.name || !Libraries::validInstallName(f.name, &why))
         return set(item, "unmapped", why.isEmpty() ? QString("not a library name the launcher can look for") : why);
     item->guestPath = f.name;
     const QString rel = f.name.mid(1);
@@ -182,7 +190,11 @@ void libraryStatus(const Request &r, bool volume, const Finding &f, CacheNames *
     if (shipped) return set(item, "runtime", "Darling provides this or its whole framework; it is never imported over");
     if (!absentFromPrefix(r.prefix, rel, item)) return;
     if (!volume) return set(item, "volume_unavailable", "volume unavailable");
-    if (QFileInfo(r.volume + f.name).isFile() && onVolume(r.volume, rel)) return set(item, "available", "a file on the macOS volume");
+    if (!volumeLibrary(r.volume, f.name).isEmpty()) {
+        // the resources bring the link along, and a library is never written through one
+        if (linkedFolder(r.volume, rel)) return set(item, "unmapped", "the name goes through a linked folder, so it cannot be imported under that name");
+        return set(item, "available", "a file on the macOS volume");
+    }
     if (cacheLists(r.volume, f.name, cache)) return set(item, "cache_only", "listed in the volume's dyld cache, not a file on it");
     set(item, "not_on_volume", "not a file on this volume; it may be in its library cache");
 }
@@ -272,6 +284,13 @@ void dataStatus(const Request &r, bool volume, const SystemResources::Resource &
 int weight(const Finding &f) { return f.wrongArch ? 3 : f.reason.isEmpty() ? 0 : f.reason.startsWith("image not found") ? 1 : 2; }
 }
 
+QString volumeLibrary(const QString &volume, const QString &installName) {
+    const QString root = QFileInfo(volume).canonicalFilePath(), file = QFileInfo(volume + installName).canonicalFilePath();
+    if (root.isEmpty() || file.isEmpty() || !within(file, root) || !QFileInfo(file).isFile()) return {};
+    const QString rel = file.mid(root.size() + 1);
+    return Libraries::validInstallName('/' + rel, nullptr) ? rel : QString();
+}
+
 bool Report::satisfied() const {
     for (const Item &item : items)
         if (item.status != "present") return false;
@@ -282,7 +301,7 @@ bool check(const Request &request, Report *report, QString *code, QString *error
     *report = {};
     const auto failed = [&](const char *what, const QString &message) {
         *code = what;
-        *error = clean(message);
+        *error = printable(message);
         return false;
     };
     Request r = request;
@@ -291,23 +310,24 @@ bool check(const Request &request, Report *report, QString *code, QString *error
         return failed("missing-binary", "The app has no executable named by its Info.plist: " + r.app);
     if (r.runtimeTree.isEmpty()) return failed("no-runtime", "Cannot tell which Darling runtime this prefix runs on; pass --runtime-root DIR.");
     QString text, why;
-    if (!readLog(r.log, &text, &report->logTruncated, &why)) return failed("unreadable-log", why);
+    if (!r.log.isEmpty() && !readLog(r.log, &text, &report->logTruncated, &why)) return failed("unreadable-log", why);
     report->volumeAvailable = !r.volume.isEmpty() && LauncherCore::looksLikeMacVolume(r.volume);
     if (report->volumeAvailable && !LauncherCore::validateLocations(r.volume, r.prefix, &why)) return failed("check-failed", why);
 
     QList<Finding> unique;
     QHash<QString, int> seen;
-    for (const Finding &f : parseLog(text)) {
+    for (const Finding &f : r.earlier + parseLog(text)) {
         const QString key = QString::number(f.kind) + f.name;
         const auto it = seen.constFind(key);
         if (it != seen.cend()) {
             if (weight(f) > weight(unique[*it])) unique[*it] = f;
-        } else if (unique.size() < kMaxItems) {
+        } else if (unique.size() < kMaxFindings) {
             seen.insert(key, int(unique.size()));
             unique << f;
         } else report->itemsTruncated = true;
     }
     CacheNames cache;
+    QList<std::pair<int, Item>> ranked;
     for (const Finding &f : unique) {
         Item item;
         item.name = f.name;
@@ -323,9 +343,16 @@ bool check(const Request &request, Report *report, QString *code, QString *error
             for (const KnownNeed &need : knownNeeds())
                 if (need.resource.name == f.name) dataStatus(r, report->volumeAvailable, need.resource, &item);
         }
-        for (QString *field : {&item.name, &item.guestPath, &item.evidence, &item.detail}) *field = clean(*field);
-        report->items << item;
+        for (QString *field : {&item.name, &item.guestPath, &item.evidence, &item.detail}) *field = printable(*field);
+        const bool asked = std::any_of(r.earlier.cbegin(), r.earlier.cend(), [&](const Finding &e) { return e.kind == f.kind && e.name == f.name; });
+        ranked << std::pair<int, Item>(item.status == "present" ? 3 : item.status != "available" ? 2 : asked ? 0 : 1, item);
     }
+    // A log full of made up names must not push out what can really be imported.
+    if (ranked.size() > kMaxItems) {
+        std::stable_sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        report->itemsTruncated = true;
+    }
+    for (int i = 0; i < ranked.size() && i < kMaxItems; ++i) report->items << ranked[i].second;
     return true;
 }
 }
