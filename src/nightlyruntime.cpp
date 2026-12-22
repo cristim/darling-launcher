@@ -162,7 +162,7 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     return false;
 }
 
-QString changedFiles(const QString &launcher) {
+QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel) {
     const QString nightly = id(launcher);
     if (nightly.isEmpty()) return {};
     const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes";
@@ -180,17 +180,17 @@ QString changedFiles(const QString &launcher) {
     QElapsedTimer clock;
     clock.start();
     int rehashed = 0;
-    const QString difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed);
+    const QString difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed, cancel);
     LauncherLog::write("runtime", QString("checked the files of %1 in %2 ms, %3 hashed again").arg(nightly).arg(clock.elapsed()).arg(rehashed)
                                       + (difference.isEmpty() ? QString() : ": " + difference));
     if (difference.isEmpty()) return {};
     return refused + " are not those that were installed: " + difference + ". Undo the change, or " + wayOut;
 }
 
-QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs) {
+QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs, const std::atomic<bool> *cancel) {
     if (id(launcher).isEmpty()) return {};
     if (const QString broken = error(launcher); !broken.isEmpty()) return broken; // before anything runs
-    if (const QString changed = changedFiles(launcher); !changed.isEmpty()) return changed;
+    if (const QString changed = changedFiles(launcher, cancel); !changed.isEmpty()) return changed;
     QProcess process;
     process.setProcessEnvironment(env);
     process.start(launcher, {"status", "--json"});
@@ -222,10 +222,18 @@ QString preflight(const QString &launcher, const QProcessEnvironment &env, int t
     return "Darling cannot use this prefix:\n- " + problems.join("\n- ");
 }
 
+// The check before this may have taken long enough for another process to set the prefix up with another runtime.
+static bool recordStart(const QString &launcher, const QString &prefix, QString *error) {
+    const PrefixUpdate update = prefixUpdate(launcher, prefix);
+    if (!update.needed()) return recordRuntime(launcher, prefix, error);
+    if (error) *error = update.message(prefix);
+    return false;
+}
+
 bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, PrefixGate::Start &gate, QString *error) {
     if (!gate.open(prefix, error)) return false; // first: nothing is run or recorded for a prefix being updated
     const QString problem = preflight(launcher, env);
-    if (problem.isEmpty() && recordRuntime(launcher, prefix, error)) return true;
+    if (problem.isEmpty() && recordStart(launcher, prefix, error)) return true;
     gate.unlock();
     if (!problem.isEmpty() && error) *error = problem;
     return false;
@@ -238,7 +246,7 @@ void beforeStartAsync(const QString &launcher, const QString &prefix, const QPro
     QString error;
     if (!(*gate)->open(prefix, &error)) return done(nullptr, error);
     const auto finish = [launcher, prefix, gate, done](QString problem) {
-        if (problem.isEmpty() && recordRuntime(launcher, prefix, &problem)) return done(std::move(*gate), {});
+        if (problem.isEmpty() && recordStart(launcher, prefix, &problem)) return done(std::move(*gate), {});
         gate->reset();
         done(nullptr, problem);
     };
@@ -248,6 +256,9 @@ void beforeStartAsync(const QString &launcher, const QString &prefix, const QPro
         watcher->deleteLater();
         finish(watcher->result());
     });
-    watcher->setFuture(QtConcurrent::run([launcher, env] { return preflight(launcher, env); }));
+    // The watcher goes with its context, at the latest when the application quits: nobody waits for the answer then.
+    const auto cancel = std::make_shared<std::atomic<bool>>(false);
+    QObject::connect(watcher, &QObject::destroyed, [cancel] { cancel->store(true); });
+    watcher->setFuture(QtConcurrent::run([launcher, env, cancel] { return preflight(launcher, env, 10000, cancel.get()); }));
 }
 }

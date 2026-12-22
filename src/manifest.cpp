@@ -338,7 +338,8 @@ QByteArray shipped(const Entry &e) {
     return encode(kept);
 }
 
-QString changes(const QString &tree, const QString &root, const QString &relPath, const QByteArray &sha256, int *rehashed) {
+QString changes(const QString &tree, const QString &root, const QString &relPath, const QByteArray &sha256, int *rehashed,
+                const std::atomic<bool> *cancel) {
     QHash<QByteArray, Entry> saved;
     QCryptographicHash digest(QCryptographicHash::Sha256);
     QString error;
@@ -349,6 +350,7 @@ QString changes(const QString &tree, const QString &root, const QString &relPath
     QString difference;
     int hashed = 0;
     ScanOptions options;
+    options.cancel = cancel;
     options.wantHash = [&](const Entry &e) {
         const auto was = saved.constFind(e.path);
         const bool touched = was != saved.cend()

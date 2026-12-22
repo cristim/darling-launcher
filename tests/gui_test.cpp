@@ -7,6 +7,7 @@
 #include "prdialog.h"
 #include "troubleshooting.h"
 #include "discovery.h"
+#include "log.h"
 #include "nightly_fixture.h"
 #include <QSettings>
 #include <QCheckBox>
@@ -218,7 +219,7 @@ private slots:
     }
     void aNightlyIsCheckedOffTheUiThreadBeforeItsAppStarts_data() {
         QTest::addColumn<QString>("how");
-        for (const char *how : {"starts", "clicked-twice", "stopped", "switched", "closed", "refused"}) QTest::newRow(how) << QString(how);
+        for (const char *how : {"starts", "clicked-twice", "verified", "repaired", "imported", "stopped", "switched", "closed", "refused"}) QTest::newRow(how) << QString(how);
     }
     void aNightlyIsCheckedOffTheUiThreadBeforeItsAppStarts() {
         QFETCH(QString, how);
@@ -230,13 +231,17 @@ private slots:
         QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
         if (how == "refused")
             QVERIFY(writeFile(QDir::homePath() + "/.darling-launcher/runtimes/" + kNightlyId + "/nightly-receipt.json", "{\"manifest_sha256\":\"abc\"}"));
+        const QString source = temporary.path() + "/source";
+        QVERIFY(writeFile(source + "/usr/share/langid/langid.inv", "inv"));
         QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", nightly);
-        settings.setValue("runtimeRoot", QFileInfo(QFileInfo(nightly).path()).path());
-        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        settings.setValue("runtimeRoot", QFileInfo(QFileInfo(nightly).path()).path()); settings.setValue("volume", source);
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show();
         QString warnings;
         QTimer closer; connect(&closer, &QTimer::timeout, [&] {
-            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) { warnings += box->text(); box->accept(); }
-            else if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) {
+                warnings += box->text();
+                if (auto *yes = box->button(QMessageBox::Yes)) yes->click(); else box->accept();
+            } else if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) dialog->reject();
         });
         closer.start(20);
         const auto status = [&] { return window.statusBar()->currentMessage(); };
@@ -247,17 +252,47 @@ private slots:
         QVERIFY(apps->status("Applications/Fixture.app").contains("Checking"));
         QCOMPARE(calls(prefix), QByteArray());
         if (how == "clicked-twice") { launchSelected(window); QVERIFY2(status().contains("already has a running launch"), qPrintable(status())); }
+        if (how == "verified" || how == "repaired") window.findChild<QPushButton *>(how == "verified" ? "Verify prefix" : "Repair prefix")->click();
+        if (how == "imported")
+            for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
         if (how == "stopped") window.findChild<QPushButton *>("Stop selected prefix processes")->click();
         if (how == "switched") window.findChild<QLineEdit *>("prefixField")->setText(temporary.path() + "/elsewhere");
         if (how == "closed") QVERIFY(window.close());
         workers.release();
-        const bool runs = how == "starts" || how == "clicked-twice";
+        const bool runs = how == "starts" || how == "clicked-twice" || how == "verified";
         if (runs) QTRY_VERIFY2_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), qPrintable(status()), 5000);
         else if (how == "refused") QTRY_VERIFY2(warnings.contains("cannot be read"), qPrintable(warnings));
-        else QTRY_VERIFY2(status().contains("not started") || status().contains("exited"), qPrintable(status()));
+        else {
+            const QString why = how == "imported" ? "an import began" : how == "switched" ? "the prefix or runtime changed"
+                : how == "closed" ? "the launcher was closed" : "the prefix was stopped";
+            const auto logged = [&] { QFile log(LauncherLog::path()); return log.open(QIODevice::ReadOnly) ? QString::fromUtf8(log.readAll()) : QString(); };
+            QTRY_VERIFY2(logged().contains("Fixture not started: " + why), qPrintable(logged()));
+        }
         QTest::qWait(200);
-        QCOMPARE(calls(prefix).count("exec "), runs ? 1 : 0);
+        // Verify and Repair run programs of their own; only the app's start names its executable.
+        QCOMPARE(calls(prefix).count("exec ") > 0, runs || how == "verified" || how == "repaired");
+        QCOMPARE(apps->status("Applications/Fixture.app").contains("Exited"), runs);
         if (how == "stopped") QVERIFY(calls(prefix).contains("shutdown "));
+    }
+    // As on main: a runtime that is not a nightly starts its app while the prefix is being checked.
+    void anOrdinaryRuntimeStartsItsAppDuringAPrefixCheck() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        const QString prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        QVERIFY(writeFile(runtime, fakeDarling("exit 0"), true));
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{QJsonObject{{"name", "Fixture"}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps"); apps->setCurrentRow(0);
+        HeldWorkers workers; // the check stays queued, so it is running as far as the window knows
+        window.findChild<QPushButton *>("Verify prefix")->click();
+        launchSelected(window);
+        QTRY_VERIFY_WITH_TIMEOUT(apps->status("Applications/Fixture.app").contains("Exited"), 5000);
+        QCOMPARE(calls(prefix).count("exec "), 1);
+        workers.release();
+        QMessageBox *box = nullptr; QTRY_VERIFY_WITH_TIMEOUT((box = window.findChild<QMessageBox *>("maintenanceResult")), 10000);
+        box->accept();
     }
     void anAppStartHoldsThePrefixLockUntilItEnds() {
         QTemporaryDir temporary; isolateSettings(temporary);

@@ -235,6 +235,7 @@ private slots:
         QVERIFY(QDir().mkpath(prefix + "/private/etc"));
         PrefixGate::Start gate;
         QString error;
+        QVERIFY(NightlyRuntime::recordRuntime(launcher, prefix, &error));
         QVERIFY2(NightlyRuntime::beforeStart(launcher, prefix, env, gate, &error), qPrintable(error));
         gate.unlock();
         const auto read = [](const QString &path) { QFile file(path); return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray(); };
@@ -299,6 +300,35 @@ private slots:
         QCOMPARE(steps.size(), 1);
         QVERIFY2(!steps.first().ok && steps.first().detail.contains("private/etc/hosts was changed"), qPrintable(steps.first().detail));
         QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+    }
+    // Nobody waits for the answer, so the files are not read to the end.
+    void aCheckWhoseAskerIsGoneIsCancelled() {
+        Fixture f;
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        f.request.dataRoot = LauncherDiscovery::dataRoot();
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darling", fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darlingserver", "#!/bin/sh\n", true));
+        f.pack();
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        QProcessEnvironment env;
+        env.insert("PATH", "/usr/bin:/bin");
+        env.insert("DPREFIX", f.root + "/prefix");
+        auto context = std::make_unique<QObject>();
+        bool answered = false;
+        HeldWorkers workers;
+        NightlyRuntime::beforeStartAsync(NightlyRuntime::launcherPath(result.runtime), f.root + "/prefix", env, context.get(),
+                                         [&](std::unique_ptr<PrefixGate::Start>, const QString &) { answered = true; });
+        context.reset();
+        workers.release();
+        QCoreApplication::processEvents();
+        QVERIFY(!answered && !QFileInfo::exists(f.root + "/prefix.calls"));
+        QFile log(LauncherLog::path());
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const QByteArray lines = log.readAll();
+        QVERIFY2(lines.contains("the files cannot be checked: Cancelled"), lines.constData());
     }
     // From the install to the start that is refused.
     void aChangedNightlyIsNotStarted() {

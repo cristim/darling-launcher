@@ -2,6 +2,7 @@
 #pragma once
 #include <QProcessEnvironment>
 #include <QString>
+#include <atomic>
 #include <functional>
 #include <memory>
 
@@ -40,15 +41,15 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
 // Why the files of the nightly behind <launcher> are not those that were installed, with the way out, or empty (also
 // for another runtime, and for a nightly installed before there were manifests, which the log says). Takes a moment,
 // and much longer when every file has to be hashed again: keep it off a GUI thread.
-QString changedFiles(const QString &launcher);
+QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel = nullptr);
 // Checks the files of a nightly against its install manifest, then runs `darling status --json` with <env>; returns
 // what would stop the nightly, or empty. Empty for other runtimes.
-QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000);
-// What every start of a prefix does first: take <gate>, preflight, then recordRuntime. The caller keeps <gate> until
+QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000, const std::atomic<bool> *cancel = nullptr);
+// What every start of a prefix does first: take <gate>, preflight, then prefixUpdate once more and recordRuntime. The caller keeps <gate> until
 // the server is seen or its process ends; a refused start holds nothing.
 bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, PrefixGate::Start &gate, QString *error);
 // beforeStart for a thread that must not block. For a nightly the preflight runs in a worker and <done> is called later
-// on this thread, or never once <context> is gone; otherwise it is called before this returns. <done> gets the gate,
+// on this thread, or never once <context> is gone, which also ends the file check; otherwise it is called before this returns. <done> gets the gate,
 // held since before the check, or null and why nothing may be started.
 void beforeStartAsync(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QObject *context,
                       std::function<void(std::unique_ptr<PrefixGate::Start> gate, const QString &error)> done);

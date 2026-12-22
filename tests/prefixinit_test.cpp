@@ -126,6 +126,25 @@ private slots:
         QCOMPARE(ran.contains("shell "), how == "passes");
         QVERIFY(!ran.contains("shutdown "));
     }
+    // A new, empty folder that someone else sets up while the check runs is not recorded over.
+    void aPrefixSetUpElsewhereDuringTheCheckIsLeftAlone() {
+        const QString launcher = makeNightly(fakeDarling("exit 0")), prefix = QDir::homePath() + "/prefix";
+        QVERIFY(QDir().mkpath(prefix));
+        PrefixInit::Request request{launcher, {}, prefix};
+        request.procRoot = QDir::homePath() + "/proc";
+        PrefixInit task(request);
+        QSignalSpy done(&task, &PrefixInit::finished);
+        HeldWorkers workers;
+        task.start();
+        QString error;
+        QVERIFY(QDir().mkpath(prefix + "/private/etc") && NightlyRuntime::recordRuntime("/usr/local/bin/darling", prefix, &error));
+        workers.release();
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+        QVERIFY2(!done.first().at(0).toBool() && done.first().at(1).toString().startsWith("Prefix needs update"), qPrintable(done.first().at(1).toString()));
+        QCOMPARE(NightlyRuntime::recordedLauncher(prefix), QString("/usr/local/bin/darling"));
+        QFile calls(prefix + ".calls"); QVERIFY(calls.open(QIODevice::ReadOnly));
+        QVERIFY(!calls.readAll().contains("shell "));
+    }
     void cancelEndsEvenWhenTheLauncherSurvivesTheKill() {
         const QString launcher = QDir::homePath() + "/darling", prefix = QDir::homePath() + "/prefix";
         QVERIFY(QDir().mkpath(prefix));

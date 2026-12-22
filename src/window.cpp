@@ -387,6 +387,7 @@ void Window::runPrefixMaintenance(bool repair) {
     if (busy()) return;
     if (repair && (!runningApps.isEmpty() || activeProcesses > 0) && QMessageBox::question(this, label, "Repairing stops every process in this prefix, including running apps. Continue?") != QMessageBox::Yes) return;
     if (busy()) return; // the question ran the event loop: a queued import may have started
+    if (repair) ++stopRequests; // it stops the prefix, so a start still being checked is dropped, as after Stop
     maintenanceRunning = true; setBusy(true, label + ": running checks inside the prefix…");
     auto *watcher = new QFutureWatcher<QList<LauncherCore::PrefixCheck>>(this);
     connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, label, repair] {
@@ -1064,7 +1065,7 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
         // What the user did meanwhile wins over the click that asked for this.
         const QString dropped = closed ? "the launcher was closed" : stops != stopRequests ? "the prefix was stopped"
             : prefix->text() != p || darling->text() != launcher || runtimeRoot->text() != root ? "the prefix or runtime changed"
-            : importRunning || maintenanceRunning ? "an import or a prefix check is running" : "";
+            : importRunning ? "an import began" : "";
         if (!dropped.isEmpty()) {
             LauncherLog::write("launch", label + " not started: " + dropped);
             if (!key.isEmpty() && prefix->text() == p) apps->setActivity(key, AppBrowser::State::Ready);

@@ -66,7 +66,7 @@ QByteArray shipped(const Entry &e);
 // Empty when <tree> still is what the manifest <root>/<relPath> says, and that manifest's shipped() digest is <sha256>;
 // else the first difference found, or why that cannot be told. A file is hashed again (counted in *rehashed) only
 // when its size, times or inode differ, and then differs only if its content, type or mode does. Differing attributes
-// count too; the root's own mode is not recorded.
+// count too; the root's own mode is not recorded. Setting *cancel ends the check, which then reports that.
 QString changes(const QString &tree, const QString &root, const QString &relPath, const QByteArray &sha256,
-                int *rehashed = nullptr);
+                int *rehashed = nullptr, const std::atomic<bool> *cancel = nullptr);
 }
