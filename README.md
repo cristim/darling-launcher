@@ -26,7 +26,7 @@ on stdout with exit code 3. When the command itself succeeded, output that canno
 be written exits 4. Signals keep their default behavior: SIGINT, SIGTERM and a closed
 pipe (SIGPIPE) terminate the launcher.
 Display-probe reasons also go to stderr. The `nightly`, `libs`, `langid-import`, `frameworks-import`, `system-resources-import`,
-`dyld-cache` and `deps` subcommands (also callable
+`dyld-cache`, `deps` and `prefix` subcommands (also callable
 after a leading `--headless`) use their own documented command outputs and exit codes;
 pass `--help` after the subcommand name for details.
 The read-only app listing requires an explicitly named macOS-layout source directory:
@@ -92,6 +92,8 @@ darling-launcher system-resources-import --volume /path/to/macos --prefix /path/
 darling-launcher system-resources-import --volume /path/to/macos --prefix /path/to/prefix --yes
 darling-launcher system-resources-import --volume /path/to/macos --prefix /path/to/prefix --yes --only CoreGlyphs,CoreGlyphsPrivate
 ```
+
+**Planning a prefix update (dry run).** `darling-launcher prefix plan DIR --to nightly-... [--json]` says what moving the prefix to another installed nightly would move away (old copies of Darling's own files), keep, or be blocked by. It changes nothing and applying it is not built yet. `--from` names the nightly that last started the prefix, when that is not recorded. It refuses rather than guess: a running prefix, a nightly without a file manifest or with changed files, copy mode or fuse-overlayfs, files it cannot read. An old copy below a directory is held back as blocking, because nothing yet records that a prefix never ran with a setuid Darling, which can hide directories with a marker only root can read.
 
 **Checking a launch log.** `darling-launcher deps check --prefix DIR --app Applications/X.app --log FILE --json` reads what one run of one app printed and reports what was missing; it writes nothing and imports nothing. It reads three messages: `Library not loaded`, `<Name> framework bundle could not be found`, and the assertion about the language data in `/usr/share/langid`. The `Resource lookup` and `Couldn't locate catalog` lines described below are not read yet, so an empty report does not mean nothing is missing. `--runtime-root` is resolved as for the imports, and without `--volume` the one mounted macOS volume is used.
 

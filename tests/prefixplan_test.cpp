@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "libraries.h"
 #include "nightly_fixture.h"
+#include "prefixcli.h"
 #include "prefixplan.h"
 #include "safefs.h"
 #include <QCryptographicHash>
+#include <QDirIterator>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QProcess>
 #include <QScopeGuard>
 #include <QtTest>
 #include <sys/file.h>
@@ -44,7 +48,10 @@ QString shippedFile(const QString &id, const QString &path) { return runtime(id)
 
 // An installed nightly with these files, its manifest and the digest in its receipt.
 bool install(const QString &id, const QMap<QString, QByteArray> &files) {
-    makeNightly(fakeDarling("exit 0"), id);
+    // A plan must run nothing: either program of a nightly leaves this file behind.
+    const QByteArray called = "#!/bin/sh\n# userns_allowed\n: > '" + QFile::encodeName(home("was-run")) + "'\n";
+    makeNightly(called, id);
+    if (!writeFile(runtime(id) + "/opt/darling/bin/darlingserver", called, true)) return false;
     for (auto it = files.cbegin(); it != files.cend(); ++it)
         if (!writeFile(shippedFile(id, it.key()), it.value())) return false;
     QCryptographicHash digest(QCryptographicHash::Sha256);
@@ -70,6 +77,33 @@ bool amendRecord(const QString &key, const QJsonValue &value) {
     record.insert(key, value);
     return writeFile(recordFile(), QJsonDocument(record).toJson());
 }
+// Everything below $HOME: what it is, what it holds and when it was last changed.
+QMap<QByteArray, QByteArray> snapshot() {
+    QMap<QByteArray, QByteArray> out;
+    QStringList paths{QDir::homePath()};
+    QDirIterator walk(QDir::homePath(), QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+    while (walk.hasNext()) paths << walk.next();
+    for (const QString &path : std::as_const(paths)) {
+        struct stat st {};
+        ::lstat(QFile::encodeName(path).constData(), &st);
+        QByteArray what = QByteArray::number(st.st_mode) + ' ' + QByteArray::number(qint64(st.st_mtim.tv_sec)) + '.'
+                          + QByteArray::number(qint64(st.st_mtim.tv_nsec)) + ' ' + QByteArray::number(qint64(st.st_ctim.tv_sec)) + '.'
+                          + QByteArray::number(qint64(st.st_ctim.tv_nsec)) + ' ';
+        if (S_ISREG(st.st_mode)) what += read(path);
+        out.insert(QFile::encodeName(path), what);
+    }
+    return out;
+}
+int cli(const QStringList &args, QString *out, QString *err) {
+    out->clear();
+    err->clear();
+    QTextStream o(out), e(err);
+    // The host's own processes stay out of the running check.
+    const PrefixState::ProcFs real = PrefixState::systemProcFs();
+    const auto restore = qScopeGuard([&] { PrefixState::systemProcFs() = real; });
+    PrefixState::systemProcFs().procRoot = home("proc");
+    return prefixMain(args, o, e);
+}
 }
 
 class PrefixPlanTest : public QObject {
@@ -88,6 +122,7 @@ private slots:
         QDir(home("p")).removeRecursively();
         QDir(home("p.workdir")).removeRecursively();
         QDir(home("proc")).removeRecursively();
+        QFile::remove(home("was-run"));
         QVERIFY(QDir().mkpath(home("proc")));
         procFs.procRoot = home("proc");
         QVERIFY(install(kOld, {{"usr/lib/stale.dylib", "old"}, {"usr/lib/changed.dylib", "old"}, {"top", "old"}}));
@@ -101,6 +136,26 @@ private slots:
         QString error;
         QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
     }
+    void planReadsTheRecordAndChangesNothing() {
+        QVERIFY(amendRecord("never_setuid", true));
+        QVERIFY(writeFile(prefix + "/.darling-launcher/lock", ""));
+        const auto before = snapshot();
+        QString out, err;
+        QCOMPARE(cli({"plan", prefix, "--to", kNew, "--json"}, &out, &err), 0);
+        QCOMPARE(cli({"plan", prefix, "--to", kNew}, &out, &err), 0);
+        QCOMPARE(snapshot(), before);
+        QVERIFY2(out.contains("from: " + QString(kOld)) && out.contains("overlay feature history: not verifiable")
+                     && out.contains("2 to move, 1 blocking") && out.contains("usr/lib/stale.dylib\t(stale)")
+                     && out.contains("usr/lib/changed.dylib\t(changed-system-file)") && out.contains("Users/u/notes\t(unknown)"),
+                 qPrintable(out));
+        // Without a lock file none is made.
+        QVERIFY(QDir(prefix + "/.darling-launcher").removeRecursively());
+        const auto bare = snapshot();
+        QCOMPARE(cli({"plan", prefix, "--to", kNew}, &out, &err), 0);
+        QCOMPARE(snapshot(), bare);
+        QVERIFY(!QFile::exists(home("was-run")));
+        QVERIFY(!read("/proc/self/mountinfo").contains(QFile::encodeName(QDir::homePath())));
+    }
     void staleCopiesBelowADirectoryNeedProofAboutMarkers() {
         Plan plan;
         QString error;
@@ -108,6 +163,9 @@ private slots:
         QVERIFY(!plan.markersReadable);
         QCOMPARE(rows(plan.result.moves), QStringList({"top:10"}));
         QCOMPARE(rows(plan.result.blocking), QStringList({"usr/lib/changed.dylib:12", "usr/lib/stale.dylib:10"}));
+        QString out, err;
+        QCOMPARE(cli({"plan", prefix, "--to", kNew}, &out, &err), 0);
+        QVERIFY2(out.contains("overlay opaque markers: unknown") && out.contains("stale, overlay markers unknown"), qPrintable(out));
     }
     void importedFilesAreKept() {
         QVERIFY(writeFile(prefix + "/Applications/A.app/Contents/x", "a"));
@@ -120,6 +178,21 @@ private slots:
         QVERIFY2(make(request(), &plan, &error), qPrintable(error));
         QCOMPARE(plan.result.counts[int(Rule::Import)], 4); // the bundle, its folder, its file and the library
         QVERIFY(rows(plan.result.kept).contains("usr/lib/stale.dylib:2"));
+    }
+    void namesAreSafeToPrintAndExactInJson() {
+        const QByteArray name = "bad\n\x1b[31m\xff 100%";
+        QFile file(QFile::decodeName(QFile::encodeName(prefix) + '/' + "plain"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.close();
+        QCOMPARE(::rename(QFile::encodeName(prefix + "/plain").constData(), (QFile::encodeName(prefix) + '/' + name).constData()), 0);
+        QString out, err;
+        QCOMPARE(cli({"plan", prefix, "--to", kNew}, &out, &err), 0);
+        for (const QChar c : std::as_const(out)) QVERIFY2(c == '\n' || c == '\t' || (c >= ' ' && c < QChar(127)), qPrintable(out));
+        QCOMPARE(cli({"plan", prefix, "--to", kNew, "--json"}, &out, &err), 0);
+        QList<QByteArray> paths;
+        for (const QJsonValue &item : QJsonDocument::fromJson(out.toUtf8()).object()["data"].toObject()["keep"].toArray())
+            paths << QByteArray::fromPercentEncoding(item.toObject()["path"].toString().toLatin1());
+        QVERIFY(paths.contains(name));
     }
     void fromIsNeededOnlyWhenNothingRecordsIt() {
         Plan plan;
@@ -205,6 +278,20 @@ private slots:
         Plan plan;
         QVERIFY(!make(r, &plan, &error));
         QVERIFY2(error.contains(expected), qPrintable(error));
+    }
+    void commandLine() {
+        QString out, err;
+        for (const QStringList &bad : {QStringList{}, {"plan"}, {"plan", prefix}, {"plan", prefix, "--to"},
+                                       {"apply", prefix, "--to", kNew}, {"plan", prefix, "extra", "--to", kNew}})
+            QCOMPARE(cli(bad, &out, &err), 2);
+        QCOMPARE(cli({"plan", home("none"), "--to", kNew, "--json"}, &out, &err), 3);
+        QVERIFY2(out.contains("\"code\":\"refused\""), qPrintable(out));
+        // The launcher hands `prefix` to this command.
+        QProcess process;
+        process.start(LAUNCHER_BIN, {"--headless", "prefix", "plan"});
+        QVERIFY(process.waitForFinished());
+        QCOMPARE(process.exitCode(), 2);
+        QVERIFY(process.readAllStandardError().contains("prefix plan <prefix> --to ID"));
     }
     void plan_exempts_var_tmp() {
         const Runtime to{{"var", {kLink, "private/var"}}, {"tmp", {kLink, "private/tmp"}}};
