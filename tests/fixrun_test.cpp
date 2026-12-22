@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "agentharvest.h"
+#include "componenttree.h"
 #include "fixrun.h"
+#include "nightlyruntime.h"
 #include <QDir>
 #include <QLockFile>
 #include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
 #include <csignal>
+#include <unistd.h>
 
 namespace {
 QByteArray git(const QString &dir, const QStringList &args) {
@@ -59,6 +62,98 @@ private slots:
         QVERIFY2(second.error.isEmpty(), qPrintable(second.error));
         QVERIFY(second.workspace != first.workspace);
         QCOMPARE(second.base.toLatin1(), git(upstream.path(), {"rev-parse", "HEAD"}));
+    }
+
+    void aPinnedCommitIsCheckedOutOrNothingIs() {
+        QTemporaryDir upstream;
+        git(upstream.path(), {"init", "-q"});
+        QVERIFY(commit(upstream.path(), "a.txt"));
+        const QString pinned = git(upstream.path(), {"rev-parse", "HEAD"});
+        QVERIFY(commit(upstream.path(), "b.txt"));
+        git(upstream.path(), {"checkout", "-q", "-b", "side"});
+        QVERIFY(commit(upstream.path(), "c.txt"));
+        const QString side = git(upstream.path(), {"rev-parse", "HEAD"});
+        git(upstream.path(), {"checkout", "-q", "-"});
+
+        const auto source = FixRun::prepare("darlinghq/pinned", "{}", {}, upstream.path(), pinned);
+        QVERIFY2(source.error.isEmpty(), qPrintable(source.error));
+        QCOMPARE(source.base, pinned);
+        const QString tree = AgentHarvest::sourceDir(source.workspace);
+        QVERIFY(QFileInfo::exists(tree + "/a.txt") && !QFileInfo::exists(tree + "/b.txt"));
+
+        // One on another branch, one the clone never had, and a name that moves.
+        for (const QString &bad : {side, QString(40, '0'), QString("HEAD")}) {
+            const auto refused = FixRun::prepare("darlinghq/pinned", "{}", {}, upstream.path(), bad);
+            QVERIFY2(!refused.error.isEmpty() && refused.workspace.isEmpty(), qPrintable(bad));
+        }
+    }
+
+    void takesTheBaseOnlyFromAUsableTree() {
+        const QString data = home.path() + "/.darling-launcher", id = "nightly-20261220-0123456789";
+        const QString nightly = data + "/runtimes/" + id, tree = data + "/component-trees/" + id, json = tree + "/component-tree.json";
+        const QString commit = "0123456789" + QString(30, 'a'), sha(40, 'b');
+        const QString launcher = NightlyRuntime::launcherPath(nightly);
+        const auto put = [](const QString &path, const QByteArray &bytes) {
+            QDir().mkpath(QFileInfo(path).absolutePath());
+            QFile::remove(path);
+            QFile file(path);
+            return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+        };
+        const auto text = [&](const QString &top, const QString &path, const QString &pin) {
+            return QString(R"({"commit":"%1","repos":{"darlinghq/foo":{"path":"%2","sha":"%3"}}})").arg(top, path, pin).toUtf8();
+        };
+        const auto why = [&](const QString &repo = "darlinghq/foo") {
+            QString reason;
+            const QString base = ComponentTree::read(launcher).base(repo, &reason);
+            return base.isEmpty() ? reason : base;
+        };
+        QVERIFY2(why().contains("is not installed"), qPrintable(why()));
+        QString reason;
+        QVERIFY(ComponentTree::read("/usr/bin/darling").base("darlinghq/foo", &reason).isEmpty() && reason.contains("nightly"));
+        QVERIFY(QDir().mkpath(nightly + "/opt/darling/libexec/darling/private/etc") && QDir().mkpath(tree + "/source/src/foo") && QDir().mkpath(tree + "/build"));
+        for (const QString &program : {launcher, nightly + "/opt/darling/bin/darlingserver"})
+            QVERIFY(put(program, "userns_allowed") && QFile::setPermissions(program, QFile::ReadOwner | QFile::ExeOwner));
+        QVERIFY2(why().contains("receipt"), qPrintable(why()));
+        QVERIFY(put(nightly + "/nightly-receipt.json", R"({"commit":"0123456789"})"));
+        QVERIFY2(why().contains("no component tree"), qPrintable(why()));
+
+        QVERIFY(put(json, text(commit, "source/src/foo", sha)));
+        QCOMPARE(why(), sha);
+        QCOMPARE(why("darlinghq/darling"), commit); // the superproject is at the tree's own commit
+        QVERIFY2(why("darlinghq/bar").contains("does not hold"), qPrintable(why("darlinghq/bar")));
+        QVERIFY(put(json, text(commit, ".", sha)));
+        QCOMPARE(why(), sha);
+
+        QVERIFY(put(json, text(QString(40, 'c'), "source/src/foo", sha)));
+        QVERIFY2(why().contains("the nightly from"), qPrintable(why()));
+        QVERIFY(QFile::link(tree + "/source/src", tree + "/linked"));
+        QVERIFY(QDir().mkpath(tree + "/../outside"));
+        const QList<QByteArray> bad = {
+            "not json", text(commit.left(39), "source/src/foo", sha), text(commit, "source/src/foo", "main"), text(commit, "source/src/foo", sha.toUpper()),
+            text(commit, "../outside", sha), text(commit, tree + "/source/src/foo", sha), text(commit, "linked/foo", sha), text(commit, "src/absent", sha),
+            text(commit, "source/src/foo", sha).replace("darlinghq/foo", "foo"), text(commit, "source/src/foo", sha).replace("darlinghq/foo", "darlinghq/darling"),
+            text(commit, "source/src/foo", sha) + QByteArray(1 << 20, ' '), "{\"commit\":\"" + commit.toUtf8() + "\",\"repos\":[]}"};
+        for (const QByteArray &bytes : bad) {
+            QVERIFY(put(json, bytes));
+            QVERIFY2(why().contains("not usable"), bytes.left(200).constData());
+        }
+        // A link in place of a folder that is built from would lead the build elsewhere.
+        QVERIFY(put(json, text(commit, ".", sha)));
+        for (const char *part : {"source", "build"}) {
+            QVERIFY(QDir(tree).rename(part, "moved") && QFile::link(tree + "/moved", tree + '/' + part));
+            QVERIFY2(why().contains("not usable"), qPrintable(why()));
+            QVERIFY(QFile::remove(tree + '/' + part));
+            QVERIFY2(why().contains("not usable"), qPrintable(why()));
+            QVERIFY(QDir(tree).rename("moved", part));
+            QCOMPARE(why(), sha);
+        }
+        // Neither a link nor a second name of the file is followed.
+        QVERIFY(put(tree + "/real.json", text(commit, "source/src/foo", sha)) && QFile::remove(json));
+        QVERIFY(QFile::link(tree + "/real.json", json));
+        QVERIFY2(why().contains("not usable"), qPrintable(why()));
+        QVERIFY(QFile::remove(json));
+        QCOMPARE(::link(QFile::encodeName(tree + "/real.json").constData(), QFile::encodeName(json).constData()), 0);
+        QVERIFY2(why().contains("not usable"), qPrintable(why()));
     }
 
     void failedOrCancelledClonesLeaveNothing() {

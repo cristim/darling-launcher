@@ -15,7 +15,8 @@ QString spaceProblem(const QString &folder, qint64 repoBytes);
 struct Source { QString workspace, cleanClone, base, error; };
 // Updates the launcher's own clone of repo and makes a new workspace holding the report and that source.
 // Blocks and uses the network: run it off the GUI thread. url exists for tests; empty means github.com.
-Source prepare(const QString &repo, const QByteArray &report, const std::function<bool()> &cancelled = {}, const QString &url = {});
+// base is the commit to start from, which the default branch must contain; empty means its newest one.
+Source prepare(const QString &repo, const QByteArray &report, const std::function<bool()> &cancelled = {}, const QString &url = {}, const QString &base = {});
 // Keeps the harvested patch outside the workspace and returns its path; empty on failure.
 QString savePatch(const QString &workspace, const QByteArray &patch, QString *error);
 }

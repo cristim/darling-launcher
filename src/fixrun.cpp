@@ -75,7 +75,7 @@ bool FixRun::validRepo(const QString &repo) {
     return valid.match(repo).hasMatch();
 }
 
-FixRun::Source FixRun::prepare(const QString &repo, const QByteArray &report, const std::function<bool()> &cancelled, const QString &url) {
+FixRun::Source FixRun::prepare(const QString &repo, const QByteArray &report, const std::function<bool()> &cancelled, const QString &url, const QString &base) {
     Source source;
     const auto failed = [](const QString &why) { Source s; s.error = why; return s; };
     if (!validRepo(repo)) return failed("Choose a darlinghq repository.");
@@ -106,6 +106,12 @@ FixRun::Source FixRun::prepare(const QString &repo, const QByteArray &report, co
         if (!git({"-C", source.cleanClone, "rev-parse", "--verify", "refs/remotes/origin/HEAD"}, cancelled, &source.error, &sha))
             return failed("Cannot find the default branch of " + repo + ". " + source.error);
         source.base = QString::fromLatin1(sha);
+        if (!base.isEmpty()) {
+            if (!git({"-C", source.cleanClone, "merge-base", "--is-ancestor", base, source.base}, cancelled, &source.error))
+                return failed("The commit the nightly was built from, " + base + ", is not in the history of the default branch of " + repo
+                              + ". No agent was started. " + source.error);
+            source.base = base;
+        }
     }
     source.workspace = folders + "/fix-" + QUuid::createUuid().toString(QUuid::Id128).left(12);
     if (!QDir().mkdir(source.workspace) || !privateDir(source.workspace)) return failed("Cannot create the fix workspace.");
