@@ -1241,6 +1241,19 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         self.assertEqual(json.loads(record.read_text())["launcher"], "/other/darling")
         self.assertFalse(Path(str(prefix) + ".calls").exists())
 
+    def test_the_files_are_compared_under_the_prefix_lock(self):
+        self.nightly()
+        lock = self.fx.data / "prefixes/default/.darling-launcher/lock"
+        lock.touch()
+
+        def compare(*_):
+            with open(lock) as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raise mcp.ToolError("a writer got the prefix during the comparison")
+
+        with patch.object(mcp.nightlies, "check_files", compare):
+            self.refused("launch_app", {"prefix": "default", "app": "Calc", "confirm": True}, "BlockingIOError")
+
     def test_an_older_nightly_is_never_run(self):
         root = self.nightly()
         (root / "bin/darling").write_text('#!/bin/sh\n: > "$DPREFIX.ran"\n')
