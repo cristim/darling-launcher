@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "nightlyinstall.h"
+#include "discovery.h"
+#include "nightliescli.h"
+#include "diskfloor.h"
+#include "nightlystore.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QTemporaryDir>
+#include <QtTest>
+#include <sys/stat.h>
+using namespace LauncherReleases;
+namespace {
+const QString build = "20261221-a187a99405";
+void write(const QString &path, const QByteArray &contents, mode_t mode = 0644) {
+    QDir().mkpath(QFileInfo(path).path());
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    file.write(contents);
+    file.close();
+    QCOMPARE(chmod(QFile::encodeName(path).constData(), mode), 0);
+}
+// Synthetic archives shaped like the real ones: rooted at ./, bin/darling setuid. Nothing in them is ever run.
+struct Fixture {
+    QTemporaryDir temporary;
+    QString root = temporary.path(), machoTree = root + "/macho", hostTree = root + "/host";
+    LauncherNightly::Request request;
+    LauncherNightly::DiskCheck diskFloor = [](const QString &, qint64) { return QString(); };
+    LauncherNightly::Result install() { return LauncherNightly::install(request, diskFloor); }
+    Fixture() {
+        const QString guest = machoTree + "/opt/darling/libexec/darling/";
+        write(guest + "private/etc/hosts", "guest");
+        write(guest + "usr/bin/write", "x", 02755);
+        QDir().mkpath(guest + "private/tmp");
+        chmod(QFile::encodeName(guest + "private/tmp").constData(), 01777);
+        QFile::link("/Volumes/SystemRoot/dev", guest + "dev");
+        write(hostTree + "/opt/darling/bin/darling", "host", 04755);
+        request.macho = root + "/darling-" + build + "-macho.tar.xz";
+        request.host = root + "/darling-" + build + "-host-x86_64.tar.xz";
+        request.sums = root + "/SHA256SUMS";
+        request.dataRoot = root;
+        request.arch = "x86_64";
+    }
+    void pack() {
+        QByteArray sums;
+        for (const auto &[tree, archive] : {std::pair(machoTree, request.macho), std::pair(hostTree, request.host)}) {
+            QCOMPARE(QProcess::execute("tar", {"-cJf", archive, "--owner=0", "--group=0", "-C", tree, "."}), 0);
+            QFile file(archive);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            sums += QCryptographicHash::hash(file.readAll(), QCryptographicHash::Sha256).toHex() + "  " + QFileInfo(archive).fileName().toUtf8() + "\n";
+        }
+        write(request.sums, sums);
+    }
+    QString runtimes() const { return request.dataRoot + "/runtimes"; }
+    QString runtime() const { return runtimes() + "/nightly-" + build; }
+    // The error of an install that must leave nothing behind.
+    QString refused() {
+        const auto result = install();
+        const QStringList left = QDir(runtimes()).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot);
+        if (result.status == InstallStatus::Installed || !result.runtime.isEmpty() || !left.isEmpty()) return "not refused cleanly: " + left.join(' ');
+        return result.error;
+    }
+};
+unsigned modeOf(const QString &path) {
+    struct stat info;
+    return lstat(QFile::encodeName(path).constData(), &info) == 0 ? info.st_mode & 07777 : ~0u;
+}
+}
+class NightlyInstallTest : public QObject {
+    Q_OBJECT
+    QTemporaryDir isolated;
+private slots:
+    // The store reads the launcher's settings; never the real ones.
+    void initTestCase() {
+        QVERIFY(isolated.isValid());
+        qputenv("HOME", isolated.path().toUtf8());
+        qputenv("XDG_CONFIG_HOME", (isolated.path() + "/config").toUtf8());
+    }
+    void installsBothArchivesAsOneTree() {
+        Fixture f; f.pack();
+        QList<qint64> asked;
+        f.diskFloor = [&](const QString &path, qint64 needed) { asked << (path == f.runtimes() ? needed : -1); return QString(); };
+        // Leftovers of a killed install are reclaimed.
+        write(f.runtime() + ".partial/opt/junk", "x");
+        QVERIFY(QDir().mkdir(f.runtime() + ".partial.made"));
+        write(f.runtimes() + "/.archive-abcdef/junk", "x");
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        QCOMPARE(result.status, InstallStatus::Installed);
+        QCOMPARE(result.runtime, f.runtime());
+        QCOMPARE(runtimeLayoutError(f.runtime(), nightlyLayout()), QString());
+        QCOMPARE(QDir(f.runtimes()).entryList(QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"nightly-" + build});
+        for (const char *path : {"bin/darling", "libexec/darling/usr/bin/write", "libexec/darling/private/tmp"})
+            QCOMPARE(modeOf(f.runtime() + "/opt/darling/" + path) & 07000, 0u);
+        QCOMPARE(QFile::symLinkTarget(f.runtime() + "/opt/darling/libexec/darling/dev"), QString("/Volumes/SystemRoot/dev"));
+        QFile file(f.runtime() + "/nightly-receipt.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto receipt = QJsonDocument::fromJson(file.readAll()).object();
+        QCOMPARE(receipt.value("date").toString(), QString("20261221"));
+        QCOMPARE(receipt.value("commit").toString(), QString("a187a99405"));
+        QCOMPARE(receipt.value("unpacked_bytes").toInteger(), qint64(10));
+        QCOMPARE(receipt.value("archives").toArray().size(), 2);
+        QCOMPARE(receipt.value("signed"), QJsonValue(false));
+        QCOMPARE(asked.size(), 2);
+        QCOMPARE(asked[0], QFileInfo(f.request.macho).size() + QFileInfo(f.request.host).size());
+        QCOMPARE(asked[1], qint64(10));
+        QVERIFY(f.install().error.contains("already exists"));
+    }
+    void namesAndDigestsMustMatchOneBuild() {
+        Fixture f; f.pack();
+        const auto good = f.request;
+        f.request.arch = "riscv64";
+        QVERIFY(f.refused().contains("no host archive for riscv64"));
+        f.request = good; f.request.arch = "aarch64";
+        QVERIFY(f.refused().contains("is not a nightly host-arm64 archive name"));
+        f.request = good; std::swap(f.request.macho, f.request.host);
+        QVERIFY(f.refused().contains("is not a nightly macho archive name"));
+        f.request = good; f.request.host = f.root + "/darling-20261220-a187a99405-host-x86_64.tar.xz";
+        QVERIFY(f.refused().contains("different builds"));
+        f.request = good;
+        QFile sums(f.request.sums);
+        QVERIFY(sums.open(QIODevice::ReadOnly));
+        const QByteArray text = sums.readAll(), first = text.left(text.indexOf('\n') + 1), second = text.mid(first.size());
+        sums.close();
+        write(f.request.sums, first);
+        QVERIFY(f.refused().contains("does not list"));
+        write(f.request.sums, first + QByteArray(64, '0') + second.mid(64));
+        QVERIFY(f.refused().contains("SHA-256 mismatch"));
+        write(f.request.sums, text + first);
+        QVERIFY(f.refused().contains("twice"));
+        write(f.request.sums, text + "not a digest line\n");
+        QVERIFY(f.refused().contains("unparsable line"));
+        write(f.request.sums, QByteArray(65 * 1024, '\n') + text);
+        QVERIFY(f.refused().contains("larger than"));
+        write(f.request.sums, text);
+        QVERIFY(QFile::rename(f.request.sums, f.root + "/real-sums") && QFile::link(f.root + "/real-sums", f.request.sums));
+        QVERIFY(f.refused().contains("symlink"));
+    }
+    void capsPreflightAndCancelStop() {
+        Fixture f; f.pack();
+        const auto good = f.request;
+        f.request.maxArchive = QFileInfo(f.request.host).size() - 1;
+        QVERIFY(f.refused().contains("larger than"));
+        f.request = good; f.request.maxUnpacked = 9;
+        QVERIFY(f.refused().contains("more than the limit of 9"));
+        f.request = good;
+        for (int stopAt : {1, 2}) {
+            int calls = 0;
+            f.diskFloor = [&](const QString &, qint64) { return ++calls == stopAt ? QString("disk floor") : QString(); };
+            QCOMPARE(f.refused(), QString("disk floor"));
+            QCOMPARE(calls, stopAt);
+        }
+        f.diskFloor = [](const QString &, qint64) { return QString(); };
+        f.request.cancelled = [&] { return QFileInfo::exists(f.runtime() + ".partial/opt"); };
+        auto result = f.install();
+        QCOMPARE(result.status, InstallStatus::Cancelled);
+        QVERIFY(!QFileInfo::exists(f.runtime() + ".partial") && !QFileInfo::exists(f.runtime()));
+        f.request.cancelled = [&] { return QFileInfo::exists(f.runtime() + ".partial/nightly-receipt.json"); };
+        result = f.install();
+        QCOMPARE(result.status, InstallStatus::Cancelled);
+        QVERIFY(!QFileInfo::exists(f.runtime() + ".partial") && !QFileInfo::exists(f.runtime()));
+        QVERIFY(!QFileInfo::exists(f.runtime() + ".partial.made"));
+    }
+    void unsafeContentIsRefused() {
+        // tar lists the folder alias itself, so the link collides with it; prefix_test covers writes through a link.
+        { Fixture f; QFile::link("bin", f.machoTree + "/opt/darling/alias"); write(f.hostTree + "/opt/darling/alias/x", "x"); f.pack();
+          QVERIFY(f.refused().contains("listed twice: opt/darling/alias")); }
+        { Fixture f; write(f.machoTree + "/opt/darling/bin/darling", "twice"); f.pack(); QVERIFY(f.refused().contains("listed twice")); }
+        { Fixture f; write(f.hostTree + "/opt/darling/bin/other", "x", 04755); f.pack(); QVERIFY(f.refused().contains("unexpected setuid")); }
+        // Passes the listing but not the check of what was extracted.
+        { Fixture f; QFile::remove(f.hostTree + "/opt/darling/bin/darling"); write(f.hostTree + "/opt/darling/bin/darling", "host", 0644); f.pack();
+          QVERIFY(f.refused().contains("executable")); }
+    }
+    void leftoversNeedTheLaunchersMarker() {
+        Fixture f; f.pack();
+        write(f.runtime() + ".partial/opt/junk", "x");
+        QVERIFY(f.install().error.contains("left it behind"));
+        QVERIFY(QFileInfo::exists(f.runtime() + ".partial/opt/junk"));
+        QVERIFY(QDir().mkdir(f.runtime() + ".partial.made"));
+        // Markers of other builds, left by a kill after publishing: only an empty one goes.
+        const QString orphan = f.runtimes() + "/nightly-20260101-0000000001.partial.made", used = f.runtimes() + "/nightly-20260102-0000000002.partial.made";
+        QVERIFY(QDir().mkdir(orphan));
+        write(used + "/kept", "x");
+        QCOMPARE(f.install().error, QString());
+        QVERIFY(!QFileInfo::exists(f.runtime() + ".partial.made"));
+        QVERIFY(!QFileInfo::exists(orphan));
+        QVERIFY(QFileInfo::exists(used + "/kept"));
+    }
+    void storeLimitAndInheritedOptions() {
+        Fixture f; f.pack();
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8()); qputenv("TAR_OPTIONS", "--exclude=darling");
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); qunsetenv("TAR_OPTIONS"); });
+        for (int i = 1; i <= NightlyStore::kLimit; ++i)
+            write(f.runtimes() + QString("/nightly-2026010%1-000000000%1/nightly-receipt.json").arg(i), QString(R"({"date":"2026010%1","commit":"000000000%1"})").arg(i).toUtf8());
+        QVERIFY(f.install().error.contains("limit 3"));
+        QVERIFY(QDir(f.runtimes() + "/nightly-20260101-0000000001").removeRecursively());
+        QCOMPARE(f.install().error, QString());
+    }
+    void publishRechecksTheStoreLimit() {
+        Fixture f; f.pack();
+        int calls = 0;
+        // Three other installs finish while this one is unpacking.
+        f.diskFloor = [&](const QString &, qint64) {
+            if (++calls != 2) return QString();
+            for (int i = 1; i <= NightlyStore::kLimit; ++i)
+                write(f.runtimes() + QString("/nightly-2026010%1-000000000%1/nightly-receipt.json").arg(i), QString(R"({"date":"2026010%1","commit":"000000000%1"})").arg(i).toUtf8());
+            return QString();
+        };
+        QVERIFY(f.install().error.contains("limit 3"));
+        QVERIFY(!QFileInfo::exists(f.runtime()) && !QFileInfo::exists(f.runtime() + ".partial") && !QFileInfo::exists(f.runtime() + ".partial.made"));
+    }
+    void unpackingStopsAtTheVettedTotal() {
+        Fixture f; f.pack();
+        write(f.hostTree + "/opt/darling/bin/darling", "host!", 0755);
+        const QString bigger = f.root + "/bigger.tar.xz";
+        QCOMPARE(QProcess::execute("tar", {"-cJf", bigger, "--owner=0", "--group=0", "-C", f.hostTree, "."}), 0);
+        int calls = 0;
+        // Swaps the private copy after it was vetted, which nothing but this test can do.
+        f.diskFloor = [&](const QString &root, qint64) {
+            if (++calls < 2) return QString();
+            for (const QString &folder : QDir(root).entryList({".archive-*"}, QDir::Dirs | QDir::Hidden)) {
+                const QString copy = root + "/" + folder + "/" + QFileInfo(f.request.host).fileName();
+                if (!QFile::remove(copy) || !QFile::copy(bigger, copy)) return QString("swap failed");
+            }
+            return QString();
+        };
+        QCOMPARE(f.refused(), QString("extraction wrote more than 10 bytes"));
+    }
+    void storeAcceptsTheInstalledNightly() {
+        Fixture f; f.pack();
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        const QString data = LauncherDiscovery::dataRoot(), proc = f.root + "/proc", id = "nightly-" + build;
+        QVERIFY(data.startsWith(f.root));
+        write(proc + "/self/mountinfo", "");
+        QVERIFY(QDir().mkpath(proc + "/1"));
+        f.request.dataRoot = data;
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        QCOMPARE(result.id, id);
+        QString output, errors;
+        QTextStream out(&output), err(&errors);
+        QCOMPARE(nightliesMain({"installed"}, out, err), 0);
+        QVERIFY(output.startsWith(id + "\t2026-12-21\ta187a99405\t"));
+        // What `remove <id> --yes` calls, with a fake /proc so that processes of this machine cannot change the answer.
+        QString report, error;
+        QVERIFY2(NightlyStore::remove(data, id, true, &report, &error, proc), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(result.runtime));
+        QVERIFY(NightlyStore::installed(data, proc).isEmpty());
+    }
+    void commandLine() {
+        Fixture f; f.request.arch = hostArchitecture();
+        if (f.request.arch != "x86_64") f.request.host.replace("x86_64", "arm64");
+        f.pack();
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        QString output, errors;
+        QTextStream out(&output), err(&errors);
+        const QStringList args{"install", "--macho", f.request.macho, "--host", f.request.host, "--sums", f.request.sums};
+        for (const QStringList &bad : {QStringList{"install"}, args.mid(0, 5), args + QStringList{"--sums", "x"}, QStringList{"install", "--macho", "a", "--macho", "b", "--host", "c"}, QStringList{"install", "--what", "a"} + args.mid(3)})
+            QCOMPARE(nightliesMain(bad, out, err), 2);
+        QVERIFY(errors.contains("nightly install --macho") && errors.contains("not signed"));
+        output.clear();
+        QCOMPARE(nightliesMain({"install", "--json"}, out, err), 2);
+        QCOMPARE(QJsonDocument::fromJson(output.toUtf8()).object().value("error").toObject().value("code").toString(), QString("invalid-input"));
+        const QString floor = DiskFloor::error(f.root, 1 << 20);
+        if (!floor.isEmpty()) QSKIP(qPrintable(floor));  // the command always applies the real disk floor
+        output.clear(); errors.clear();
+        QCOMPARE(nightliesMain(args, out, err), 0);
+        QVERIFY(errors.contains("not signed") && output.startsWith("installed "));
+        output.clear();
+        QCOMPARE(nightliesMain(args + QStringList{"--json"}, out, err), 3);
+        const auto refusal = QJsonDocument::fromJson(output.toUtf8()).object().value("error").toObject();
+        QCOMPARE(refusal.value("code").toString(), QString("refused"));
+        QVERIFY(refusal.value("message").toString().contains("already exists"));
+    }
+};
+QTEST_GUILESS_MAIN(NightlyInstallTest)
+#include "nightlyinstall_test.moc"
