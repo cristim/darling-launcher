@@ -85,6 +85,7 @@ int nightliesMainAt(const QUrl &baseUrl, const QStringList &args, QTextStream &o
     const Verb verbs[] = {
         {"list", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return listVerb(baseUrl, a, o, e); }, kListUsage},
         {"installed", nightlyInstalledVerb, "usage: darling-launcher nightly installed [--json]"},
+        {"remove", nightlyRemoveVerb, "usage: darling-launcher nightly remove <id> --yes [--json]"},
     };
     const bool help = args.contains("--help") || args.contains("-h");
     QStringList usage;

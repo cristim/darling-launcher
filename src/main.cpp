@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window.h"
 #include "cli.h"
+#include "discovery.h"
 #include "displayprobe.h"
 #include "log.h"
+#include "nightlystore.h"
 #include "stagesupervisor.h"
 #include <QApplication>
 #include <QByteArray>
 #include <QDir>
 #include <QTextStream>
 #include <QTimer>
+#include <QtConcurrentRun>
 #include <cstdio>
 #include <cstring>
 int main(int argc, char **argv) {
@@ -38,6 +41,11 @@ int main(int argc, char **argv) {
     app.setApplicationName("Darling Launcher");
     LauncherLog::installQtHandler();
     LauncherLog::write("app", "started, data folder " + QDir::homePath() + "/.darling-launcher");
+    // Interrupted removals can hold tens of thousands of files, so the window does not wait for them.
+    (void)QtConcurrent::run([dataRoot = LauncherDiscovery::dataRoot()] {
+        const QString leftover = NightlyStore::sweep(dataRoot);
+        if (!leftover.isEmpty()) LauncherLog::write("app", leftover);
+    });
     const bool mountAll = LauncherCli::parseMountAll(app.arguments());
     Window window({}, mountAll);
     window.show();

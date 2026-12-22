@@ -138,7 +138,7 @@ The **Opt in: source fix workflow** action opens the troubleshooting dialog desc
 
 `darling-launcher nightly list [--json] [--limit N]` lists darlinghq's public binary nightlies, newest first (20 by default), without a login. It reads the listing of the bucket behind <https://downloads.darlinghq.org/#/nightly/> over HTTPS and refuses redirects. A build is `nightly-<date>-<sha10>` and is complete only when the macho archive, the host archive for this machine's architecture and SHA256SUMS all exist; others are shown as incomplete with the missing files, including a file whose listed size, date or MD5 value is malformed, or an archive over 2 GiB. Object names under `nightly/` that are not recognised are counted and noted on stderr, and the command fails if there are some and no build at all. `--json` uses the same envelope as `apps list`; exit codes are 0, 2 (usage), 3 (listing unavailable) and 4 (output not written). Nothing is downloaded, verified or installed. Nightlies are not signed, and SHA256SUMS comes from the same bucket as the archives, so checking it detects corruption, not tampering.
 
-`darling-launcher nightly installed [--json]` lists the installed nightlies with their size and whether each is selected, recorded for a prefix or running. At most three can be installed.
+`darling-launcher nightly installed [--json]` lists the installed nightlies with their size and whether each is selected, recorded for a prefix or running. At most three can be installed. `darling-launcher nightly remove <id> --yes` deletes that runtime folder and nothing else: prefixes are kept, and a nightly that is selected, recorded for a prefix or running is refused.
 
 ## Current limits
 
