@@ -189,7 +189,8 @@ bool apply(const ApplyRequest &request, ApplyReport *out, QString *code, QString
                                                  : "Nothing was agreed for this app yet; pass a log of one of its runs.");
     // A volume that was agreed on is not swapped for another one that happens to be mounted.
     if (r.volume.isEmpty()) r.volume = record.volume.isEmpty() ? request.mountedVolume : record.volume;
-    if (!r.volume.isEmpty()) r.volume = record.volume = QDir::cleanPath(QFileInfo(r.volume).absoluteFilePath());
+    if (!r.volume.isEmpty()) r.volume = QDir::cleanPath(QFileInfo(r.volume).absoluteFilePath());
+    if (!request.agree.isEmpty() && !r.volume.isEmpty()) record.volume = r.volume; // a listing, mistyped or not, chooses nothing
     out->volume = r.volume;
     for (const QString &token : std::as_const(record.agreed)) {
         Finding f;

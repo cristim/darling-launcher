@@ -339,6 +339,41 @@ private slots:
         QVERIFY(s.item(kHydra).detail.contains(s.volume));
         QCOMPARE(s.copied(kHydra), QByteArray("<none>"));
     }
+    void onlyAgreeingStoresTheVolume() {
+        Setup s;
+        QVERIFY(s.agreeTo(kLog, {"data:langid"}));
+        const QByteArray stored = read(s.record());
+        s.request.need.volume = s.volume + ".mistyped";
+        QVERIFY(s.run(kLog));
+        QCOMPARE(s.report.volume, s.volume + ".mistyped");
+        QCOMPARE(read(s.record()), stored);
+    }
+    void printedCommandNamesTheListedVolume() {
+        Setup s;
+        put(s.log, kLog.toUtf8());
+        const QByteArray data = qgetenv("XDG_DATA_HOME");
+        qputenv("XDG_DATA_HOME", QFile::encodeName(s.dir.path() + "/data"));
+        const auto restore = qScopeGuard([&] { data.isNull() ? qunsetenv("XDG_DATA_HOME") : qputenv("XDG_DATA_HOME", data); });
+        QString out, err;
+        QStringList mounted{s.volume};
+        const auto run = [&](const QStringList &args) {
+            out.clear(); err.clear();
+            QTextStream o(&out), e(&err);
+            return depsRun(args, o, e, [&] { return mounted; });
+        };
+        const QStringList base{"import", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--log", s.log};
+        QCOMPARE(run(base), 3); // the one mounted volume is picked, and written out
+        QVERIFY2(out.contains("macOS volume: " + s.volume + "\n") && out.contains("--volume '" + s.volume + "' --executable"), qPrintable(out));
+        QCOMPARE(run({"check", "--prefix", s.prefix, "--app", "Applications/T.app", "--runtime-root", s.tree, "--log", s.log}), 3);
+        QVERIFY2(out.contains("macOS volume: " + s.volume + "\n") && out.contains("available\tlibrary"), qPrintable(out));
+        mounted << s.volume + ".other"; // two mounted: neither is picked
+        QCOMPARE(run(base), 3);
+        QVERIFY2(out.contains("macOS volume: none (unavailable)") && !out.contains("--volume"), qPrintable(out));
+        mounted = {s.volume};
+        const QString odd = s.dir.path() + QString::fromUtf8("/v \xf0\x9f\x98\x80");
+        QCOMPARE(run(base + QStringList{"--volume", odd}), 3);
+        QVERIFY2(out.contains("--volume '" + odd + "' --executable") && out.count("--volume") == 1, qPrintable(out));
+    }
     void unavailableVolumeIsStoredAsAnAbsolutePath() {
         Setup s;
         const QString here = QDir::currentPath();

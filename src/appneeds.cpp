@@ -68,8 +68,15 @@ QList<Finding> parseLog(const QString &text) {
 // Names and lines come from the app and from files a guest can write, paths from the volume.
 QString printable(const QString &text, int max) {
     QString out = text.left(max);
-    for (QChar &c : out)
-        if (!c.isPrint() || c.category() == QChar::Separator_Line || c.category() == QChar::Separator_Paragraph) c = '?';
+    for (qsizetype i = 0; i < out.size(); ++i) { // by code point: a character outside the first 64K is two units
+        const bool pair = out[i].isHighSurrogate() && i + 1 < out.size() && out[i + 1].isLowSurrogate();
+        const char32_t c = pair ? QChar::surrogateToUcs4(out[i], out[i + 1]) : out[i].unicode();
+        if (!QChar::isPrint(c) || QChar::category(c) == QChar::Separator_Line || QChar::category(c) == QChar::Separator_Paragraph) {
+            out[i] = '?';
+            if (pair) out[i + 1] = '?';
+        }
+        if (pair) ++i;
+    }
     return out;
 }
 

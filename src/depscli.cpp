@@ -49,6 +49,10 @@ QJsonObject json(const AppNeeds::Report &report, const QString &volume) {
 }
 
 int depsMain(const QStringList &args, QTextStream &out, QTextStream &err) {
+    return depsRun(args, out, err, LauncherCore::mountedMacVolumes);
+}
+
+int depsRun(const QStringList &args, QTextStream &out, QTextStream &err, const std::function<QStringList()> &mountedVolumes) {
     if (args == QStringList{"--help"}) { out << kHelp; return 0; }
     const bool importing = args.value(0) == "import";
     if (!importing && args.value(0) != "check") return usage(err, "the verbs are check and import");
@@ -75,7 +79,7 @@ int depsMain(const QStringList &args, QTextStream &out, QTextStream &err) {
                               values.value("--volume"), values.value("--log"), {}};
     QString mounted;
     if (!values.contains("--volume")) {
-        const QStringList volumes = LauncherCore::mountedMacVolumes();
+        const QStringList volumes = mountedVolumes();
         if (volumes.size() == 1) mounted = volumes.first();
         if (!importing) request.volume = mounted; // import asks the stored volume first
     }
@@ -109,13 +113,17 @@ int depsMain(const QStringList &args, QTextStream &out, QTextStream &err) {
         if (!applied.offers.isEmpty()) {
             out << "Not imported without your agreement:\n";
             QString command = "darling-launcher deps import";
-            bool shown = true; // a path with control characters cannot be printed as a command
+            bool shown = true; // what cannot be printed as it is cannot be printed as a command
+            const auto word = [&](const QString &value) {
+                shown = shown && printable(value, int(value.size())) == value;
+                command += ' ' + (value.startsWith("--") ? value : LauncherCore::shellQuote(value));
+            };
             for (int i = 1; i < args.size(); ++i) {
-                if (args[i] == "--executable" || args[i] == "--agree") { ++i; continue; }
-                if (args[i] == "--json") continue;
-                shown = shown && printable(args[i], int(args[i].size())) == args[i];
-                command += ' ' + (args[i].startsWith("--") ? args[i] : LauncherCore::shellQuote(args[i]));
+                if (args[i] == "--executable" || args[i] == "--agree" || args[i] == "--volume") { ++i; continue; }
+                if (args[i] != "--json") word(args[i]);
             }
+            // the one that was listed, also when it was only the one mounted: another may be mounted by the time it is run
+            if (!volume.isEmpty()) { word("--volume"); word(volume); }
             command += " --executable " + applied.executable;
             for (const AppNeeds::Offer &offer : std::as_const(applied.offers)) {
                 out << "  " << offer.token << '\t'
@@ -125,7 +133,7 @@ int depsMain(const QStringList &args, QTextStream &out, QTextStream &err) {
                 command += " --agree " + LauncherCore::shellQuote(offer.token);
             }
             if (shown) out << "To agree to exactly these for this executable:\n  " << command << '\n';
-            else out << "A path holds control characters, so the command is not printed. Add --executable " << applied.executable
+            else out << "A path holds control or invisible characters, so the command is not printed. Add --executable " << applied.executable
                      << " and one --agree per line above.\n";
         }
     }
