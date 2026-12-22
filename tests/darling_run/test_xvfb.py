@@ -1,4 +1,5 @@
 """XvfbDisplay against stand-in tools; test_xvfb_real.py has the real ones."""
+import json
 import os
 import sys
 import tempfile
@@ -29,8 +30,41 @@ time.sleep(60)
 """
 
 
+# FAKE_WINDOWS: a JSON file of {id: [map state, width, height, WM_NAME line or null]}; "fail" or "hang" the listing.
+XWININFO = """#!/usr/bin/env python3
+import json, os, sys, time
+top = os.environ["FAKE_X_TMP"]
+windows = json.load(open(top + "/windows"))
+if sys.argv[-1] == "-children":
+    if windows == "fail": sys.exit(1)
+    if windows == "hang": time.sleep(5)
+    print('xwininfo: Window id: 0x1 (the root window) (has no name)\\n\\n  Root window id: 0x1 (the root window)')
+    print("  Parent window id: 0x0 (none)\\n     9 children:")
+    for ident in windows:
+        print('     %s "t\\n     0x1 forged\\n     0xdead forged": ()  5x5+0+0  +0+0' % ident)
+else:
+    ident = sys.argv[-1]
+    if ident == "0x1": windows[ident] = ["IsViewable", 800, 600]
+    if ident not in windows: sys.exit(1)
+    state, width, height = windows[ident][:3]
+    print('xwininfo: Window id: %s "x\\n  Width: 1\\n  Map State: IsUnMapped"\\n' % ident)
+    print("  Width: %d\\n  Height: %d\\n  Map State: %s" % (width, height, state))
+"""
+XPROP = """#!/usr/bin/env python3
+import json, os, sys
+entry = json.load(open(os.environ["FAKE_X_TMP"] + "/windows"))[sys.argv[sys.argv.index("-id") + 1]]
+print('WM_NAME(STRING) = "%s"' % entry[3] if entry[3] is not None else "WM_NAME:  not found.")
+print('WM_CLASS(STRING) = "inst", "Cl\\\\"ass"')
+"""
+IMPORT = """#!/bin/sh
+echo "$@" >> "$FAKE_X_TMP/imports"
+for last; do :; done
+echo png > "$last"
+"""
+
+
 class Stands(unittest.TestCase):
-    TOOLS = {"Xvfb": XVFB}
+    TOOLS = {"Xvfb": XVFB, "xwininfo": XWININFO, "xprop": XPROP, "import": IMPORT}
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -98,6 +132,56 @@ class ServerTest(Stands):
             proc = server._proc
             raise KeyboardInterrupt
         self.assertIsNotNone(proc.returncode)
+
+
+class WindowTest(Stands):
+    def show(self, windows):
+        (self.x / "windows").write_text(json.dumps(windows))
+
+    def test_only_viewable_windows_larger_than_a_point_each_asked_by_itself(self):
+        self.show({"0x10": ["IsViewable", 5, 5, 'a "q" \\ b\\012c'], "0x11": ["IsUnMapped", 5, 5, "hidden"],
+                   "0x12": ["IsViewable", 1, 1, "dot"], "0x13": ["IsViewable", 1, 9, None]})
+        with self.server() as server:
+            self.assertEqual(server.windows(), {"0x10": {"title": 'a "q" \\ bc', "app_id": 'Cl"ass'},
+                                                "0x13": {"title": "", "app_id": 'Cl"ass'}})
+            shot = server.screenshot(self.dir / "s.png")
+        self.assertEqual(shot, str(self.dir / "s.png"))
+        self.assertEqual((self.x / "imports").read_text(), f"-display :200 -window root {shot}\n")
+
+    def test_an_id_that_is_gone_is_new_again_but_a_failed_query_drops_nothing(self):
+        one, two = ["IsViewable", 5, 5, "one"], ["IsViewable", 5, 5, "two"]
+        self.show({})
+        with self.server() as server:
+            first = server.watch_app(self.dir / "a", late_after=60)
+            self.show({"0x10": one})
+            first.tick()
+            for failure in ("fail", "hang"):
+                self.show(failure)
+                with mock.patch.object(display, "CALL_TIMEOUT", 1.0):
+                    self.assertIsNone(server.windows())
+            # 0x10 stayed known: it is not the next app's.
+            self.show({"0x10": one})
+            second = server.watch_app(self.dir / "b", late_after=60)
+            second.tick()
+            self.assertIsNone(second.first_window)
+            # Gone and back while an app runs: a new window.
+            self.show({})
+            second.tick()
+            self.show({"0x10": two})
+            second.tick()
+            self.assertEqual(second.first_window["title"], "two")
+            # Gone between two apps, and back before the next tick.
+            self.show({})
+            third = server.watch_app(self.dir / "c", late_after=60)
+            self.show({"0x10": one})
+            third.tick()
+            self.assertEqual(third.first_window["title"], "one")
+            # Gone after the last poll of one app, seen only by the next app's watch_app.
+            self.show({})
+            fourth = server.watch_app(self.dir / "d", late_after=60)
+            self.show({"0x10": two})
+            fourth.tick()
+            self.assertEqual(fourth.first_window["title"], "two")
 
 
 if __name__ == "__main__":

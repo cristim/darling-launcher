@@ -2,6 +2,7 @@
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -138,6 +139,11 @@ class HeadlessDisplay(_Display):
             shutil.rmtree(self.runtime_dir, ignore_errors=True)
 
 
+def _unescape(text, escapes):
+    """xprop writes control characters as octal; in a class it also escapes quotes and backslashes."""
+    return re.sub(rf"\\({escapes})", lambda m: chr(int(m[1], 8)) if len(m[1]) == 3 else m[1], text)
+
+
 def _x_files(number):
     """The lock and socket of display :number, and the name a server may hold while making the socket."""
     socket = f"{X_TMP}/.X11-unix/X{number}"
@@ -160,6 +166,7 @@ class XvfbDisplay(_Display):
     def __init__(self, log_dir, size):
         super().__init__(log_dir, size)
         self.display = self._number = None
+        self._earlier = set()  # the running watch's
 
     def __enter__(self):
         log_path = self.log_dir / "xvfb.log"
@@ -190,6 +197,57 @@ class XvfbDisplay(_Display):
                 raise DisplayError(f"Xvfb :{number} did not get ready, see {self.log_dir / 'xvfb.log'}")
             time.sleep(0.05)
         return False
+
+    def _x(self, tool, *args):
+        return _call([tool, "-display", self.display, *args], dict(os.environ, LC_ALL="C.UTF-8"))
+
+    def windows(self):
+        """{X id: {"title", "app_id"}} of the root's viewable children, menus too, or None when a query failed. No
+        window manager runs, so these are the apps' own windows."""
+        listed = self._x("xwininfo", "-root", "-children")
+        if listed is None or listed.returncode:
+            return None
+        text = listed.stdout.decode("utf-8", "replace")
+        root = re.search(r"Window id: (0x[0-9a-f]+)", text)
+        found, existing = {}, set()
+        # Only ids are taken from the list: a title may hold a newline and so forge a row.
+        for ident in dict.fromkeys(re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", text)):
+            if root and ident == root[1]:
+                continue
+            about = self._x("xwininfo", "-id", ident)
+            if about is None:
+                return None
+            if about.returncode:
+                continue
+            existing.add(ident)
+            # The title comes first in this output, so the last match is the server's own field.
+            fields = dict(re.findall(r"(?m)^\s*(Width|Height|Map State): (\w+)", about.stdout.decode("utf-8", "replace")))
+            if fields.get("Map State") != "IsViewable" or int(fields["Width"]) * int(fields["Height"]) <= 1:
+                continue
+            named = self._x("xprop", "-id", ident, "WM_NAME", "WM_CLASS")
+            if named is None:
+                return None
+            if named.returncode:
+                continue
+            said = named.stdout.decode("utf-8", "replace")
+            title = re.search(r'(?m)^WM_NAME\(\w+\) = "(.*)"$', said)
+            kind = re.search(r'(?m)^WM_CLASS\(\w+\) = "(?:\\.|[^"\\])*", "((?:\\.|[^"\\])*)"', said)
+            found[ident] = {"title": clean(_unescape(title[1], "[0-7]{3}")) if title else "",
+                            "app_id": clean(_unescape(kind[1], "[0-7]{3}|.")) if kind else ""}
+        # X gives a later client the ids of an earlier one, so an id that is gone is nobody's.
+        self._seen &= existing
+        self._earlier &= existing
+        return found
+
+    def screenshot(self, path):
+        done = self._x("import", "-window", "root", str(path))
+        return str(path) if done is not None and done.returncode == 0 else None
+
+    def watch_app(self, shot_prefix, late_after):
+        self.windows()
+        watch = super().watch_app(shot_prefix, late_after)
+        self._earlier = watch._earlier
+        return watch
 
     def stop(self):
         proc, self._proc = self._proc, None
