@@ -1,6 +1,7 @@
 """XvfbDisplay against stand-in tools; test_xvfb_real.py has the real ones."""
 import json
 import os
+import signal
 import sys
 import tempfile
 import unittest
@@ -10,7 +11,8 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from darling_run import display  # noqa: E402
 
-# FAKE_XVFB: "exit:N,..." numbers it exits at, "stubborn" ignores TERM, "mute" never gets ready.
+# FAKE_XVFB: "exit:N,..." numbers it exits at, "stubborn" ignores TERM, "mute" never gets ready, "crash" leaves its
+# files and dies at number 200, "foreign" writes a lock that names another pid.
 XVFB = """#!/usr/bin/env python3
 import os, signal, sys, time
 top, mode, number = os.environ["FAKE_X_TMP"], os.environ.get("FAKE_XVFB", ""), sys.argv[1][1:]
@@ -20,12 +22,13 @@ if mode.startswith("exit:") and number in mode[5:].split(","): sys.exit(1)
 if mode == "stubborn": signal.signal(signal.SIGTERM, signal.SIG_IGN)
 if mode != "mute":
     open(top + "/.X11-unix/X" + number, "w").close()
-    open(top + "/.X" + number + "-lock", "w").write("%10d\\n" % os.getpid())
+    open(top + "/.X" + number + "-lock", "w").write("%10d\\n" % (1 if mode == "foreign" else os.getpid()))
+if mode == "crash" and number == "200": os._exit(1)
 def end(*_):
     for name in ("/.X11-unix/X" + number, "/.X" + number + "-lock"):
         os.unlink(top + name)
     sys.exit(0)
-if mode != "stubborn": signal.signal(signal.SIGTERM, end)
+if mode not in ("stubborn", "foreign"): signal.signal(signal.SIGTERM, end)
 time.sleep(60)
 """
 
@@ -98,7 +101,7 @@ class ServerTest(Stands):
             proc = server._proc
             self.assertEqual((server.display, server.alive()), (":200", True))
         self.assertEqual((self.x / "argv").read_text(),
-                         f":200 -screen 0 800x600x24 -nolisten tcp -auth {server.authority}\n")
+                         f":200 -screen 0 800x600x24 -noreset -nolisten tcp -auth {server.authority}\n")
         self.assertFalse(os.path.exists(os.path.dirname(server.authority)))
         self.assertEqual((proc.returncode, self.files()), (0, []))
 
@@ -122,6 +125,12 @@ class ServerTest(Stands):
             with self.assertRaisesRegex(display.DisplayError, "Xvfb :200 did not get ready"):
                 self.server().__enter__()
         self.assertFalse(os.path.exists(f"/proc/{(self.x / 'pid').read_text()}"))
+
+    def test_a_lock_that_names_another_process_is_not_ready(self):
+        with mock.patch.object(display, "START_TIMEOUT", 1.0), mock.patch.dict(os.environ, {"FAKE_XVFB": "foreign"}):
+            with self.assertRaisesRegex(display.DisplayError, "Xvfb :200 did not get ready"):
+                self.server().__enter__()
+        self.assertEqual(self.files(), [".X11-unix/X200", ".X200-lock"])
 
     def test_each_server_has_a_cookie_of_its_own_gone_after_a_failed_start_too(self):
         files = []
@@ -148,6 +157,22 @@ class ServerTest(Stands):
             with self.server():
                 (self.x / ".X200-lock").write_text("%10d\n" % os.getpid())  # another server's by now
         self.assertEqual(self.files(), [".X11-unix/X200", ".X200-lock"])
+
+    def test_a_server_that_died_by_itself_leaves_nothing_but_another_ones_files_stay(self):
+        for sig in (signal.SIGKILL, signal.SIGSEGV):
+            with self.server() as server:
+                server._proc.send_signal(sig)
+                server._proc.wait(5)
+            self.assertEqual(self.files(), [], sig)
+        with self.server() as server:
+            server._proc.kill()
+            server._proc.wait(5)
+            (self.x / ".X200-lock").write_text("%10d\n" % os.getpid())
+        self.assertEqual(self.files(), [".X11-unix/X200", ".X200-lock"])
+
+    def test_a_server_that_dies_while_it_starts_leaves_nothing(self):
+        with mock.patch.dict(os.environ, {"FAKE_XVFB": "crash"}), self.server() as server:
+            self.assertEqual((server.display, self.files()), (":201", [".X11-unix/X201", ".X201-lock"]))
 
     def test_an_error_in_the_block_stops_the_server(self):
         with self.assertRaises(KeyboardInterrupt), self.server() as server:

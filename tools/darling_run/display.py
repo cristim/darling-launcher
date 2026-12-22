@@ -40,15 +40,14 @@ def _call(argv, env):
 
 
 def _end(proc, *steps):
-    """Takes each step and gives proc 2 s to end; True when it took the last one."""
+    """Takes each step and gives proc 2 s to end."""
     for step in steps:
         step()
         try:
             proc.wait(2)
-            return step == steps[-1]
+            return
         except subprocess.TimeoutExpired:
             pass
-    return True
 
 
 class _Display:
@@ -200,7 +199,9 @@ class XvfbDisplay(_Display):
         """False when Xvfb exited, so that the next number may be tried."""
         # Never -displayfd: with it Xvfb ignores a live lock and replaces the socket of a running server.
         self._number = number
-        argv = ["Xvfb", f":{number}", "-screen", "0", f"{self.size}x24", "-nolisten", "tcp", "-auth", self.authority]
+        # Without -noreset the server resets when its last client leaves, and refuses whoever connects just then.
+        argv = ["Xvfb", f":{number}", "-screen", "0", f"{self.size}x24", "-noreset", "-nolisten", "tcp",
+                "-auth", self.authority]
         self._proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         lock, socket, _ = _x_files(number)
         deadline = time.monotonic() + START_TIMEOUT
@@ -211,6 +212,7 @@ class XvfbDisplay(_Display):
             if time.monotonic() > deadline:
                 raise DisplayError(f"Xvfb :{number} did not get ready, see {self.log_dir / 'xvfb.log'}")
             time.sleep(0.05)
+        self._remove_files()
         return False
 
     def _x(self, tool, *args):
@@ -265,15 +267,20 @@ class XvfbDisplay(_Display):
         self._earlier = watch._earlier
         return watch
 
+    def _remove_files(self):
+        """A server that was killed or crashed leaves its files behind. They are ours only while the lock still names
+        our process, and that one is reaped."""
+        lock, socket, _ = _x_files(self._number)
+        if self._proc.returncode is not None and _owner(lock) == self._proc.pid:
+            for path in (socket, lock):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(path)
+
     def stop(self):
-        proc, self._proc = self._proc, None
-        # A killed server leaves its files behind. They are ours only while the lock still names our reaped process.
-        if proc and _end(proc, proc.terminate, proc.kill) and proc.returncode is not None:
-            lock, socket, _ = _x_files(self._number)
-            if _owner(lock) == proc.pid:
-                for path in (socket, lock):
-                    with contextlib.suppress(FileNotFoundError):
-                        os.unlink(path)
+        if self._proc:
+            _end(self._proc, self._proc.terminate, self._proc.kill)
+            self._remove_files()
+            self._proc = None
         if self._auth_dir:
             shutil.rmtree(self._auth_dir, ignore_errors=True)
 
