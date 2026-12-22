@@ -162,6 +162,22 @@ private slots:
         ::close(a);
         const int b = SafeFs::lockFile(d.path(), ".x/lock", 0700, &err); QVERIFY(b >= 0); ::close(b);
     }
+    void sharedHoldersExcludeOnlyAnExclusiveOne() {
+        QTemporaryDir d; QString err;
+        const int a = SafeFs::lockFileShared(d.path(), ".x/lock", 0700, &err); QVERIFY2(a >= 0, qPrintable(err));
+        const int b = SafeFs::lockFileShared(d.path(), ".x/lock", 0700, &err); QVERIFY2(b >= 0, qPrintable(err));
+        ::close(a);
+        QVERIFY(SafeFs::lockFile(d.path(), ".x/lock", 0700, &err) < 0); // one shared holder is left
+        ::close(b);
+        const int c = SafeFs::lockFile(d.path(), ".x/lock", 0700, &err); QVERIFY(c >= 0);
+        bool busy = false;
+        QVERIFY(SafeFs::lockFileShared(d.path(), ".x/lock", 0700, &err, &busy) < 0);
+        QVERIFY2(busy && err.contains("holds .x/lock"), qPrintable(err));
+        ::close(c);
+        QVERIFY(QDir(d.path()).mkpath(".x/folder"));
+        QVERIFY(SafeFs::lockFileShared(d.path(), ".x/folder", 0700, &err, &busy) < 0);
+        QVERIFY2(!busy && !err.contains("holds") && err.contains(".x/folder"), qPrintable(err));
+    }
     void lockRefusesSymlinkedDirectory() {
         QTemporaryDir d, evil; QString err;
         QVERIFY(QFile::link(evil.path(), d.path() + "/.x"));

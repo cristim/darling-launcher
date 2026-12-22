@@ -49,6 +49,24 @@ bool split(const QString &relPath, QStringList *dirs, QString *leaf, QString *er
     *dirs = relPath.split('/'); *leaf = dirs->takeLast();
     return true;
 }
+int openLocked(const QString &root, const QString &relPath, mode_t dirMode, int operation, QString *error, bool *busy) {
+    if (busy) *busy = false;
+    QStringList dirs; QString leaf;
+    if (!split(relPath, &dirs, &leaf, error)) return -1;
+    Fd dir(openDirs(root, dirs, true, dirMode, nullptr, error));
+    if (dir.fd < 0) return -1;
+    Fd file(::openat(dir.fd, leaf.toUtf8().constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
+    struct stat st;
+    if (file.fd < 0 || ::fstat(file.fd, &st) != 0) { fail(error, sysError("Cannot open lock file " + relPath)); return -1; }
+    if (!S_ISREG(st.st_mode)) { fail(error, "Cannot open lock file " + relPath + ": not a regular file"); return -1; }
+    if (::flock(file.fd, operation | LOCK_NB) != 0) {
+        const bool held = errno == EWOULDBLOCK;
+        if (busy) *busy = held;
+        fail(error, held ? "Another launcher process holds " + relPath : sysError("Cannot lock " + relPath));
+        return -1;
+    }
+    return file.release();
+}
 }
 
 namespace SafeFs {
@@ -244,16 +262,12 @@ bool removeTree(int parentFd, const char *name, QString *error, const char *last
     return ::unlinkat(parentFd, name, AT_REMOVEDIR) == 0 || fail(error, sysError("Cannot delete " + shown));
 }
 
-int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error) {
-    QStringList dirs; QString leaf;
-    if (!split(relPath, &dirs, &leaf, error)) return -1;
-    Fd dir(openDirs(root, dirs, true, dirMode, nullptr, error));
-    if (dir.fd < 0) return -1;
-    Fd file(::openat(dir.fd, leaf.toUtf8().constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600));
-    struct stat st;
-    if (file.fd < 0 || ::fstat(file.fd, &st) != 0 || !S_ISREG(st.st_mode)) { fail(error, "Cannot open lock file " + relPath); return -1; }
-    if (::flock(file.fd, LOCK_EX | LOCK_NB) != 0) { fail(error, "Another launcher process holds " + relPath); return -1; }
-    return file.release();
+int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy) {
+    return openLocked(root, relPath, dirMode, LOCK_EX, error, busy);
+}
+
+int lockFileShared(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy) {
+    return openLocked(root, relPath, dirMode, LOCK_SH, error, busy);
 }
 
 int openRead(const QString &root, const QString &relPath, qint64 *size, QString *error) {

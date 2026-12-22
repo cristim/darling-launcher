@@ -75,6 +75,9 @@ bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error
 // Removes parentFd/name (file, link or whole tree) under the same rules, on parentFd's filesystem only. `last` names an entry
 // of the tree that is deleted after everything else. Already absent is success.
 bool removeTree(int parentFd, const char *name, QString *error, const char *last = nullptr);
-// flock(LOCK_EX|LOCK_NB) on a regular file; returns the descriptor (close it to unlock) or -1.
-int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error);
+// flock(LOCK_EX|LOCK_NB) on a regular file; returns the descriptor (close it to unlock) or -1. *busy says the failure
+// is another holder; any other failure names the system's reason.
+int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy = nullptr);
+// The same with LOCK_SH: any number of these hold together, and none beside lockFile().
+int lockFileShared(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy = nullptr);
 }
