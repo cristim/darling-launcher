@@ -288,6 +288,13 @@ class XvfbDisplay(_Display):
         self._earlier &= existing
         return found
 
+    def look_between(self, still_idle):
+        """A look while no X11 app is watched. What is open while no app runs at all is no later app's; still_idle()
+        says after the look whether that was so, as an app may have started during it."""
+        found = self.windows()
+        if found and still_idle():
+            self._seen.update(found)
+
     def screenshot(self, path):
         done = self._x("import", "-window", "root", str(path))
         return str(path) if done is not None and done.returncode == 0 else None

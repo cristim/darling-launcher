@@ -263,7 +263,9 @@ that are larger than 1x1, menus included, with `_NET_WM_NAME`, or without it `WM
 that, or when one query fails (an app that grabs the server does that), the look reports nothing and takes no
 screenshot; the next one tries again. X
 gives a later app the window ids of an earlier one; the window list is polled between apps for that reason, but an
-app that opens a window with a reused id between two polls (0.5 s or less) is missed.
+app that opens a window with a reused id between two polls (0.5 s or less) is missed. A window opened while no app
+runs (by a process an earlier app left behind) belongs to no later app; one it opens while another app runs, or so
+shortly before the next app that no poll fell between, is counted as that next app's.
 
 ```json
 {"slot": "/home/me/work/prefixes/lane/slot", "install": "/home/me/darling-installs/current",

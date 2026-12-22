@@ -36,6 +36,12 @@ def _gate_chain(supervisor):
     return chain
 
 
+def _progress(records):
+    """The apps that have started, and those of them that still run."""
+    started = {name for name, record in records.items() if record.start}
+    return started, {name for name in started if records[name].end is None}
+
+
 class Gate:
     """The gate holds the slot's locks: once any process of it is gone, another job may take the slot. why is what to
     report then; a supervisor that died first breaks the chain too, and that is not the gate's doing."""
@@ -289,7 +295,9 @@ class Job:
                             x11_watched = x11_watched or app["display"] == "x11"
                     # Between X11 apps too: an id has to be seen gone before a later app can be given it again.
                     if xvfb and not x11_watched:
-                        xvfb.windows()
+                        ran = _progress(records)
+                        xvfb.look_between(
+                            lambda: not ran[1] and _progress(spec.read_records(out, [app["id"] for app in apps])) == ran)
                 time.sleep(POLL_S)
         finally:
             if guest.poll() is None:

@@ -208,6 +208,28 @@ class WindowTest(Stands):
         self.assertEqual((self.x / "imports").read_text(), f"-display :200 -window root {shot}\n")
         self.assertEqual((self.x / "authorities").read_text(), f"{server.authority}\n")
 
+    def test_what_opens_while_no_app_runs_belongs_to_no_later_app(self):
+        one, two = ["IsViewable", 5, 5, "one"], ["IsViewable", 5, 5, "two"]
+        with self.server() as server:
+            self.show({"0x10": one})
+            first = server.watch_app(self.dir / "a", late_after=60)
+            first.tick()
+            self.show({"0x20": two})  # left behind by the first app; its own window is gone
+            server.look_between(lambda: True)
+            second = server.watch_app(self.dir / "b", late_after=60)
+            second.tick()
+            self.assertIsNone(second.first_window)
+            # Opened before the second app's first look, one of them with the first app's id.
+            self.show({"0x10": one, "0x20": two, "0x30": two})
+            second.tick()
+            self.assertEqual([w["title"] for w in second.windows], ["one", "two"])
+            # An app started during the look: nothing of it is counted as earlier.
+            self.show({"0x40": one})
+            server.look_between(lambda: False)
+            third = server.watch_app(self.dir / "c", late_after=60)
+            third.tick()
+            self.assertEqual(third.first_window["title"], "one")
+
     def test_only_an_answer_that_the_window_is_not_there_means_gone(self):
         self.show({"0x10": ["IsViewable", 5, 5, "gone"], "0x11": ["IsViewable", 5, 5, "here"]})
         with self.server() as server:
