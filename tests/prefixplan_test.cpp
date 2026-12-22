@@ -356,6 +356,7 @@ private slots:
         QCOMPARE(rows(held.moves), QStringList());
         QCOMPARE(rows(held.blocking), QStringList({"d:7"}));
         QVERIFY(held.blocking.first().markersUnknown);
+        QVERIFY(!held.blocking.first().move); // what an apply would act on
         // A tree that holds an imported app, or an opaque directory, stays.
         QCOMPARE(rows(run({}, to, entries, {{"d/a/b"}, {}}).moves), QStringList());
         QVector<Entry> opaque = entries;
@@ -388,6 +389,7 @@ private slots:
         QCOMPARE(rows(held.moves), QStringList({"l:10", "top:10"}));
         QCOMPARE(rows(held.blocking), QStringList({"d/f:10"}));
         QCOMPARE(held.held, 1);
+        QVERIFY(!held.blocking.first().move);
     }
     void plan_entry_hides_dir_blocks() {
         const Runtime from{{"f", {kFile, "x"}}}, to{{"f", {kDir, {}}}, {"l", {kDir, {}}}};
