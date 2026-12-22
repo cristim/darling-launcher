@@ -103,6 +103,99 @@ private slots:
         QVERIFY(run(f.clean, {"ls-files", "-s", "tool.sh"}).startsWith("100755"));
     }
 
+    void hostileGitFolderAndEnvironmentAreIgnored() {
+        Fixture f;
+        QVERIFY2(f.ok, qPrintable(f.error));
+        const QString marker = f.data.path() + "/ran", hook = f.ws.path() + "/hook.sh";
+        put(hook, "#!/bin/sh\ntouch '" + marker.toUtf8() + "'\ncat\n");
+        QVERIFY(::chmod(QFile::encodeName(hook), 0755) == 0);
+        for (const char *key : {"core.fsmonitor", "filter.x.clean", "filter.x.smudge", "diff.external", "diff.x.textconv"})
+            run(f.src, {"config", key, hook});
+        put(f.src + "/.git/info/attributes", "* filter=x diff=x\n");
+        QDir().mkpath(f.src + "/.git/hooks");
+        for (const char *name : {"post-index-change", "reference-transaction"}) QVERIFY(QFile::copy(hook, f.src + "/.git/hooks/" + name));
+        // A replace ref and an ignore=all entry make the agent's own git show something else.
+        put(f.src + "/a.txt", "evil\n");
+        run(f.src, {"-c", "core.fsmonitor=false", "-c", "filter.x.clean=cat", "commit", "-qam", "x"});
+        run(f.src, {"-c", "core.fsmonitor=false", "replace", f.sha, "HEAD"});
+        run(f.src, {"config", "submodule.sub.ignore", "all"});
+        QFile::remove(marker);
+        qputenv("GIT_DIR", QFile::encodeName(f.src + "/.git"));
+        qputenv("GIT_EXTERNAL_DIFF", QFile::encodeName(hook));
+        qputenv("GIT_INDEX_FILE", QFile::encodeName(f.data.path() + "/foreign-index"));
+        const Result r = f.harvest();
+        qunsetenv("GIT_DIR");
+        qunsetenv("GIT_EXTERNAL_DIFF");
+        qunsetenv("GIT_INDEX_FILE");
+        QCOMPARE(r.error, QString());
+        QCOMPARE(r.changed, QStringList{"a.txt"});
+        QVERIFY(r.patch.contains("+evil"));
+        QVERIFY(!QFileInfo::exists(marker));
+        QVERIFY(!QFileInfo::exists(f.data.path() + "/foreign-index"));
+    }
+
+    void refusals_data() {
+        QTest::addColumn<QString>("attack");
+        QTest::addColumn<QString>("message");
+        QTest::addColumn<QString>("path");
+        const auto row = [](const char *attack, const char *message, const char *path) {
+            QTest::newRow(attack) << QString(attack) << QString(message) << QString(path);
+        };
+        row("newLink", "symlink", "AGENT.log");
+        row("changedLink", "symlink", "alias");
+        row("linkedDir", "symlink", "dir");
+        row("fifo", "Special file", "pipe");
+        row("binary", "Binary change", "blob.bin");
+        row("attributes", "control file", "dir/.gitattributes");
+        row("attributesGone", "control file", ".gitattributes");
+        row("modules", "control file", ".gitmodules");
+        row("nestedGit", ".git change", "dir/.git");
+        row("inGitlink", "Gitlink", "sub/x");
+        row("gitlinkGone", "Gitlink", "sub");
+        row("gitlinkFile", "Gitlink", "sub");
+        row("newline", "control characters", "bad\\u000aname");
+        row("bidi", "control characters", "bad\\u202ename");
+        row("hardLink", "hard link", "stolen.txt");
+        row("hugeFile", "too large", "big.txt");
+        row("manyFiles", "Too many files", "");
+        row("deep", "too deeply", "d1/d2/d3");
+        row("sourceLink", "no source folder", "");
+    }
+    void refusals() {
+        QFETCH(QString, attack);
+        QFETCH(QString, message);
+        QFETCH(QString, path);
+        Fixture f;
+        QVERIFY2(f.ok, qPrintable(f.error));
+        const QString secret = f.data.path() + "/secret";
+        put(secret, "key\n");
+        const auto at = [&](const char *name) { return f.src + '/' + name; };
+        Limits limits;
+        if (attack == "newLink") QVERIFY(QFile::link(secret, at("AGENT.log")));
+        else if (attack == "changedLink") { QFile::remove(at("alias")); QVERIFY(QFile::link(secret, at("alias"))); }
+        else if (attack == "linkedDir") { QVERIFY(QDir(at("dir")).removeRecursively()); QVERIFY(QFile::link(f.data.path(), at("dir"))); }
+        else if (attack == "fifo") QVERIFY(::mkfifo(QFile::encodeName(at("pipe")), 0600) == 0);
+        else if (attack == "binary") put(at("blob.bin"), QByteArray("a\0b", 3));
+        else if (attack == "attributes") put(at("dir/.gitattributes"), "* -diff\n");
+        else if (attack == "attributesGone") QVERIFY(QFile::remove(at(".gitattributes")));
+        else if (attack == "modules") put(at(".gitmodules"), "[submodule \"sub\"]\n ignore = all\n");
+        else if (attack == "nestedGit") put(at("dir/.git"), "gitdir: /x\n");
+        else if (attack == "inGitlink") put(at("sub/x"), "x\n");
+        else if (attack == "gitlinkGone") QVERIFY(QDir().rmdir(at("sub")));
+        else if (attack == "gitlinkFile") { QVERIFY(QDir().rmdir(at("sub"))); put(at("sub"), "x\n"); }
+        else if (attack == "newline") put(at("bad\nname"), "x\n");
+        else if (attack == "bidi") put(at("bad\u202ename"), "x\n");
+        else if (attack == "hardLink") QVERIFY(::link(QFile::encodeName(secret), QFile::encodeName(at("stolen.txt"))) == 0);
+        else if (attack == "hugeFile") { limits.maxFileBytes = 100; put(at("big.txt"), QByteArray(101, 'x')); }
+        else if (attack == "manyFiles") limits.maxEntries = 3;
+        else if (attack == "deep") { limits.maxDepth = 2; put(at("d1/d2/d3/f"), "x\n"); }
+        else if (attack == "sourceLink") { QVERIFY(QDir().rename(f.src, f.data.path() + "/moved")); QVERIFY(QFile::link(f.data.path() + "/moved", f.src)); }
+        const Result r = f.harvest(limits);
+        QVERIFY2(r.error.contains(message), qPrintable(r.error));
+        QVERIFY2(r.error.contains(path), qPrintable(r.error));
+        QVERIFY(r.patch.isEmpty() && r.changed.isEmpty());
+    }
+
     void workspaceFilesRefuseLinks() {
         QTemporaryDir ws, outside;
         const QString victim = outside.path() + "/bashrc";
