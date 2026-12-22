@@ -77,20 +77,26 @@ void PrefixInit::start() {
     LaunchEnv::stripDyld(&environment);
     QString error;
     if (!LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &environment, request.launcher, request.runtimeRoot, request.prefix, &error)) { finish(false, error); return; }
-    auto gate = std::make_unique<PrefixGate::Start>();
-    if (!NightlyRuntime::beforeStart(request.launcher, request.prefix, environment, *gate, &error)) { finish(false, error); return; }
-    serverWasRunning = serverOf(request.prefix, request.procRoot) != 0;
-    emit progress("Initializing the prefix " + request.prefix + "…");
-    init->setProcessEnvironment(environment);
-    deadline.start(request.initTimeoutMs);
-    gate.release()->follow(init);
-    init->start(request.launcher, {"shell", "/usr/bin/true"});
+    verifying = true;
+    if (const QString nightly = NightlyRuntime::id(request.launcher); !nightly.isEmpty()) emit checking("Checking the files of " + nightly + "…");
+    NightlyRuntime::beforeStartAsync(request.launcher, request.prefix, environment, this, [this](std::unique_ptr<PrefixGate::Start> gate, const QString &why) {
+        verifying = false;
+        if (!running) return; // cancelled meanwhile
+        if (!gate) { finish(false, why); return; }
+        serverWasRunning = serverOf(request.prefix, request.procRoot) != 0;
+        emit progress("Initializing the prefix " + request.prefix + "…");
+        init->setProcessEnvironment(environment);
+        deadline.start(request.initTimeoutMs);
+        gate.release()->follow(init);
+        init->start(request.launcher, {"shell", "/usr/bin/true"});
+    });
 }
 
 void PrefixInit::cancel() { abort("Prefix initialization cancelled."); }
 
 void PrefixInit::abort(const QString &why) {
     if (!running || stopping || !reason.isEmpty()) return;
+    if (verifying) { finish(false, why + " Nothing was started."); return; } // nothing to kill or shut down
     reason = why;
     // Our own child; its finished handler shuts the prefix down.
     if (request.kill) request.kill(init);

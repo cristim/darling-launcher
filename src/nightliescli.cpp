@@ -147,6 +147,7 @@ int useVerb(QStringList args, QTextStream &out, QTextStream &err) {
     QTimer poll;
     QObject::connect(&poll, &QTimer::timeout, &loop, [&] { if (stopRequested) task.cancel(); });
     poll.start(100);
+    QObject::connect(&task, &PrefixInit::checking, &loop, [&](const QString &text) { if (!json) err << text << Qt::endl; });
     task.start();
     if (task.isRunning()) loop.exec();
     std::signal(SIGINT, previousInt);

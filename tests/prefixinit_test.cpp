@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightly_fixture.h"
 #include "prefixinit.h"
+#include "safefs.h"
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -77,6 +78,54 @@ private slots:
         QFile calls(prefix + ".calls"); QVERIFY(calls.open(QIODevice::ReadOnly));
         QCOMPARE(calls.readAll().contains("shutdown "), !before);
     }
+    // The files of a nightly are checked off this thread: nothing is run until that has passed.
+    void aNightlyIsCheckedBeforeItIsInitialized_data() {
+        QTest::addColumn<QString>("how");
+        for (const char *how : {"passes", "cancelled", "destroyed", "refused"}) QTest::newRow(how) << QString(how);
+    }
+    void aNightlyIsCheckedBeforeItIsInitialized() {
+        QFETCH(QString, how);
+        const QString launcher = makeNightly(fakeDarling("exit 0")), prefix = QDir::homePath() + "/prefix";
+        if (how == "refused")
+            QVERIFY(writeFile(QDir::homePath() + "/.darling-launcher/runtimes/" + kNightlyId + "/nightly-receipt.json", "{\"manifest_sha256\":\"abc\"}"));
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        QString error;
+        QVERIFY(NightlyRuntime::recordRuntime("/usr/local/bin/darling", QDir::homePath() + "/other", &error));
+        const auto writable = [&] { return SafeFs::Fd(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, &error)).fd >= 0; };
+        PrefixInit::Request request{launcher, {}, prefix};
+        request.procRoot = QDir::homePath() + "/proc";
+        auto task = std::make_unique<PrefixInit>(request);
+        QSignalSpy done(task.get(), &PrefixInit::finished), said(task.get(), &PrefixInit::checking), progress(task.get(), &PrefixInit::progress);
+        // nothing is recorded for this prefix, which a start of a nightly on an initialized one would refuse
+        QVERIFY(NightlyRuntime::recordRuntime(launcher, prefix, &error));
+        HeldWorkers workers;
+        task->start();
+        QCOMPARE(said.size(), 1);
+        QVERIFY(said.first().first().toString().contains(kNightlyId));
+        QVERIFY(task->isRunning() && done.isEmpty() && progress.isEmpty());
+        QVERIFY(!QFileInfo::exists(prefix + ".calls"));
+        QVERIFY(!writable()); // held from before the check
+        if (how == "cancelled") {
+            task->cancel();
+            QCOMPARE(done.size(), 1);
+            QVERIFY(done.first().at(1).toString().contains("Nothing was started"));
+        }
+        if (how == "destroyed") task.reset();
+        workers.release();
+        if (how == "destroyed") {
+            QTest::qWait(50);
+            QVERIFY(writable());
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000);
+            QTRY_VERIFY(writable());
+        }
+        if (how == "passes") QVERIFY2(done.first().at(0).toBool(), qPrintable(done.first().at(1).toString()));
+        if (how == "refused") QVERIFY2(!done.first().at(0).toBool() && done.first().at(1).toString().contains("cannot be read"), qPrintable(done.first().at(1).toString()));
+        QFile calls(prefix + ".calls");
+        const QByteArray ran = calls.open(QIODevice::ReadOnly) ? calls.readAll() : QByteArray();
+        QCOMPARE(ran.contains("shell "), how == "passes");
+        QVERIFY(!ran.contains("shutdown "));
+    }
     void cancelEndsEvenWhenTheLauncherSurvivesTheKill() {
         const QString launcher = QDir::homePath() + "/darling", prefix = QDir::homePath() + "/prefix";
         QVERIFY(QDir().mkpath(prefix));
@@ -100,7 +149,7 @@ private slots:
         PrefixInit task({launcher, {}, prefix});
         QSignalSpy done(&task, &PrefixInit::finished);
         task.start();
-        QCOMPARE(done.size(), 1); QVERIFY(done.first().at(1).toString().contains("boot impossible"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000); QVERIFY(done.first().at(1).toString().contains("boot impossible"));
         QFile calls(prefix + ".calls"); QVERIFY(calls.open(QIODevice::ReadOnly));
         QCOMPARE(calls.readAll(), QByteArray("status rootless=1 nonroot=unset\n"));
         QVERIFY(!NightlyRuntime::prefixUpdate("/usr/bin/darling", prefix).needed()); // nothing started, nothing recorded
@@ -112,7 +161,7 @@ private slots:
         PrefixInit task({launcher, {}, prefix});
         QSignalSpy done(&task, &PrefixInit::finished);
         task.start();
-        QCOMPARE(done.size(), 1); QVERIFY(done.first().at(1).toString().contains("not empty"));
+        QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 5000); QVERIFY(done.first().at(1).toString().contains("not empty"));
         QCOMPARE(QDir(prefix).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList{"thesis"});
     }
     void aPrefixThatNeedsAnUpdateIsNotInitialized() {

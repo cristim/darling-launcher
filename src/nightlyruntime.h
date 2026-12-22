@@ -2,7 +2,10 @@
 #pragma once
 #include <QProcessEnvironment>
 #include <QString>
+#include <functional>
+#include <memory>
 
+class QObject;
 namespace PrefixGate { class Start; }
 
 // An installed darlinghq nightly (<data>/runtimes/nightly-<date>-<sha10>/opt/darling) used as the Darling runtime.
@@ -44,4 +47,9 @@ QString preflight(const QString &launcher, const QProcessEnvironment &env, int t
 // What every start of a prefix does first: take <gate>, preflight, then recordRuntime. The caller keeps <gate> until
 // the server is seen or its process ends; a refused start holds nothing.
 bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, PrefixGate::Start &gate, QString *error);
+// beforeStart for a thread that must not block. For a nightly the preflight runs in a worker and <done> is called later
+// on this thread, or never once <context> is gone; otherwise it is called before this returns. <done> gets the gate,
+// held since before the check, or null and why nothing may be started.
+void beforeStartAsync(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QObject *context,
+                      std::function<void(std::unique_ptr<PrefixGate::Start> gate, const QString &error)> done);
 }

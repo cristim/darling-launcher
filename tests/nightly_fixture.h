@@ -3,6 +3,8 @@
 #include "nightlyruntime.h"
 #include <QDir>
 #include <QFile>
+#include <QSemaphore>
+#include <QThreadPool>
 
 // A fake installed nightly below $HOME. bin/darling is a script that runs <body> after logging its call to $DPREFIX.calls.
 inline const char *const kNightlyId = "nightly-20261221-0123456789";
@@ -30,3 +32,23 @@ inline QString makeNightly(const QByteArray &script, const QString &nightlyId = 
     writeFile(NightlyRuntime::launcherPath(dir), script, true);
     return NightlyRuntime::launcherPath(dir);
 }
+
+// Holds the only worker thread, so that a preflight stays queued until release().
+struct HeldWorkers {
+    QSemaphore gate;
+    const int threads = QThreadPool::globalInstance()->maxThreadCount();
+    bool held = true;
+    HeldWorkers() {
+        QThreadPool::globalInstance()->waitForDone();
+        QThreadPool::globalInstance()->setMaxThreadCount(1);
+        QThreadPool::globalInstance()->start([this] { gate.acquire(); });
+    }
+    void release() {
+        if (!held) return;
+        held = false;
+        gate.release();
+        QThreadPool::globalInstance()->waitForDone();
+        QThreadPool::globalInstance()->setMaxThreadCount(threads);
+    }
+    ~HeldWorkers() { release(); }
+};

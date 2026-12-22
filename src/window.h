@@ -107,6 +107,8 @@ private:
     PrefixDialog *prefixDialog = nullptr;
     QMap<QString, AppEntry> entries;
     int activeProcesses = 0;
+    int stopRequests = 0;    // a stop drops a start that is still being checked
+    bool closed = false;
     int scanGeneration = 0;
     bool importRunning = false, maintenanceRunning = false;
     QMap<QString, QJsonArray> chains;

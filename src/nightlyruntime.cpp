@@ -11,6 +11,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -18,6 +19,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSettings>
+#include <QtConcurrentRun>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -227,5 +229,25 @@ bool beforeStart(const QString &launcher, const QString &prefix, const QProcessE
     gate.unlock();
     if (!problem.isEmpty() && error) *error = problem;
     return false;
+}
+
+void beforeStartAsync(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QObject *context,
+                      std::function<void(std::unique_ptr<PrefixGate::Start>, const QString &)> done) {
+    // Shared, so that the lock is let go when the continuation is dropped with its context.
+    const auto gate = std::make_shared<std::unique_ptr<PrefixGate::Start>>(std::make_unique<PrefixGate::Start>());
+    QString error;
+    if (!(*gate)->open(prefix, &error)) return done(nullptr, error);
+    const auto finish = [launcher, prefix, gate, done](QString problem) {
+        if (problem.isEmpty() && recordRuntime(launcher, prefix, &problem)) return done(std::move(*gate), {});
+        gate->reset();
+        done(nullptr, problem);
+    };
+    if (id(launcher).isEmpty()) return finish({});
+    auto *watcher = new QFutureWatcher<QString>(context);
+    QObject::connect(watcher, &QFutureWatcherBase::finished, context, [watcher, finish] {
+        watcher->deleteLater();
+        finish(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run([launcher, env] { return preflight(launcher, env); }));
 }
 }

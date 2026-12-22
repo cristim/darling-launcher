@@ -901,6 +901,7 @@ void Window::startPrefixInit(const QString &launcher, const QString &installRoot
     connect(button, &QPushButton::clicked, dialog, &QDialog::reject);
     connect(dialog, &QDialog::rejected, task, &PrefixInit::cancel);
     connect(task, &PrefixInit::progress, status, &QLabel::setText);
+    connect(task, &PrefixInit::checking, this, [this, status](const QString &text) { status->setText(text); setBusy(true, text); });
     connect(task, &PrefixInit::finished, this, [this, task, status, button, ready](bool ok, const QString &message) {
         --activeProcesses;
         status->setText(message); button->setText("Close");
@@ -999,51 +1000,82 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
     const QString launcher = darling->text();
     const bool stop = args.value(0) == "shutdown"; // a broken or outdated setup must not keep the user from stopping it
     if (!LaunchEnv::useRuntime(stop ? LaunchEnv::Purpose::Stop : LaunchEnv::Purpose::Start, &env, launcher, runtimeRoot->text(), p, &envError)) { invalid(envError); return; }
-    auto gate = std::make_unique<PrefixGate::Start>();
-    if (!stop && !NightlyRuntime::beforeStart(launcher, p, env, *gate, &envError)) { invalid(envError); return; }
-    auto *process = new QProcess(this);
-    process->setProcessEnvironment(env); process->setProcessChannelMode(QProcess::MergedChannels);
-    gate.release()->follow(process); // before the handlers below, so they find the lock dropped when the process ends
-    ++activeProcesses;
-    if (!key.isEmpty()) runningApps.insert(key);
-    setBusy(true, "Running " + label);
-    connect(process, &QProcess::started, this, [this, key, p] { if (!key.isEmpty() && prefix->text() == p) apps->setActivity(key, AppBrowser::State::Running); });
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process, key, p, label] {
-        QString text = QString::fromLocal8Bit(process->readAllStandardOutput()); LauncherLog::write("launch:" + label, text);
-        if (!key.isEmpty() && prefix->text() == p) { outputs[key] += text; diagnoseOutput(key); updateRecovery(key); }
-    });
-    connect(process, &QProcess::finished, this, [this, process, key, label, p](int code, QProcess::ExitStatus exit) {
-        const bool success = code == 0 && exit == QProcess::NormalExit;
-        const int signalNumber = exit == QProcess::CrashExit ? code : code > 128 ? code - 128 : 0;
-        const QString signalName = signalNumber > 0 ? QString::fromLocal8Bit(strsignal(signalNumber)) : QString();
-        if (!key.isEmpty()) exitInfo.insert(key, QJsonObject{{"exitCode", code}, {"crashed", exit == QProcess::CrashExit}, {"signal", signalNumber}, {"signalName", signalName}});
-        LauncherLog::write("launch", label + (exit == QProcess::NormalExit ? " exited with status " + QString::number(code) : QString(" crashed")) + (signalNumber > 0 ? " (" + signalName + "; the guest process was killed by a signal, see `coredumpctl list` for a core dump)" : QString()));
-        --activeProcesses;
-        runningApps.remove(key);
-        setBusy(activeProcesses > 0, label + " exited with status " + QString::number(code));
-        if (!key.isEmpty() && prefix->text() == p) {
-            outputs[key] += QString::fromLocal8Bit(process->readAllStandardOutput());
-            MissingSymbol missing = LauncherCore::diagnose(outputs.value(key));
+    const auto start = [this, label, args, key, p, env, launcher](std::unique_ptr<PrefixGate::Start> gate) {
+        auto *process = new QProcess(this);
+        process->setProcessEnvironment(env); process->setProcessChannelMode(QProcess::MergedChannels);
+        gate.release()->follow(process); // before the handlers below, so they find the lock dropped when the process ends
+        ++activeProcesses;
+        if (!key.isEmpty()) runningApps.insert(key);
+        setBusy(true, "Running " + label);
+        connect(process, &QProcess::started, this, [this, key, p] { if (!key.isEmpty() && prefix->text() == p) apps->setActivity(key, AppBrowser::State::Running); });
+        connect(process, &QProcess::readyReadStandardOutput, this, [this, process, key, p, label] {
+            QString text = QString::fromLocal8Bit(process->readAllStandardOutput()); LauncherLog::write("launch:" + label, text);
+            if (!key.isEmpty() && prefix->text() == p) { outputs[key] += text; diagnoseOutput(key); updateRecovery(key); }
+        });
+        connect(process, &QProcess::finished, this, [this, process, key, label, p](int code, QProcess::ExitStatus exit) {
+            const bool success = code == 0 && exit == QProcess::NormalExit;
+            const int signalNumber = exit == QProcess::CrashExit ? code : code > 128 ? code - 128 : 0;
+            const QString signalName = signalNumber > 0 ? QString::fromLocal8Bit(strsignal(signalNumber)) : QString();
+            if (!key.isEmpty()) exitInfo.insert(key, QJsonObject{{"exitCode", code}, {"crashed", exit == QProcess::CrashExit}, {"signal", signalNumber}, {"signalName", signalName}});
+            LauncherLog::write("launch", label + (exit == QProcess::NormalExit ? " exited with status " + QString::number(code) : QString(" crashed")) + (signalNumber > 0 ? " (" + signalName + "; the guest process was killed by a signal, see `coredumpctl list` for a core dump)" : QString()));
+            --activeProcesses;
+            runningApps.remove(key);
+            setBusy(activeProcesses > 0, label + " exited with status " + QString::number(code));
+            if (!key.isEmpty() && prefix->text() == p) {
+                outputs[key] += QString::fromLocal8Bit(process->readAllStandardOutput());
+                MissingSymbol missing = LauncherCore::diagnose(outputs.value(key));
 
-            if (missing.valid() && !success) {
-                diagnoseOutput(key, true);
-            } else {
-                apps->setActivity(key, success ? AppBrowser::State::Exited : AppBrowser::State::Failed);
-                apps->setStatus(key, success ? "Exited successfully" : "Exited " + QString::number(code));
-                if (!success) failedApps.insert(key);
-                if (success && !chains.value(key).isEmpty())
-                    setBusy(activeProcesses > 0, label + " succeeded after importing macOS libraries. Review the dependency popup to help Darling.");
+                if (missing.valid() && !success) {
+                    diagnoseOutput(key, true);
+                } else {
+                    apps->setActivity(key, success ? AppBrowser::State::Exited : AppBrowser::State::Failed);
+                    apps->setStatus(key, success ? "Exited successfully" : "Exited " + QString::number(code));
+                    if (!success) failedApps.insert(key);
+                    if (success && !chains.value(key).isEmpty())
+                        setBusy(activeProcesses > 0, label + " succeeded after importing macOS libraries. Review the dependency popup to help Darling.");
+                }
             }
+            updateContribution(); updateRecovery(key, apps->status(key));
+            if (!key.isEmpty() && prefix->text() == p && !success) recoverFailure(key);
+            process->deleteLater();
+        });
+        connect(process, &QProcess::errorOccurred, this, [this, process, label, key, p](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) { LauncherLog::write("launch", label + " failed to start: " + process->errorString()); --activeProcesses; runningApps.remove(key); if (!key.isEmpty() && prefix->text() == p) { outputs[key] += process->errorString(); failedApps.insert(key); apps->setActivity(key, AppBrowser::State::Failed); apps->setStatus(key, "Failed to start"); } setBusy(activeProcesses > 0, label + ": " + process->errorString()); updateContribution(); if (!key.isEmpty() && prefix->text() == p) recoverFailure(key); process->deleteLater(); }
+        });
+        LauncherLog::write("launch", label + ": " + launcher + " " + args.join(' ') + " (prefix " + p + ", runtime " + runtimeRoot->text() + ")");
+        process->start(launcher, args);
+    };
+    if (stop) { ++stopRequests; start(std::make_unique<PrefixGate::Start>()); return; }
+    // A nightly's files are checked in a worker first. Until then the start counts as running, so that the app cannot be
+    // launched twice and the prefix and runtime cannot be switched.
+    const QString nightly = NightlyRuntime::id(launcher), root = runtimeRoot->text();
+    if (!nightly.isEmpty()) {
+        ++activeProcesses;
+        if (!key.isEmpty()) { runningApps.insert(key); apps->setStatus(key, "Checking the runtime…"); }
+        setBusy(true, "Checking the files of " + nightly + " before running " + label + "…");
+    }
+    NightlyRuntime::beforeStartAsync(launcher, p, env, this,
+                                     [this, label, key, p, launcher, root, nightly, invalid, start, stops = stopRequests](std::unique_ptr<PrefixGate::Start> gate, const QString &error) {
+        if (!nightly.isEmpty()) {
+            --activeProcesses;
+            runningApps.remove(key);
+            if (!key.isEmpty() && prefix->text() == p) apps->setActivity(key, AppBrowser::State::Launching); // no longer "Checking"
         }
-        updateContribution(); updateRecovery(key, apps->status(key));
-        if (!key.isEmpty() && prefix->text() == p && !success) recoverFailure(key);
-        process->deleteLater();
+        // What the user did meanwhile wins over the click that asked for this.
+        const QString dropped = closed ? "the launcher was closed" : stops != stopRequests ? "the prefix was stopped"
+            : prefix->text() != p || darling->text() != launcher || runtimeRoot->text() != root ? "the prefix or runtime changed"
+            : importRunning || maintenanceRunning ? "an import or a prefix check is running" : "";
+        if (!dropped.isEmpty()) {
+            LauncherLog::write("launch", label + " not started: " + dropped);
+            if (!key.isEmpty() && prefix->text() == p) apps->setActivity(key, AppBrowser::State::Ready);
+            setBusy(activeProcesses > 0, label + " not started: " + dropped + ".");
+            updateContribution();
+        } else if (!gate) {
+            invalid(error);
+        } else {
+            start(std::move(gate));
+        }
     });
-    connect(process, &QProcess::errorOccurred, this, [this, process, label, key, p](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart) { LauncherLog::write("launch", label + " failed to start: " + process->errorString()); --activeProcesses; runningApps.remove(key); if (!key.isEmpty() && prefix->text() == p) { outputs[key] += process->errorString(); failedApps.insert(key); apps->setActivity(key, AppBrowser::State::Failed); apps->setStatus(key, "Failed to start"); } setBusy(activeProcesses > 0, label + ": " + process->errorString()); updateContribution(); if (!key.isEmpty() && prefix->text() == p) recoverFailure(key); process->deleteLater(); }
-    });
-    LauncherLog::write("launch", label + ": " + darling->text() + " " + args.join(' ') + " (prefix " + p + ", runtime " + runtimeRoot->text() + ")");
-    process->start(darling->text(), args);
 }
 
 void Window::diagnoseOutput(const QString &key, bool ended) {
@@ -1199,5 +1231,6 @@ void Window::closeEvent(QCloseEvent *event) {
     QSettings settings("cristim", "darling-launcher");
     settings.setValue("windowGeometry", saveGeometry()); settings.setValue("splitterState", browserSplitter->saveState());
     settings.setValue("volume", volume->text()); settings.setValue("prefix", prefix->text()); settings.setValue("darling", darling->text()); settings.setValue("runtimeRoot", runtimeRoot->text());
+    closed = true;
     QMainWindow::closeEvent(event);
 }

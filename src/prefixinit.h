@@ -28,6 +28,7 @@ public:
     bool isRunning() const { return running; }
 signals:
     void progress(const QString &message);
+    void checking(const QString &message); // before anything is run; progress() follows only if it passes
     void finished(bool ok, const QString &message);
 private:
     void abort(const QString &why);
@@ -39,5 +40,5 @@ private:
     QTimer deadline;
     QString reason;
     QProcessEnvironment environment;
-    bool running = false, stopping = false, serverWasRunning = false, abandoned = false;
+    bool running = false, stopping = false, serverWasRunning = false, abandoned = false, verifying = false;
 };
