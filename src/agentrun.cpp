@@ -125,6 +125,32 @@ QString AgentRun::refusal(const QString &agent) {
     return agent == "opencode" ? "opencode cannot run sandboxed yet: its database holds every provider's credentials and its permissions. Choose another agent." : QString();
 }
 
+QString AgentRun::precheck(const QString &agent, const Limits &limits) {
+    if (const QString why = refusal(agent); !why.isEmpty()) return why;
+    for (const Adapter &adapter : adapters()) {
+        if (agent != adapter.agent) continue;
+        const QString credential = QDir::homePath() + '/' + adapter.directory + '/' + adapter.credential;
+        if (agentExecutable(agent).isEmpty()) return agent + " is not installed.";
+        if (!QFileInfo(credential).isFile()) return "No " + agent + " credential at " + credential + ". Sign in with " + agent + " first.";
+        QFile script(":/launcher/tools/agent-proxy.py");
+        if (!script.open(QIODevice::ReadOnly)) return "The agent proxy is missing from this build.";
+        // The proxy's own rule for the login, so the two cannot disagree.
+        const QJsonObject spec{{"credential", credential}, {"timeout", limits.seconds}, {"keys", QJsonArray::fromStringList(adapter.keys)},
+                               {"refresh", adapter.refresh}, {"expiry", QJsonArray::fromStringList(adapter.expiry)}};
+        QProcess check;
+        check.start("/usr/bin/python3", {"-I", "-c", QString::fromUtf8(script.readAll()), "check", QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact))});
+        if (check.waitForFinished(10000) && check.exitStatus() == QProcess::NormalExit && check.exitCode() == 0) return {};
+        return "Cannot use the " + agent + " login: " + QString::fromUtf8(check.readAllStandardError()).trimmed().section('\n', -1);
+    }
+    return "Unsupported agent: " + agent;
+}
+
+bool AgentRun::memoryLimitAvailable() {
+    QProcessEnvironment environment;
+    environment.insert("PATH", "/usr/bin");
+    return !memoryScope(&environment, Limits{}.memoryBytes).isEmpty();
+}
+
 AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
                                       const LauncherTroubleshooting::AgentAccess &access, const QString &userCheckout,
                                       const Limits &limits) {

@@ -408,6 +408,13 @@ def inside(path, source, config, command):
 
 if __name__ == "__main__":
     mode, argument = sys.argv[1], sys.argv[2]
+    if mode == "check":  # the launcher asks before it downloads anything whether the login will do
+        spec = json.loads(argument)
+        try:
+            prepare(read(spec["credential"]), spec)
+        except (OSError, ValueError) as error:
+            sys.exit(str(error))
+        sys.exit(0)
     command = sys.argv[sys.argv.index("--", 3) + 1:]
     result = host(json.loads(argument), command) if mode == "host" else inside(argument, sys.argv[3], sys.argv[4], command)
     sys.exit(result if result >= 0 else 128 - result)

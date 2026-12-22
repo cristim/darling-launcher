@@ -277,7 +277,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         connect(pipeline, &MissingSymbolPipeline::finished, pipeline, &QObject::deleteLater);
         pipeline->start();
     };
-    connect(pipelineStart, &QPushButton::clicked, this, [=] { searchExistingPrs([=, data = diagnostic] { choosePipeline(data); }); });
+    connect(pipelineStart, &QPushButton::clicked, this, [=] { searchExistingPrs(diagnostic, [=, data = diagnostic] { choosePipeline(data); }); });
     status = new QLabel; status->setObjectName("troubleshootingStatus"); status->setWordWrap(true); status->setTextFormat(Qt::PlainText); layout->addWidget(status);
     // Takes the diagnostic of the click: it may change while existing PRs are being searched.
     auto launch = [=](const QJsonObject diagnostic) {
@@ -321,7 +321,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
         if (!consent->isChecked()) return;
         if (background->isChecked()) requestBackgroundFix(agents->currentText());
         else if (agents->currentText() == "agy") status->setText("agy can only run in the background here.");
-        else searchExistingPrs([=, data = diagnostic] { launch(data); });
+        else searchExistingPrs(diagnostic, [=, data = diagnostic] { launch(data); });
     });
     if (missing) {
         saveIssue->hide(); choices->hide();
@@ -430,9 +430,9 @@ void TroubleshootingDialog::reviewIssue() {
     });
     auto *close = new QPushButton("Close"); layout->addWidget(close); connect(close, &QPushButton::clicked, dialog, &QDialog::reject); dialog->show();
 }
-void TroubleshootingDialog::searchExistingPrs(const std::function<void()> &then) {
+void TroubleshootingDialog::searchExistingPrs(const QJsonObject &data, const std::function<void()> &then) {
     if (searching) return;
-    const QStringList terms = PrSearch::terms(diagnostic.value("missingSymbol").toString(), {diagnostic.value("missingLibrary").toString()});
+    const QStringList terms = PrSearch::terms(data.value("missingSymbol").toString(), {data.value("missingLibrary").toString()});
     if (terms.isEmpty()) { then(); status->setText(PrSearch::Result{}.summary() + '\n' + status->text()); return; }
     searching = true; status->setText("Searching existing issues and PRs…");
     auto *watcher = new QFutureWatcher<PrSearch::Result>(this);
@@ -456,18 +456,21 @@ void TroubleshootingDialog::showStatus(const QString &message) {
 }
 void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
     if (const QString off = BackgroundFix::unavailable(); !off.isEmpty()) return showStatus("Background fixing is off: " + off);
-    if (const QString why = AgentRun::refusal(agent); !why.isEmpty()) return showStatus(why);
+    if (const QString why = AgentRun::precheck(agent); !why.isEmpty()) return showStatus(why);
     QWidget *owner = parentWidget() ? parentWidget() : this;
     const QString library = diagnostic.value("missingLibrary").toString(), key = diagnostic.value("prefix").toString() + '\n' + diagnostic.value("bundle").toString() + '\n' + library;
     for (auto *job : owner->findChildren<BackgroundFix *>())
         if (job->isRunning() && job->property("failure").toString() == key) return showStatus("A fix for this failure is already running.");
     if (findChild<QDialog *>("fixConfirmDialog")) return;
-    auto *box = new QDialog(this); box->setObjectName("fixConfirmDialog"); box->setWindowTitle("Start a sandboxed fix"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(640, 260);
+    auto *box = new QDialog(this); box->setObjectName("fixConfirmDialog"); box->setWindowTitle("Start a sandboxed fix"); box->setAttribute(Qt::WA_DeleteOnClose); box->resize(720, 560);
     auto *layout = new QVBoxLayout(box);
     auto *notice = new QLabel(agent + " will work in a sandbox: it can write only a new folder holding a copy of the repository below, and reach only its model service. "
-        "It receives the troubleshooting data shown in the popup, including local paths. Its patch is saved for you; it is not verified and no PR is offered."
+        "It receives exactly the troubleshooting data below, including local paths. Its patch is saved for you; it is not verified and no PR is offered. "
+        "The run is stopped after " + QString::number(AgentRun::Limits{}.seconds / 60) + " minutes. The repository's submodules are not included."
+        + (AgentRun::memoryLimitAvailable() ? QString() : QString(" There is no memory limit: this session cannot set one."))
         + (library.isEmpty() ? QString() : " Missing library: " + library)); notice->setWordWrap(true); notice->setTextFormat(Qt::PlainText); layout->addWidget(notice);
     auto *repo = new QLineEdit(FixRun::proposedRepo(library)); repo->setObjectName("fixRepository"); layout->addWidget(new QLabel("Repository to fix:")); layout->addWidget(repo);
+    auto *shown = new QTextEdit; shown->setObjectName("fixData"); shown->setReadOnly(true); shown->setPlainText(PrSubmission::visible(QString::fromUtf8(QJsonDocument(diagnostic).toJson()))); layout->addWidget(shown);
     auto *go = new QPushButton("Start the fix in this repository"); go->setObjectName("startSandboxedFix"); layout->addWidget(go);
     auto *stop = new QPushButton("Do not start"); stop->setObjectName("cancelSandboxedFix"); layout->addWidget(stop);
     connect(repo, &QLineEdit::textChanged, go, [go](const QString &text) { go->setEnabled(FixRun::validRepo(text)); });
@@ -475,7 +478,7 @@ void TroubleshootingDialog::requestBackgroundFix(const QString &agent) {
     connect(go, &QPushButton::clicked, box, [this, box, repo, agent, owner, key, data = diagnostic] {
         const BackgroundFix::Request request{agent, repo->text(), data};
         box->accept();
-        searchExistingPrs([this, owner, key, request] {
+        searchExistingPrs(request.diagnostic, [this, owner, key, request] {
             auto *job = new BackgroundFix(request, owner); job->setProperty("failure", key);
             connect(job, &BackgroundFix::statusChanged, this, [this](const QString &message) { status->setText(message); });
             if (auto *window = qobject_cast<QMainWindow *>(owner)) connect(job, &BackgroundFix::statusChanged, window, [window](const QString &message) { window->statusBar()->showMessage(message); });

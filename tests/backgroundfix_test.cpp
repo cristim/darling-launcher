@@ -142,15 +142,41 @@ private slots:
         QVERIFY(box);
         QTest::qWait(200);
         QVERIFY(!dialog.findChild<BackgroundFix *>() && !QFileInfo::exists(data + "/source-fixes") && !QFileInfo::exists(base + "/searches"));
+        const QString shown = box->findChild<QTextEdit *>("fixData")->toPlainText();
+        QVERIFY(shown.contains("_FixtureSymbol"));
+        QString said;
+        for (const auto *label : box->findChildren<QLabel *>()) said += label->text();
+        QVERIFY2(said.contains("30 minutes") && said.contains("submodules are not included"), qPrintable(said));
+        // What the popup learns after the question was asked is not sent.
+        dialog.updateDiagnostic(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_Later"}}, false, false);
         auto *repo = box->findChild<QLineEdit *>("fixRepository");
         repo->setText("someone/else");
         QVERIFY(!box->findChild<QPushButton *>("startSandboxedFix")->isEnabled());
         repo->setText("darlinghq/fixture");
         box->findChild<QPushButton *>("startSandboxedFix")->click();
         QTRY_VERIFY(dialog.findChild<BackgroundFix *>());
-        QVERIFY(QFileInfo::exists(base + "/searches"));
+        auto *job = dialog.findChild<BackgroundFix *>();
+        if (!job) job = dialog.parent() ? dialog.parent()->findChild<BackgroundFix *>() : nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(!job->workspace().isEmpty(), 20000);
+        QFile sent(job->workspace() + "/TROUBLESHOOTING.json");
+        QVERIFY(sent.open(QIODevice::ReadOnly));
+        const QByteArray bytes = sent.readAll();
+        QVERIFY(bytes.contains("_FixtureSymbol") && !bytes.contains("_Later"));
+        QFile searches(base + "/searches");
+        QVERIFY(searches.open(QIODevice::ReadOnly));
+        QVERIFY(searches.readAll().contains("_FixtureSymbol"));
         auto *status = dialog.findChild<QLabel *>("troubleshootingStatus");
         QTRY_VERIFY2_WITH_TIMEOUT(status->text().contains("no PR offered"), qPrintable(status->text()), 40000);
+    }
+
+    void anUnusableLoginIsSaidBeforeAnythingIsCloned() {
+        QVERIFY(put(base + "/home/.claude/.credentials.json", "{\"claudeAiOauth\": {\"refreshToken\": \"r\", \"expiresAt\": 1000}}"));
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}});
+        dialog.chooseActions(false, false, true, "claude");
+        QVERIFY(!dialog.findChild<QDialog *>("fixConfirmDialog"));
+        const QString said = dialog.findChild<QLabel *>("troubleshootingStatus")->text();
+        QVERIFY2(said.contains("login ends"), qPrintable(said));
+        QVERIFY(!QFileInfo::exists(data + "/source-fixes"));
     }
 
     void opencodeIsRefusedWithTheReason() {

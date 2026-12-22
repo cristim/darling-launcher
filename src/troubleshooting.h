@@ -76,8 +76,9 @@ private:
     // Asks the user to confirm the repository, searches it, then starts a sandboxed run.
     void requestBackgroundFix(const QString &agent);
     void showStatus(const QString &message);
-    // Runs then() at once when nothing was found, else after the user chose to start anyway.
-    void searchExistingPrs(const std::function<void()> &then);
+    // Searches for what data names. Runs then() at once when nothing was found, else after the user chose to
+    // start anyway.
+    void searchExistingPrs(const QJsonObject &data, const std::function<void()> &then);
     bool searching = false;
     QString issueBody() const;
     void updateIssueDrafts();

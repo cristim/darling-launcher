@@ -31,6 +31,11 @@ struct Command {
 QString unavailable();
 // Why this agent is never run sandboxed; empty when it can be.
 QString refusal(const QString &agent);
+// Why a run of this agent would fail at once: not installed, not signed in, or a login ending before the run
+// limit. Checked before anything is downloaded; empty when nothing is wrong.
+QString precheck(const QString &agent, const Limits &limits = {});
+// Whether a run can be given a memory limit in this session.
+bool memoryLimitAvailable();
 Command sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
                   const LauncherTroubleshooting::AgentAccess &access = {}, const QString &userCheckout = {},
                   const Limits &limits = {});
