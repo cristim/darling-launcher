@@ -1,5 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "prefixplan.h"
+#include "core.h"
+#include "discovery.h"
+#include "libraries.h"
+#include "nightlyruntime.h"
+#include "prefixgate.h"
+#include "safefs.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QRegularExpression>
+#include <cerrno>
+#include <sys/file.h>
+#include <sys/statvfs.h>
 #include <utility>
 
 namespace {
@@ -17,6 +33,109 @@ bool same(const Entry &e, const PrefixPlan::Shipped &s) {
     return fileOrLink(e) && !content.isEmpty() && content == s.content;
 }
 bool whiteout(const Entry &e) { return (S_ISCHR(e.mode) && e.rdev == 0) || e.overlay.contains("whiteout"); }
+
+using LauncherCore::fail;
+using PrefixPlan::Runtime;
+QString shown(const QByteArray &path) { return QString::fromLatin1(path.left(300).toPercentEncoding("/ ")); }
+
+// What a start or an update of this prefix would be in the way of. The lock is only taken when a start has made it.
+QString inUse(const PrefixPlan::Request &request, const QString &prefix) {
+    const QString journal = PrefixGate::openJournal(prefix);
+    if (!journal.isEmpty()) return "an update of this prefix did not finish, or its journal cannot be read: " + journal;
+    QString why;
+    const PrefixState::ProcFs &procFs = request.procFs ? *request.procFs : PrefixState::systemProcFs();
+    if (PrefixState::runningOrStarting(prefix, procFs, &why))
+        return "the prefix is running or starting: " + why + ". Stop everything in it first";
+    return {};
+}
+
+// Modes of assembling the system files that an update does not handle, and marks of overlay features it must not meet.
+QString unsupported(const PrefixPlan::Request &request, const QString &prefix) {
+    if (qEnvironmentVariableIsSet("DARLING_NOOVERLAYFS") && qEnvironmentVariable("DARLING_NOOVERLAYFS") != "0")
+        return "DARLING_NOOVERLAYFS forces the copy mode, which cannot be updated";
+    QByteArray mode;
+    bool exists = false;
+    QString error;
+    if (!SafeFs::readFile(prefix, ".darling-fsmode", 64, &mode, &exists, &error)) return ".darling-fsmode cannot be read: " + error;
+    if (exists && mode.split('\n').first().trimmed() != "overlayfs")
+        return ".darling-fsmode records " + shown(mode.split('\n').first()) + "; only a prefix on the kernel's overlayfs can be updated";
+    for (const QString &work : {prefix + ".workdir", QDir::cleanPath(request.prefix) + ".workdir"}) {
+        for (const QString &dir : {work, work + "/private"}) {
+            struct stat st;
+            if (::lstat(QFile::encodeName(dir).constData(), &st) != 0) {
+                if (errno != ENOENT) return dir + " cannot be inspected";
+            } else if (st.st_uid != request.uid) return dir + " is not owned by this user";
+        }
+        for (const QString &index : {work + "/index", work + "/private/index"}) {
+            struct stat st;
+            if (::lstat(QFile::encodeName(index).constData(), &st) == 0) return "the overlay index was used on this prefix: " + index;
+            if (errno != ENOENT) return index + " cannot be inspected";
+        }
+    }
+    struct statvfs space;
+    if (::statvfs(QFile::encodeName(prefix).constData(), &space) != 0) return "the free space cannot be told";
+    if (qint64(space.f_bavail) * qint64(space.f_frsize) < request.minFreeBytes)
+        return "less than " + QString::number(request.minFreeBytes >> 20) + " MiB are free on the disk of the prefix";
+    return {};
+}
+
+// The shipped entries of an installed or formerly installed nightly. <recorded> is the digest the prefix record holds.
+bool loadRuntime(const QString &id, const QByteArray &recorded, bool mustExist, Runtime *out, QString *error) {
+    const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes", launcher = NightlyRuntime::launcherPath(runtimes + "/" + id);
+    if (NightlyRuntime::id(launcher) != id) return fail(error, shown(id.toUtf8()) + " is not the id of a nightly");
+    const bool installed = QFileInfo::exists(runtimes + "/" + id);
+    if (mustExist) {
+        const QString broken = installed ? NightlyRuntime::error(launcher) : "The nightly " + id + " is not installed";
+        if (!broken.isEmpty()) return fail(error, broken);
+    }
+    QByteArray receipt;
+    QString why;
+    if (installed && !NightlyRuntime::manifestDigest(id, &receipt, &why)) return fail(error, id + ": " + why);
+    if (!recorded.isEmpty() && !receipt.isEmpty() && recorded != receipt)
+        return fail(error, id + " was installed anew with other files than the ones that last started this prefix");
+    const QByteArray expected = receipt.isEmpty() ? recorded : receipt;
+    if (expected.isEmpty() || !QFileInfo(runtimes + "/" + id + ".manifest").isFile())
+        return fail(error, "There is no file manifest for " + id + ", so its files cannot be told from yours");
+    if (installed) {
+        const QString difference = Manifest::changes(runtimes + "/" + id + "/opt/darling/libexec/darling", runtimes, id + ".manifest", expected);
+        if (!difference.isEmpty()) return fail(error, "The files of " + id + " cannot be relied on: " + difference);
+    }
+    QCryptographicHash digest(QCryptographicHash::Sha256);
+    const auto add = [&](const Manifest::Entry &e) {
+        digest.addData(Manifest::shipped(e));
+        out->insert(e.path, {e.mode, e.type() == Manifest::Type::Link ? e.target : e.sha256});
+        return true;
+    };
+    if (!Manifest::load(runtimes, id + ".manifest", add, &why)) return fail(error, "The manifest of " + id + " cannot be read: " + why);
+    if (digest.result().toHex() != expected) return fail(error, "The manifest of " + id + " does not describe what was installed");
+    return true;
+}
+
+// What was imported, from the two lists that record it. Either one damaged stops the plan.
+bool loadImports(const QString &prefix, PrefixPlan::Imports *imports, QString *error) {
+    QByteArray data;
+    bool exists = false;
+    QString why;
+    if (!SafeFs::readFile(prefix, ".darling-launcher/catalog.json", 4 << 20, &data, &exists, &why))
+        return fail(error, "The list of imported apps cannot be read: " + why);
+    const QJsonValue apps = QJsonDocument::fromJson(data).object().value("apps");
+    if (exists && !apps.isArray()) return fail(error, "The list of imported apps is damaged");
+    for (const QJsonValue &app : apps.toArray()) {
+        const QString bundle = app.toObject().value("bundle").toString();
+        if (!LauncherCore::confinedRelative(bundle)) return fail(error, "The list of imported apps is damaged");
+        imports->apps << bundle.toUtf8();
+    }
+    LibrariesFile libraries;
+    if (!Libraries::load(prefix, &libraries, &why)) return fail(error, "The list of imported libraries cannot be read: " + why);
+    static const QRegularExpression framework(R"((^|/)[^/]+\.framework(?=/|$))");
+    for (const LibraryRecord &library : std::as_const(libraries.libraries)) {
+        const QString relative = library.installName.mid(1);
+        const auto match = framework.match(relative);
+        // An import copies a framework whole.
+        imports->libraries << (match.hasMatch() ? relative.left(match.capturedEnd()) : relative).toUtf8();
+    }
+    return true;
+}
 }
 
 namespace PrefixPlan {
@@ -40,7 +159,7 @@ bool Table::below(const QByteArray &path, const QList<QByteArray> &roots) const 
 void Table::put(Item item) {
     ++result.counts[int(item.rule)];
     if (item.markersUnknown) ++result.held;
-    if (!item.move) result.keptCount += item.entries;
+    if (!item.move && !item.blocking) result.keptCount += item.entries;
     if (item.blocking) result.blocking.append(item);
     else if (item.move) result.moves.append(item);
     else if (item.rule == Rule::VarTmp || item.rule == Rule::Directory || (item.rule == Rule::Import && !item.newShips)) return;
@@ -128,5 +247,63 @@ void Table::classify(const Entry &e) {
 Result Table::finish() {
     while (!tree.isEmpty()) closeTree(true);
     return std::move(result);
+}
+
+bool make(const Request &request, Plan *plan, QString *error) {
+    *plan = {};
+    const QString prefix = QFileInfo(request.prefix).canonicalFilePath();
+    if (!QDir::isAbsolutePath(request.prefix) || prefix.isEmpty() || !PrefixState::initialized(prefix))
+        return fail(error, "Not an initialized Darling prefix (give its absolute path): " + request.prefix);
+    // Starts share the lock and writers hold it alone. Opening it for reading changes nothing; it is never made here.
+    SafeFs::Fd lock;
+    const QFileInfo lockFile(prefix + "/.darling-launcher/lock");
+    if (lockFile.exists() || lockFile.isSymLink()) {
+        lock.fd = SafeFs::openRead(prefix, ".darling-launcher/lock", nullptr, error);
+        if (lock.fd < 0) return false;
+        if (::flock(lock.fd, LOCK_SH | LOCK_NB) != 0) return fail(error, "The launcher is changing this prefix. Try again when it has finished");
+    }
+    for (const QString &refused : {inUse(request, prefix), unsupported(request, prefix)})
+        if (!refused.isEmpty()) return fail(error, refused);
+
+    const QJsonObject record = NightlyRuntime::record(prefix);
+    const QString recorded = NightlyRuntime::id(record.value("launcher").toString());
+    if (recorded.isEmpty() && request.from.isEmpty())
+        return fail(error, "Which nightly last started this prefix is not recorded. Name it with --from");
+    if (!recorded.isEmpty() && !request.from.isEmpty() && request.from != recorded)
+        return fail(error, "This prefix records " + recorded + ", not the --from nightly");
+    plan->from = recorded.isEmpty() ? request.from : recorded;
+    plan->to = request.to;
+    plan->markersReadable = record.value("never_setuid").toBool();
+    Runtime from, to;
+    const QByteArray digest = recorded.isEmpty() ? QByteArray() : record.value("runtime_manifest").toString().toLatin1();
+    Imports imports;
+    if (!loadRuntime(plan->from, digest, false, &from, error) || !loadRuntime(plan->to, {}, true, &to, error)
+        || !loadImports(prefix, &imports, error))
+        return false;
+
+    Table table(from, to, imports, plan->markersReadable, request.listLimit);
+    QString refused;
+    Manifest::ScanOptions options;
+    options.skip = [](const QByteArray &path) { return path == ".darling-launcher"; };
+    options.wantHash = [&](const Manifest::Entry &e) { return needsHash(e, from, to); };
+    const auto take = [&](const Manifest::Entry &e) {
+        if (e.uid != request.uid) refused = "Not owned by this user: " + shown(e.path);
+        else if (e.overlay.contains("redirect") || e.overlay.contains("metacopy"))
+            refused = "An overlay feature was used that an update cannot handle: " + shown(e.path);
+        else table.add(e);
+        return refused.isEmpty();
+    };
+    QVector<Manifest::Problem> problems;
+    QString why;
+    if (!Manifest::scan(prefix, options, take, &problems, &why)) {
+        if (!refused.isEmpty()) return fail(error, refused);
+        if (problems.isEmpty()) return fail(error, why);
+        return fail(error, QString("%1 entries of the prefix could not be read, first: %2: %3").arg(problems.size())
+                               .arg(shown(problems.first().path), problems.first().reason));
+    }
+    // Nothing keeps a terminal from starting it meanwhile.
+    if (const QString now = inUse(request, prefix); !now.isEmpty()) return fail(error, now);
+    plan->result = table.finish();
+    return true;
 }
 }

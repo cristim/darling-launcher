@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include <QJsonObject>
 #include <QProcessEnvironment>
 #include <QString>
 #include <atomic>
@@ -30,6 +31,10 @@ struct PrefixUpdate {
     QString message(const QString &prefix) const;
 };
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix);
+// What is recorded for <prefix>; empty when there is no record or it cannot be read.
+QJsonObject record(const QString &prefix);
+// The manifest digest in the receipt of <nightly>; empty for one installed before there were manifests, or not installed.
+bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error);
 // The launcher recorded as the last to start <prefix>, or empty.
 QString recordedLauncher(const QString &prefix);
 // Saves the runtime and prefix the launcher uses from now on. False when the settings cannot be written.

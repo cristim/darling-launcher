@@ -33,20 +33,6 @@ QString recordPath(const QString &prefix) {
     const QByteArray key = (real.isEmpty() ? QDir::cleanPath(prefix) : real).toUtf8();
     return LauncherDiscovery::dataRoot() + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
 }
-
-// The manifest digest in the receipt of <nightly>; empty for one installed before there were manifests.
-bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error) {
-    QByteArray data;
-    bool exists = false;
-    if (!SafeFs::readFile(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly, "nightly-receipt.json", 1 << 20, &data, &exists, error)) return false;
-    const QJsonDocument receipt = QJsonDocument::fromJson(data);
-    if (exists && !receipt.isObject()) {
-        *error = "nightly-receipt.json is damaged";
-        return false;
-    }
-    *sha256 = receipt.object().value("manifest_sha256").toString().toLatin1();
-    return true;
-}
 }
 
 namespace NightlyRuntime {
@@ -100,9 +86,23 @@ QString PrefixUpdate::message(const QString &prefix) const {
            + ". Nothing was started. " + (from == "unknown" ? QString("Initialize") : "Select " + from + " again, or initialize") + " another, empty folder.";
 }
 
-QString recordedLauncher(const QString &prefix) {
-    QFile record(recordPath(prefix));
-    return record.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(record.readAll()).object().value("launcher").toString() : QString();
+QJsonObject record(const QString &prefix) {
+    QFile file(recordPath(prefix));
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+QString recordedLauncher(const QString &prefix) { return record(prefix).value("launcher").toString(); }
+
+bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error) {
+    QByteArray data;
+    bool exists = false;
+    if (!SafeFs::readFile(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly, "nightly-receipt.json", 1 << 20, &data, &exists, error)) return false;
+    const QJsonDocument receipt = QJsonDocument::fromJson(data);
+    if (exists && !receipt.isObject()) {
+        *error = "nightly-receipt.json is damaged";
+        return false;
+    }
+    *sha256 = receipt.object().value("manifest_sha256").toString().toLatin1();
+    return true;
 }
 
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
@@ -143,8 +143,7 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     }
     const QString path = recordPath(prefix);
     // What else the record holds stays; runtime_manifest goes with the runtime.
-    QJsonObject record;
-    if (QFile old(path); old.open(QIODevice::ReadOnly)) record = QJsonDocument::fromJson(old.readAll()).object();
+    QJsonObject record = NightlyRuntime::record(prefix);
     QByteArray sha256;
     QString why;
     if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
