@@ -160,6 +160,36 @@ The **Opt in: source fix workflow** action opens the troubleshooting dialog desc
 
 `darling-launcher nightly installed [--json]` lists the installed nightlies with their unpacked size as recorded at installation (`bytes`; the disk usage, which `remove` reports, is somewhat larger) and whether each is selected, recorded for a prefix or running. At most three can be installed. `darling-launcher nightly remove <id> --yes` deletes that runtime folder and nothing else: prefixes are kept, and a nightly that is selected, recorded for a prefix or running is refused. A record keeps holding when the prefix folder cannot be found, since it may have been renamed or be on a disk that is away; the refusal names the record file to delete if the prefix is gone for good.
 
+## Component tree for rebuilding one library
+
+`python3 -I tools/darling-component-tree.py <nightly-id>` makes, for one installed nightly, the source and build tree
+from which `tools/darling-verify-build.py` rebuilds single libraries:
+`~/.darling-launcher/component-trees/<nightly-id>/` with `source/` (pass as `--source`), `build/` (`--build`) and
+`component-tree.json`, which holds the commit and, for each rebuildable repository, its pinned commit and its folder
+below the tree. That file is written last. It needs `git`, `cmake` 3.24 or newer, `ninja`, `clang`, LLVM with `llvm-config`, the Vulkan headers and loader and
+what Darling's own configure step requires; it starts with 9 GiB free, by default. It takes about 4 GiB (an estimate; the script prints the measured size after each large step). Once the tree
+is complete its git data is removed, so it is not a git checkout. Run the same command again to resume an interrupted run; a
+repository whose download was cut off is downloaded again.
+
+The nightly's record holds ten digits of its commit, so the script first looks up the full id in the history of
+`darlinghq/darling`. It fetches only from `https://github.com/darlinghq/`, without your git settings, credentials or hooks.
+**Configuring and building run code from darlinghq at that commit with your user rights**, unconfined; the script says so
+before it starts CMake. Run it only if you would build that nightly yourself.
+
+It lists what it did not fetch: submodules of other owners, `WebKit`, `openjdk`, `perl`, `python`, `python_modules` and
+`ruby`. Their libraries cannot be rebuilt, and code that includes their headers will not compile. Darling is configured
+without its python, ruby and perl components and for the host's 64-bit architecture only.
+
+No Swift toolchain of the host is used (`SWIFT_TOOLCHAIN=OFF`), so that hosts configure alike. Network keeps its Swift
+overlay re-export; Foundation, CoreGraphics, AppKit and CoreText are built without theirs, so a rebuild of one is
+refused if the nightly's has it. `-D SWIFT_TOOLCHAIN=<directory>` builds with a toolchain instead, on the run that makes
+the tree. Git LFS
+files are not downloaded; their pointers are listed, and a library that needs their content cannot be rebuilt.
+
+Options: `--reserve-gb` (GiB that stay free, default 4: the launcher itself keeps 3 GiB spare, and a rebuild adds its objects to the tree), `--jobs` (ninja jobs, default 2), `--data` (launcher data folder)
+and `-D NAME=VALUE` (further CMake setting). Only the linker and the signing tool are built, so a library that needs
+generated headers or sources does not compile yet.
+
 ## Current limits
 
 App scanning includes subdirectories of `Applications` and `System/Applications`, including Utilities, and requires a usable `CFBundleExecutable` in `Info.plist`. It skips directory symlinks and does not scan inside app bundles. It does not configure native Homebrew or resolve failures for which the loader supplies no absolute `Expected in` path. Framework imports copy a whole framework bundle. A successful Darling exit proves the launcher invocation completed, not that the guest app's UI worked. Real import and launch verification needs a user-selected mounted macOS source and an appropriate Darling runtime.
