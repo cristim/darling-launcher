@@ -291,6 +291,22 @@ class JobTest(Fixture):
                 state = running.run()
             self.assertEqual((state["state"], self.apps_of(state, 1)["a"]["invalid_reason"]), (expected, "disk low"))
 
+    def test_an_app_ends_its_place_without_any_signal_to_the_watchdog(self):
+        # Under Darling a TERM did not end a waiting bash. Ignored from the start, which bash cannot undo, it
+        # never does here either.
+        darling = Path(self.top, "install/bin/darling")
+        first, comment, run = darling.read_text().split("\n", 2)
+        darling.write_text(f"{first}\n{comment}\ntrap '' TERM\n{run}")
+        # The first app leaves a child behind that keeps its stdout and stderr open.
+        body = 'echo out; echo err >&2; sleep 30 & sleep 1'
+        got = self.apps_of(self.job([("done", body, {"separate_stderr": True}), ("hang", "sleep 30", {})]).run())
+        done, hang = got["done"], got["hang"]
+        self.assertLess(done["end"] - done["start"], 6, done)
+        self.assertEqual((done["status"], done["rc"], done["timed_out"]), ("exited", 0, False))
+        self.assertEqual((Path(done["log"]).read_text(), Path(done["stderr"]).read_text()), ("out\n", "err\n"))
+        self.assertEqual((hang["rc"], hang["timed_out"]), (137, True))
+        self.assertGreaterEqual(hang["end"] - hang["start"], 10)
+
     def test_load_failure_is_a_result(self):
         state = self.job([("a", 'echo "dyld[1]: Symbol not found: _x"; exit 134', {})]).run()
         self.assertEqual(self.apps_of(state)["a"]["status"], "load_failed")

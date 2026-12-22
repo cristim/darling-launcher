@@ -45,20 +45,21 @@ while next; [ "$tok" != end ]; do
 		exec "$exe" ${args[@]+"${args[@]}"}
 	) > "$log" 2>&1 < /dev/null 3<&- &
 	pid=$!
+	# Never signalled: under Darling a TERM took effect only once the sleep a bash waits for was over, which
+	# held every app for its whole bound. It looks for the app itself and ends at most a second after it.
 	(
-		# By job table, not a variable: TERM may land between starting the sleep and the next statement.
-		trap 'kill $(jobs -p) 2>/dev/null' EXIT
-		sleep "$bound" &
-		wait $!
-		trap '' TERM
-		kill -0 "$pid" 2>/dev/null || exit 0
-		kill -9 $(tree "$pid") 2>/dev/null
-		exit 99
+		last=$((SECONDS + bound))
+		while kill -0 "$pid" 2>/dev/null; do
+			if [ "$SECONDS" -gt "$last" ]; then
+				kill -9 $(tree "$pid") 2>/dev/null
+				exit 99
+			fi
+			sleep 1
+		done
 	) 3<&- &
 	watchdog=$!
 	wait "$pid"
 	rc=$?
-	kill "$watchdog" 2>/dev/null
 	wait "$watchdog"
 	watched=$?
 	timeout=0

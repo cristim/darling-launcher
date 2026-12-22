@@ -92,6 +92,9 @@ mode. A copy prefix holds the system files itself, and its `proc` is a link to `
 The result has the requested `mode`, and each teardown entry has `mode_used` (`root`, `rootless`, `nonroot` or `null` when it
 cannot be told), read from the server's `/proc` entry before the shutdown.
 
+`bound_s` only limits an app that is still running: the next one starts, or the session ends, a few seconds after an app
+has ended, also when children of it are still running.
+
 An app's stdout and stderr share one log. With `"separate_stderr": true` on the app, stderr goes to
 a second file, `stderr`, beside it, so that output which is compared byte for byte is not interleaved
 with dyld's messages. `expect` then reads stdout only (`context` too); crash, missing-library and
