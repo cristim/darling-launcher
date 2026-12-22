@@ -241,7 +241,7 @@ def parse_log(path, expect=None, stderr=None, cached=()):
     lines = [clean(line) for line in raw]
     raises, uncaught = _raises(lines)
     loaded = tuple(dict.fromkeys(m.group(1) for m in map(_LOADED.match, lines) if m))[:MAX_LOADED]  # each process prints its own
-    verdict = evaluate(expect, printed) if expect else None
+    verdict = evaluate(expect, printed, truncated or clipped) if expect else None
     return LogEvidence(parse_crash(lines, uncaught), raises, _load_failures(lines), loaded or None,
                        verdict, truncated, clipped,
                        cache_problems(lines, cached, truncated or clipped))

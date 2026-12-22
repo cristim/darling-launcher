@@ -76,8 +76,13 @@ def app_result(arm, app, record, directory, watch, collect_missing):
         return outcome("unverified", "prepend without an expect_loaded path: nothing shows the override was loaded")
     if not expect:
         return outcome("exited")
+    if found.verdict.get("require_undecided"):
+        return outcome("unverified", found.verdict["require_undecided"])
     if not found.verdict["expectation_met"]:
-        return outcome("unmet")
+        got, regex, want = found.verdict["verdict"], expect["regex"], expect["want"]
+        if got == want:
+            return outcome("unmet", found.verdict.get("require_failed"))
+        return outcome("unmet", f"no line matches {regex!r}" if got is None else f"{regex!r} gave {got!r}, wanted {want!r}")
     if record.rc != expect["rc"]:
         result["expectation_met"] = False
         return outcome("unmet", f"exit code {record.rc}, expected {expect['rc']}")

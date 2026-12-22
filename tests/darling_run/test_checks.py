@@ -22,6 +22,29 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(verdict.evaluate({"regex": "FAIL", "want": "PASS"}, log)["verdict"], "FAIL")
 
     def test_no_match_and_bounds(self):
+        probe = {"regex": r"^[1-9][0-9]* (FAILED)$", "want": "FAILED",
+                 "require": [{"regex": "^FAIL: known$", "count": 1}, {"regex": "FAIL:", "count": 1},
+                             {"regex": "ERROR", "count": 0}]}
+        for log, met in (("FAIL: known\n1 FAILED", True), ("FAIL: known\nFAIL: other\n2 FAILED", False),
+                         ("FAIL: other\n1 FAILED", False), ("FAIL: known\nFAIL: known\n2 FAILED", False),
+                         ("FAIL: known\n0 FAILED", False), ("ALL PASSED", False), ("FAIL: known", False),
+                         # A second failure behind what is left of a colour code or of a progress line.
+                         ("FAIL: known\n[31mFAIL: other\n2 FAILED", False), ("FAIL: known\n50%FAIL: other\n2 FAILED", False),
+                         ("FAIL: known\nan ERROR\n1 FAILED", False)):
+            with self.subTest(log):
+                self.assertIs(verdict.evaluate(probe, log)["expectation_met"], met)
+        none = {"regex": "DONE", "want": "DONE", "require": [{"regex": "BAD", "count": 0}]}
+        self.assertIn("1 line(s) match 'BAD', required 0", verdict.evaluate(none, "BAD\nDONE")["require_failed"])
+        some = {"regex": "DONE", "want": "DONE", "require": [{"regex": "seen"}]}
+        self.assertEqual(verdict.evaluate(some, "seen\nseen\nDONE")["expectation_met"], True)
+        self.assertIn("at least one", verdict.evaluate(some, "DONE")["require_failed"])
+        # What was cut may hold a counted line; a line that was found is still found.
+        for head, cut in (("x\n" * verdict.MAX_LOG_CHARS, False), ("y" * (verdict.MAX_LINE_CHARS + 1) + "\n", False), ("", True)):
+            log = head + "DONE"
+            with self.subTest(len(log), cut=cut):
+                got = verdict.evaluate(none, log, cut)
+                self.assertEqual((got["expectation_met"], "cut" in got.get("require_undecided", "")), (False, True))
+                self.assertNotIn("require_undecided", verdict.evaluate(some, head + "seen\nDONE", cut))
         result = verdict.evaluate({"regex": "MARK", "want": "MARK"}, "MARK\n" + "x" * verdict.MAX_LOG_CHARS)
         self.assertEqual((result["verdict"], result["expectation_met"]), (None, False))
         self.assertEqual([len(line) for line in result["context"]], [verdict.MAX_LINE_CHARS])

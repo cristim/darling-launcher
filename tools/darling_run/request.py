@@ -10,6 +10,7 @@ from .fields import RequestError
 
 MAX_REQUEST_BYTES = 256 * 1024
 MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 64, 8, 64, 64, 16, 16
+MAX_REQUIRE, MAX_COUNT = 8, 100_000
 SIZE_RE = re.compile(r"[1-9]\d{2,3}x[1-9]\d{2,3}")
 SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -38,15 +39,27 @@ def _path(value, label, roots, check):
     return real
 
 
-def _expect(value, label):
-    fields.mapping(value, label, ("regex", "want", "rc"), ("regex", "want"))
-    regex = fields.text(value["regex"], f"{label}.regex", high=verdict.MAX_REGEX_CHARS)
+def _regex(value, label):
+    regex = fields.text(value, label, high=verdict.MAX_REGEX_CHARS)
     try:
         re.compile(regex)
     except (re.error, RecursionError, OverflowError) as error:
-        raise RequestError(f"{label}.regex does not compile: {error}")
-    return {"regex": regex, "want": fields.text(value["want"], f"{label}.want", high=64),
-            "rc": fields.number(value.get("rc", 0), f"{label}.rc", 0, 255)}
+        raise RequestError(f"{label} does not compile: {error}")
+    return regex
+
+
+def _required(value, label):
+    """One entry of expect.require. Without count: some line matches. With it: exactly that many lines, 0 for none."""
+    fields.mapping(value, label, ("regex", "count"), ("regex",))
+    count = {"count": fields.number(value["count"], f"{label}.count", 0, MAX_COUNT)} if "count" in value else {}
+    return {"regex": _regex(value["regex"], f"{label}.regex"), **count}
+
+
+def _expect(value, label):
+    fields.mapping(value, label, ("regex", "want", "rc", "require"), ("regex", "want"))
+    require = [_required(item, f"{label}.require") for item in fields.items(value.get("require", []), f"{label}.require", MAX_REQUIRE)]
+    return {"regex": _regex(value["regex"], f"{label}.regex"), "want": fields.text(value["want"], f"{label}.want", high=64),
+            "rc": fields.number(value.get("rc", 0), f"{label}.rc", 0, 255), **({"require": require} if require else {})}
 
 
 def _env(value, label, config):

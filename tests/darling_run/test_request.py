@@ -78,6 +78,16 @@ class RequestTest(unittest.TestCase):
                               ("either path or source", {"name": "a"})):
             self.refused(pattern, app={"expect_loaded": [item]})
 
+    def test_required_lines_are_checked_and_kept(self):
+        expect = {"regex": "x", "want": "x", "require": [{"regex": "a"}, {"regex": "b", "count": 0}]}
+        got = self.check(app={"expect": expect})["arms"][0]["expect"]["a"]
+        self.assertEqual(got, {**expect, "rc": 0})
+        for require, pattern in (([{"count": 1}], "regex"), ([{"regex": "("}], "compile"), ([{"regex": "a" * 201}], "regex"),
+                                 ([{"regex": "a", "count": -1}], "count"), ([{"regex": "a", "min": 1}], "require"),
+                                 ([{"regex": "a"}] * 9, "require"), ({"regex": "a"}, "require")):
+            with self.subTest(pattern, require=require):
+                self.refused(pattern, app={"expect": {**expect, "require": require}})
+
     def test_an_expected_hash_is_checked_at_submission(self):
         digest = hashlib.sha256(b"x").hexdigest()  # what self.file writes
         self.assertIsNone(self.check()["apps"][0]["sha256"])

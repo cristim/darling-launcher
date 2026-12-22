@@ -118,6 +118,24 @@ still decide the result. It does not show that a `prepend` override was loaded. 
 the same output and can forge every such line, so this guards against mistakes, not against a
 hostile app.
 
+`expect` passes when the last line matching `regex` gives `want` (its first group, or the whole match) and the exit
+code is `rc`. `require` adds up to 8 patterns that must all hold as well: `{"regex": ...}` needs some line to match,
+`{"regex": ..., "count": n}` exactly `n` matching lines, `0` for none. For a probe that must fail in one known way:
+
+```json
+"expect": {"regex": "^[1-9][0-9]* (FAILED)$", "want": "FAILED",
+           "require": [{"regex": "^FAIL: the known check$", "count": 1}, {"regex": "FAIL:", "count": 1},
+                       {"regex": "ERROR", "count": 0}]}
+```
+
+Anchor the line that must be there, not the lines that must not: the log is read with control characters such as ESC and
+CR removed and the rest of a colour code or progress line kept, so a second failure can read `[31mFAIL: other` or
+`50%FAIL: other`, which `^FAIL:` would not count. Like `expect`, `require` reads stdout only with `separate_stderr`.
+
+The app's `reason` names what did not hold: `regex` or a `require` entry. A count cannot be told from output that was cut (a log over 1 MiB, a
+line over 2048 characters), so an app that would otherwise pass is then `unverified`. All patterns of one app share
+the 5 s limit.
+
 `"sha256"` on an app (64 hex digits) is the hash its `exe` must have. A request whose file differs
 is refused. All apps are checked again right before each session starts, since the run may have
 waited at the gate: on a difference nothing more is started and the apps not yet run are `INVALID`

@@ -148,6 +148,21 @@ class JobTest(Fixture):
         self.assertEqual(state["arms"][1]["overrides"][0]["path"], lib + "/a.dylib")
         self.assertEqual(len(state["teardown"]), 2)  # one shared session per arm
 
+    def test_required_lines_decide_the_status_and_are_named(self):
+        expect = {"regex": "(DONE)", "want": "DONE", "require": [{"regex": "^FAIL:", "count": 0}]}
+        state = self.job([("good", "echo DONE", {"expect": expect}), ("bad", "echo 'FAIL: x'; echo DONE", {"expect": expect}),
+                          ("cut", "echo DONE; printf 'a%.0s' {1..5000}; echo", {"expect": expect})]).run()
+        got = {name: (app["status"], app["expectation_met"]) for name, app in self.apps_of(state).items()}
+        self.assertEqual(got, {"good": ("passed", True), "bad": ("unmet", False), "cut": ("unverified", None)}, state)
+        self.assertIn("required 0", self.apps_of(state)["bad"]["reason"])
+
+    def test_a_mismatch_of_the_main_pattern_is_named(self):
+        expect = {"regex": "RESULT (\\w+)", "want": "PASS", "require": [{"regex": "never"}]}
+        state = self.job([("other", "echo RESULT FAIL", {"expect": expect}), ("silent", "true", {"expect": expect})]).run()
+        got = {name: (app["status"], app["reason"]) for name, app in self.apps_of(state).items()}
+        self.assertEqual(got, {"other": ("unmet", "'RESULT (\\\\w+)' gave 'FAIL', wanted 'PASS'"),
+                               "silent": ("unmet", "no line matches 'RESULT (\\\\w+)'")}, state)
+
     def test_the_mode_reaches_start_and_shutdown(self):
         darling = Path(self.top, "install/bin/darling")
         first, comment, run = darling.read_text().split("\n", 2)
