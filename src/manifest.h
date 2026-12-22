@@ -2,6 +2,7 @@
 #pragma once
 #include <QByteArray>
 #include <QJsonValue>
+#include <QMap>
 #include <QString>
 #include <QVector>
 #include <atomic>
@@ -12,6 +13,9 @@
 namespace Manifest {
 enum class Type { File, Directory, Link, Other };
 enum class Class { None, App, Library, Runtime, Other };
+// Whether an overlay marker (opaque, redirect, metacopy) is on a directory or file. There is no "not set": a setuid
+// Darling writes trusted.overlay.*, which only root can read.
+enum class Marker { Set, Unknown };
 struct Entry {
     QByteArray path;   // relative to the scanned root, raw bytes, '/' separated
     quint32 mode = 0;  // st_mode, file type bits included
@@ -21,8 +25,10 @@ struct Entry {
     quint64 inode = 0, rdev = 0; // a whiteout is a character device with rdev 0
     QByteArray sha256; // hex; empty when no hash was asked for
     QByteArray target; // links only
+    QMap<QByteArray, QByteArray> overlay; // user.overlay.* values by name without that prefix
     Class cls = Class::None;
     QJsonValue neededBy = QJsonValue::Undefined; // reserved: preserved, unused
+    Marker marker(const QByteArray &name) const { return overlay.contains(name) ? Marker::Set : Marker::Unknown; }
     Type type() const {
         return S_ISREG(mode) ? Type::File : S_ISDIR(mode) ? Type::Directory : S_ISLNK(mode) ? Type::Link : Type::Other;
     }

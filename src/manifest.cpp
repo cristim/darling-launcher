@@ -12,6 +12,7 @@
 #include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 namespace {
@@ -43,6 +44,25 @@ bool confined(const QByteArray &path) {
     return true;
 }
 
+// The user.overlay.* attributes of an open file or directory. false: they could not be read.
+bool overlayOf(int fd, QMap<QByteArray, QByteArray> *out) {
+    const QByteArray prefix = "user.overlay.";
+    const ssize_t size = ::flistxattr(fd, nullptr, 0);
+    if (size <= 0) return size == 0 || errno == ENOTSUP;
+    QByteArray names(size, Qt::Uninitialized);
+    const ssize_t got = ::flistxattr(fd, names.data(), size_t(names.size()));
+    if (got < 0) return false;
+    for (const QByteArray &name : names.left(got).split('\0')) {
+        if (!name.startsWith(prefix)) continue;
+        const ssize_t length = ::fgetxattr(fd, name.constData(), nullptr, 0);
+        if (length < 0) return false;
+        QByteArray value(length, Qt::Uninitialized);
+        if (::fgetxattr(fd, name.constData(), value.data(), size_t(length)) != length) return false;
+        out->insert(name.mid(prefix.size()), value);
+    }
+    return true;
+}
+
 struct Walk {
     const Manifest::ScanOptions &opt;
     const Manifest::Sink &sink;
@@ -63,17 +83,14 @@ struct Walk {
         return sx.stx_mask & STATX_MNT_ID;
     }
     // false: *reason says why the content is not to be trusted (empty when cancelled)
-    bool hash(int dir, const char *name, const QByteArray &path, const struct stat &seen, QByteArray *hex, QString *reason) {
-        Fd file(::openat(dir, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
-        struct stat start, end;
-        if (file.fd < 0 || ::fstat(file.fd, &start) != 0) { *reason = sysError("Cannot open"); return false; }
-        if (!unchanged(seen, start)) { *reason = "Changed during the scan"; return false; }
+    bool hash(int fd, const QByteArray &path, const struct stat &start, QByteArray *hex, QString *reason) {
+        struct stat end;
         QCryptographicHash digest(QCryptographicHash::Sha256);
         QByteArray buf(1 << 16, Qt::Uninitialized);
         qint64 total = 0;
         for (;;) {
             if (cancelled()) return false;
-            const ssize_t n = ::read(file.fd, buf.data(), size_t(buf.size()));
+            const ssize_t n = ::read(fd, buf.data(), size_t(buf.size()));
             if (n < 0 && errno == EINTR) continue;
             if (n < 0) { *reason = sysError("Cannot read"); return false; }
             if (n == 0) break;
@@ -82,7 +99,7 @@ struct Walk {
             if (opt.duringHash) opt.duringHash(path);
             if (total > start.st_size) break; // still growing: do not chase it
         }
-        if (::fstat(file.fd, &end) != 0 || total != start.st_size || !unchanged(start, end)) {
+        if (::fstat(fd, &end) != 0 || total != start.st_size || !unchanged(start, end)) {
             *reason = "Changed while it was hashed";
             return false;
         }
@@ -133,25 +150,29 @@ struct Walk {
             const ssize_t n = ::readlinkat(dir, name.constData(), target.data(), size_t(target.size()));
             if (n < 0 || n >= target.size()) return problem(path, "Cannot read the link");
             e.target = target.left(n);
-        } else if (S_ISREG(st.st_mode)) {
-            if (!opt.wantHash || opt.wantHash(e)) {
-                QString reason;
-                if (!hash(dir, name.constData(), path, st, &e.sha256, &reason)) {
-                    if (!reason.isEmpty()) problem(path, reason);
-                    return;
-                }
-            } else if (::faccessat(dir, name.constData(), R_OK, AT_EACCESS) != 0) {
-                return problem(path, sysError("Cannot read"));
+        }
+        const bool isDir = S_ISDIR(st.st_mode), isFile = S_ISREG(st.st_mode);
+        Fd held(isDir || isFile ? ::openat(dir, name.constData(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC
+                                           | (isDir ? O_DIRECTORY : 0)) : -1);
+        if (isDir || isFile) {
+            struct stat opened;
+            if (held.fd < 0 || ::fstat(held.fd, &opened) != 0) return problem(path, sysError("Cannot open"));
+            // a directory's own changes are found after its subtree
+            if (isDir ? opened.st_dev != st.st_dev || opened.st_ino != st.st_ino : !unchanged(st, opened))
+                return problem(path, "Changed during the scan");
+            if (!overlayOf(held.fd, &e.overlay)) return problem(path, sysError("Cannot read the attributes"));
+        }
+        if (isFile && (!opt.wantHash || opt.wantHash(e))) {
+            QString reason;
+            if (!hash(held.fd, path, st, &e.sha256, &reason)) {
+                if (!reason.isEmpty()) problem(path, reason);
+                return;
             }
         }
         if (!sink(e)) { stopped = true; return; }
-        if (!S_ISDIR(st.st_mode)) return;
+        if (!isDir) return;
         if (depth >= kMaxDepth) return problem(path, "Too deeply nested");
-        Fd child(::openat(dir, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
-        struct stat opened;
-        if (child.fd < 0 || ::fstat(child.fd, &opened) != 0) return problem(path, sysError("Cannot open"));
-        if (opened.st_dev != st.st_dev || opened.st_ino != st.st_ino) return problem(path, "Changed during the scan");
-        directory(child.fd, path + '/', depth + 1, st);
+        directory(held.fd, path + '/', depth + 1, st);
     }
 };
 
@@ -164,6 +185,10 @@ QByteArray encode(const Entry &e) {
     if (e.type() == Manifest::Type::Link) o.insert("target", QString::fromLatin1(escaped(e.target)));
     if (e.cls != Manifest::Class::None) o.insert("class", kClasses[int(e.cls)]);
     if (!e.neededBy.isUndefined()) o.insert("needed_by", e.neededBy);
+    QJsonObject overlay;
+    for (auto it = e.overlay.cbegin(); it != e.overlay.cend(); ++it)
+        overlay.insert(QString::fromLatin1(escaped(it.key())), QString::fromLatin1(escaped(it.value())));
+    if (!overlay.isEmpty()) o.insert("overlay", overlay);
     return QJsonDocument(o).toJson(QJsonDocument::Compact) + '\n';
 }
 // Only the exact spelling the writer produces is accepted.
@@ -181,7 +206,7 @@ QString unknownField(const QJsonObject &o, const QStringList &known) {
 // Empty on success, else why the entry is refused.
 QString decode(const QJsonObject &o, Entry *e) {
     const QString unknown = unknownField(o, {"path", "mode", "uid", "size", "mtime", "ctime", "inode", "rdev", "sha256",
-                                             "target", "class", "needed_by"});
+                                             "target", "class", "needed_by", "overlay"});
     if (!unknown.isEmpty()) return unknown;
     for (const char *key : {"mode", "uid", "size", "mtime", "ctime", "inode"})
         if (!o.value(key).isDouble()) return QString("bad ") + key;
@@ -202,6 +227,13 @@ QString decode(const QJsonObject &o, Entry *e) {
         e->cls = Manifest::Class(cls);
     }
     e->neededBy = o.value("needed_by");
+    if (o.contains("overlay") && !o.value("overlay").isObject()) return "bad overlay";
+    const QJsonObject overlay = o.value("overlay").toObject();
+    for (auto it = overlay.begin(); it != overlay.end(); ++it) {
+        QByteArray name, value;
+        if (!unescaped(it.key(), &name) || !unescaped(it.value(), &value)) return "bad overlay";
+        e->overlay.insert(name, value);
+    }
     return {};
 }
 }

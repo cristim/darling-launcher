@@ -12,6 +12,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/xattr.h>
 #include <unistd.h>
 
 using Manifest::Entry;
@@ -356,6 +357,29 @@ private slots:
         tail.replace("{", "{\"acl\":1,");
         QVERIFY(!loads(header + a + tail, &error));
         QCOMPARE(error, QString("Manifest trailer has an unknown field acl"));
+    }
+    void recordsOverlayMarkers() {
+        QVERIFY(QDir().mkpath(root + "/opaque") && QDir().mkpath(root + "/moved") && put(root + "/copied", "x") && put(root + "/plain", "x"));
+        const auto mark = [&](const char *path, const char *name, const QByteArray &value) {
+            return ::setxattr(native(root + "/" + path).constData(), name, value.constData(), size_t(value.size()), 0) == 0;
+        };
+        QVERIFY(mark("opaque", "user.overlay.opaque", "y") && mark("moved", "user.overlay.redirect", QByteArray("/o\xffld"))
+                && mark("copied", "user.overlay.metacopy", QByteArray()) && mark("plain", "user.other", "y"));
+        QString error;
+        QVERIFY2(Manifest::save(out, "m", scanned(root, {}, &error), &error), qPrintable(error));
+        QMap<QByteArray, Entry> back;
+        QVERIFY2(Manifest::load(out, "m", [&](const Entry &e) { back.insert(e.path, e); return true; }, &error), qPrintable(error));
+        using Overlay = QMap<QByteArray, QByteArray>;
+        QCOMPARE(back["opaque"].overlay, (Overlay{{"opaque", "y"}}));
+        QCOMPARE(back["moved"].overlay, (Overlay{{"redirect", QByteArray("/o\xffld")}}));
+        QCOMPARE(back["copied"].overlay, (Overlay{{"metacopy", QByteArray()}}));
+        QVERIFY(back["plain"].overlay.isEmpty());
+        QCOMPARE(back["opaque"].marker("opaque"), Manifest::Marker::Set);
+        QCOMPARE(back["plain"].marker("opaque"), Manifest::Marker::Unknown);
+        // an unhashed file is opened for its attributes all the same
+        Manifest::ScanOptions options;
+        options.wantHash = [](const Entry &) { return false; };
+        QCOMPARE(Scan(root, options).entries["copied"].marker("metacopy"), Manifest::Marker::Set);
     }
     void boundedMemoryOnALargeTree() {
         constexpr int dirs = 440, files = 99; // 44,000 entries, the files empty so the test writes no data
