@@ -161,7 +161,8 @@ class SupervisorTest(test_job.Fixture):
         self.assertEqual(state["state"], "partial", state)
         self.assertEqual(state["arms"][0]["apps"][0]["status"], "exited")
         self.assertIn("may still be up", state["arms"][1]["apps"][0]["invalid_reason"])
-        time.sleep(1)  # the orphaned fake guest ends by itself
+        time.sleep(1)  # the orphaned fake guest ends by itself, but the fake darlingserver would stay for a minute
+        os.kill(self.server_pid(), signal.SIGKILL)
 
     def test_a_gate_that_goes_away_takes_the_job_down_with_it(self):
         for mode in ("leave", "killed", "nested"):
