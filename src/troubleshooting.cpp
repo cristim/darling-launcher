@@ -3,6 +3,7 @@
 #include "core.h"
 #include "discovery.h"
 #include "prefixbuilder.h"
+#include "nightlyruntime.h"
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDir>
@@ -76,6 +77,9 @@ LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(c
     AgentTools tools;
     const QString prefix = diagnostic.value("prefix").toString(), runtime = diagnostic.value("runtime").toString(), launcher = diagnostic.value("launcher").toString(), bundle = diagnostic.value("bundle").toString(), executable = diagnostic.value("executable").toString();
     const QRegularExpression safe("^[A-Za-z0-9_./ +@%:=,-]+$");
+    tools.error = NightlyRuntime::error(launcher);
+    if (const auto update = NightlyRuntime::prefixUpdate(launcher, prefix); tools.error.isEmpty() && update.needed()) tools.error = update.message(prefix);
+    if (!tools.error.isEmpty()) return tools;
     const QString lock = LauncherPrefix::heavyBuildLock(&tools.error);
     if (lock.isEmpty()) return tools;
     for (const QString &value : {prefix, runtime, launcher, bundle, executable, workspace, clone, lock})
@@ -89,7 +93,8 @@ LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(c
         if (!file.open(QIODevice::WriteOnly) || file.write(("#!/bin/sh\nset -eu\n" + body).toUtf8()) < 0 || !file.commit() || !QFile::setPermissions(path, QFile::ReadOwner | QFile::ExeOwner)) { tools.error = "Cannot write " + path; return QString(); }
         return path;
     };
-    tools.run = write("run-in-prefix.sh", "export DPREFIX=" + q + prefix + q + " DARLING_INSTALL_PREFIX=" + q + runtime + q + "\nexec timeout 60 " + q + launcher + q + " exec " + q + "/" + bundle + "/Contents/MacOS/" + executable + q + "\n");
+    const QString mode = NightlyRuntime::id(launcher).isEmpty() ? "" : " DARLING_ROOTLESS=1";
+    tools.run = write("run-in-prefix.sh", (mode.isEmpty() ? QString() : QString("unset DARLING_NONROOT\n")) + "export DPREFIX=" + q + prefix + q + " DARLING_INSTALL_PREFIX=" + q + runtime + q + mode + "\nexec timeout 60 " + q + launcher + q + " exec " + q + "/" + bundle + "/Contents/MacOS/" + executable + q + "\n");
     tools.build = write("build.sh", "case \"${1:-}\" in\n configure) exec cmake -S " + q + workspace + "/darling" + q + " -B " + q + workspace + "/build" + q + " -G Ninja ;;\n build) exec flock -w 1800 " + q + lock + q + " cmake --build " + q + workspace + "/build" + q + " --parallel 1 ;;\n *) echo 'usage: build.sh configure|build' >&2; exit 2 ;;\nesac\n");
     tools.deploy = write("deploy.sh", "[ $# -eq 2 ] || { echo 'usage: deploy.sh <file inside workspace> <relative path inside prefix>' >&2; exit 2; }\n"
         "src=$(realpath -e -- \"$1\"); rel=$2; pfx=$(realpath -m -- " + q + prefix + q + ")\n"

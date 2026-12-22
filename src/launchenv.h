@@ -2,6 +2,7 @@
 #pragma once
 #include <QProcessEnvironment>
 #include <QString>
+#include "nightlyruntime.h"
 
 // The environment for a guest run: no DYLD_* variable from the launcher's own environment reaches Darling, and a
 // prefix that asked for the dyld cache gets exactly the two variables below and nothing else.
@@ -26,6 +27,15 @@ enum class RunKind { Maintenance, App };
 bool appRunsAsArm64e(const QString &prefix, const QString &executableRel, QString *note);
 bool forRun(RunKind kind, QProcessEnvironment *env, const QString &prefix, const QString &storeRoot, const QString &executableRel,
             QString *error, QString *note);
+
+// Whether a run may start the prefix, or only stops what is running in it.
+enum class Purpose { Start, Stop };
+
+// Every run of the selected Darling goes through this. It points *env at the selected runtime and prefix. A nightly gets DARLING_ROOTLESS and loses
+// DARLING_NONROOT; the mode switches of other runtimes are left as they are. Fails, leaving *env untouched, for an unusable nightly, and for
+// a Start of a prefix that needs an update, which is then also described in *update.
+bool useRuntime(Purpose purpose, QProcessEnvironment *env, const QString &launcher, const QString &runtimeRoot, const QString &prefix,
+                QString *error, NightlyRuntime::PrefixUpdate *update = nullptr);
 
 // Removes every DYLD_* variable from *env, then, when the prefix's dyld-cache config wants the cache, sets the two
 // variables. Fails loudly (and leaves *env untouched) when the config is invalid, the store is not complete, or the

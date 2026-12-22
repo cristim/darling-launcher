@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "nightlyruntime.h"
+#include "discovery.h"
+#include "safefs.h"
+#include <QCryptographicHash>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace {
+const char *const kRoot = "/opt/darling";
+const char *const kLauncher = "/opt/darling/bin/darling";
+QString recordPath(const QString &prefix) {
+    const QString real = QFileInfo(prefix).canonicalFilePath();
+    const QByteArray key = (real.isEmpty() ? QDir::cleanPath(prefix) : real).toUtf8();
+    return LauncherDiscovery::dataRoot() + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
+}
+}
+
+namespace NightlyRuntime {
+QString launcherPath(const QString &runtimeDir) { return runtimeDir + kLauncher; }
+QString installRoot(const QString &runtimeDir) { return runtimeDir + kRoot; }
+QString sharedPrefix() { return LauncherDiscovery::dataRoot() + "/prefixes/nightly"; }
+
+QString id(const QString &launcher) {
+    static const QRegularExpression layout(QStringLiteral(R"(\A/(nightly-\d{8}-[0-9a-f]{10})/opt/darling/bin/darling\z)"));
+    const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes";
+    // Both spellings: a deleted nightly has no canonical path, and a link may lead into one.
+    const QList<QPair<QString, QString>> spellings{{QDir::cleanPath(launcher), QDir::cleanPath(runtimes)},
+                                                   {QFileInfo(launcher).canonicalFilePath(), QFileInfo(runtimes).canonicalFilePath()}};
+    for (const auto &[path, root] : spellings) {
+        if (path.isEmpty() || root.isEmpty() || !path.startsWith(root + '/')) continue;
+        const auto match = layout.match(path.mid(root.size()));
+        if (match.hasMatch()) return match.captured(1);
+    }
+    return {};
+}
+
+QString error(const QString &launcher) {
+    const QString nightly = id(launcher);
+    if (nightly.isEmpty()) return {};
+    const QString dir = LauncherDiscovery::dataRoot() + "/runtimes/" + nightly;
+    const QString pick = QStringLiteral(" Install it again or pick another Darling runtime in Settings.");
+    if (!QFileInfo(dir).isDir()) return "The selected Darling nightly " + nightly + " is not installed: " + dir + " does not exist." + pick;
+    const QString broken = "The Darling nightly " + nightly + " is incomplete or damaged: ";
+    const QString real = QFileInfo(dir).canonicalFilePath();
+    for (const char *part : {"/opt/darling/libexec/darling/private/etc", kLauncher, "/opt/darling/bin/darlingserver"}) {
+        if (QFileInfo(dir + part).canonicalFilePath() != real + part) return broken + dir + part + " is missing or is a link." + pick;
+    }
+    for (const char *part : {kLauncher, "/opt/darling/bin/darlingserver"}) {
+        struct stat st;
+        if (::lstat(QFile::encodeName(dir + part).constData(), &st) != 0 || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR))
+            return broken + dir + part + " is not an executable file." + pick;
+        // A setuid or setgid bit would run it as root instead of rootless.
+        if (st.st_mode & (S_ISUID | S_ISGID)) return broken + dir + part + " is setuid or setgid." + pick;
+    }
+    // Only a launcher that has `darling status` (darlinghq/darling cb1679e5c) may be run: an older one takes it for a
+    // guest command. This field of its JSON is a string that only the newer binary holds.
+    QFile binary(dir + kLauncher);
+    if (!binary.open(QIODevice::ReadOnly) || !binary.read(16 << 20).contains("userns_allowed"))
+        return "The Darling nightly " + nightly + " is too old: its launcher has no `darling status`, so it cannot be checked without running it. "
+               "Use a nightly dated 2026-12-18 or later.";
+    return {};
+}
+
+QString PrefixUpdate::message(const QString &prefix) const {
+    return "Prefix needs update: " + prefix + " was last started by " + from + ", and the selected Darling runtime is " + to
+           + ". Nothing was started. " + (from == "unknown" ? QString("Initialize") : "Select " + from + " again, or initialize") + " another, empty folder.";
+}
+
+PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
+    // A missing, empty or never initialized prefix has nothing to update, whatever is recorded.
+    if (!QFileInfo(prefix + "/private/etc").isDir()) return {};
+    const auto version = [](const QString &runtime) { return id(runtime).isEmpty() ? runtime : id(runtime); };
+    QFile record(recordPath(prefix));
+    const bool recorded = record.exists();
+    const QString last = record.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(record.readAll()).object().value("launcher").toString() : QString();
+    if (!last.isEmpty())
+        return last == launcher || (id(last).isEmpty() && id(launcher).isEmpty()) ? PrefixUpdate{} : PrefixUpdate{version(last), version(launcher)};
+    // A damaged record is unknown too.
+    if (recorded || !id(launcher).isEmpty()) return {"unknown", version(launcher)};
+    return {};
+}
+
+bool recordRuntime(const QString &launcher, const QString &prefix, QString *error) {
+    // Removing holds this lock exclusively and looks for records under it, so the nightly is either recorded before
+    // that look or seen to be gone here.
+    SafeFs::Fd lock;
+    if (!id(launcher).isEmpty()) {
+        lock.fd = ::open(QFile::encodeName(LauncherDiscovery::dataRoot() + "/runtimes/.archive.lock").constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+        const QString broken = lock.fd < 0 || ::flock(lock.fd, LOCK_SH | LOCK_NB) != 0
+            ? QString("A nightly is being removed, or the runtimes folder cannot be locked. Try again.") : NightlyRuntime::error(launcher);
+        if (!broken.isEmpty()) {
+            if (error) *error = broken;
+            return false;
+        }
+    }
+    const QString path = recordPath(prefix);
+    QSaveFile file(path);
+    const QByteArray json = QJsonDocument(QJsonObject{{"prefix", prefix}, {"launcher", launcher}}).toJson();
+    if (QDir().mkpath(QFileInfo(path).absolutePath()) && file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit()) return true;
+    if (error) *error = "Cannot record which Darling runtime starts this prefix in " + path + ": " + file.errorString();
+    return false;
+}
+
+QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs) {
+    if (id(launcher).isEmpty()) return {};
+    if (const QString broken = error(launcher); !broken.isEmpty()) return broken; // before anything runs
+    QProcess process;
+    process.setProcessEnvironment(env);
+    process.start(launcher, {"status", "--json"});
+    const QString failed = QStringLiteral("Darling preflight (status --json) failed: ");
+    if (!process.waitForStarted()) return failed + process.errorString();
+    if (!process.waitForFinished(timeoutMs)) { process.kill(); process.waitForFinished(2000); return failed + "no answer in time."; }
+    const QByteArray out = process.readAllStandardOutput();
+    const QJsonObject status = QJsonDocument::fromJson(out).object();
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0 || status.isEmpty())
+        return failed + "exit " + QString::number(process.exitCode()) + ": "
+               + QString::fromLocal8Bit(out + process.readAllStandardError()).trimmed().left(1000);
+    const auto part = [&](const char *name) { return status.value(name).toObject(); };
+    QStringList problems;
+    const QString mode = part("mode").value("selected").toString();
+    if (mode != "rootless") problems << "it would run in mode '" + mode + "' instead of rootless";
+    if (!part("host").value("userns_allowed").toBool())
+        problems << "this host does not allow unprivileged user namespaces (sysctl or AppArmor)";
+    const auto prefix = part("prefix");
+    if (!prefix.value("error").toString().isEmpty()) problems << prefix.value("error").toString();
+    const QString state = prefix.value("state").toString();
+    if (state == "uninitialized") problems << "the prefix is not empty and not an initialized Darling prefix; nothing in it was changed. Choose an empty folder";
+    if (state == "inspection-error") problems << "the prefix cannot be inspected";
+    if (!part("image").value("exists").toBool()) problems << "the system image is missing";
+    const auto container = part("container");
+    if (container.value("running").toBool() && container.value("mode").toString() != "rootless")
+        problems << "a container started in another mode is running in this prefix; stop it first";
+    if (problems.isEmpty()) return {};
+    for (const auto &warning : status.value("warnings").toArray()) problems << warning.toString();
+    return "Darling cannot use this prefix:\n- " + problems.join("\n- ");
+}
+
+bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QString *error) {
+    // The per-prefix start lock (a separate task) is to be taken here.
+    const QString problem = preflight(launcher, env);
+    if (problem.isEmpty()) return recordRuntime(launcher, prefix, error);
+    if (error) *error = problem;
+    return false;
+}
+}

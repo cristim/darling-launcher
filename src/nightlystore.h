@@ -20,6 +20,8 @@ struct Installed {
     Hold hold = Hold::Unknown;
     Running running = Running::Unknown;
 };
+// The ids of the installed nightlies, without the size and use that installed() works out for each.
+QStringList ids(const QString &dataRoot);
 QList<Installed> installed(const QString &dataRoot, const QString &procRoot = QStringLiteral("/proc"));
 // The installer's preflight: empty while another nightly may be installed, else a refusal naming what can be removed.
 QString limitError(const QString &dataRoot, const QString &procRoot = QStringLiteral("/proc"));

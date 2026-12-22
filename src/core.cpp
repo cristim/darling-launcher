@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include "launchenv.h"
+#include "nightlyruntime.h"
 #include <QProcess>
 #include <functional>
 #include <QUuid>
@@ -539,6 +540,7 @@ QString issueDraft(const AppEntry &app, const QJsonArray &chain, const QString &
     }
     QString command = "DPREFIX=" + shellQuote(prefix) + ' ';
     if (!runtime.isEmpty()) command += "DARLING_INSTALL_PREFIX=" + shellQuote(runtime) + ' ';
+    if (!NightlyRuntime::id(darling).isEmpty()) command += "DARLING_ROOTLESS=1 ";
     command += shellQuote(darling) + " exec " + shellQuote('/' + app.relativeBundle + "/Contents/MacOS/" + app.executable);
     text += "## Reproduction\n1. Select the volume and prefix above.\n2. Import the bundle above.\n3. Run `" + command + "`.\n\n";
     text += "## Dependency chain (loader interface output)\n";
@@ -560,8 +562,10 @@ struct GuestRun { bool ok; QString output; };
 GuestRun runInPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix, const QStringList &args, int timeoutMs = 120000) {
     QProcess process; QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     LaunchEnv::stripDyld(&env); // maintenance run: never the dyld cache variables
-    env.remove("DARLING_INSTALL_PREFIX"); if (!runtimeRoot.isEmpty()) env.insert("DARLING_INSTALL_PREFIX", runtimeRoot);
-    env.insert("DPREFIX", prefix);
+    QString error;
+    const bool stop = args.value(0) == "shutdown";
+    if (!LaunchEnv::useRuntime(stop ? LaunchEnv::Purpose::Stop : LaunchEnv::Purpose::Start, &env, launcher, runtimeRoot, prefix, &error)
+        || (!stop && !NightlyRuntime::beforeStart(launcher, prefix, env, &error))) return {false, error};
     process.setProcessEnvironment(env); process.setProcessChannelMode(QProcess::MergedChannels); process.start(launcher, args);
     if (!process.waitForFinished(timeoutMs)) { process.kill(); process.waitForFinished(2000); return {false, "timed out after " + QString::number(timeoutMs / 1000) + " seconds"}; }
     return {process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0, QString::fromLocal8Bit(process.readAll()).trimmed()};
@@ -582,6 +586,8 @@ QList<PrefixCheck> checkPrefix(const QString &launcher, const QString &runtimeRo
 }
 QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix) {
     QList<PrefixCheck> steps;
+    // Repair restarts the prefix, so it must not even stop one that it may not start again.
+    if (const auto update = NightlyRuntime::prefixUpdate(launcher, prefix); update.needed()) return {{"Prefix needs update", false, update.message(prefix)}};
     const auto stop = runInPrefix(launcher, runtimeRoot, prefix, {"shutdown"}, 30000);
     steps << PrefixCheck{"Stop stale prefix processes", stop.ok, stop.output.left(300)};
     const auto init = runInPrefix(launcher, runtimeRoot, prefix, {"shell", "/usr/bin/true"});

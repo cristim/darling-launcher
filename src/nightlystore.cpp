@@ -186,13 +186,22 @@ QString runningName(Running state) { return state == Running::Yes ? "running" : 
 }
 
 namespace NightlyStore {
+QStringList ids(const QString &dataRoot) {
+    const QDir root(dataRoot + "/runtimes");
+    QStringList result;
+    for (const QString &id : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
+        const auto match = kId.match(id);
+        if (match.hasMatch() && hasReceipt(root.filePath(id), match)) result << id;
+    }
+    return result;
+}
+
 QList<Installed> installed(const QString &dataRoot, const QString &procRoot) {
     QList<Installed> result;
     const QDir root(dataRoot + "/runtimes");
-    for (const QString &id : root.entryList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name)) {
+    for (const QString &id : ids(dataRoot)) {
         const auto match = kId.match(id);
         const QString dir = root.filePath(id);
-        if (!match.hasMatch() || !hasReceipt(dir, match)) continue;
         QString by;
         result << Installed{id, match.captured(2), QDate::fromString(match.captured(1), "yyyyMMdd"), diskUsage(dir),
                             hold(dataRoot, {id}, &by), running(realPaths(dataRoot, {id}), procRoot)};

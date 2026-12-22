@@ -4,7 +4,9 @@
 #include "dyldcacheconfig.h"
 #include "dyldcachestore.h"
 #include "macho.h"
+#include "nightlyruntime.h"
 #include "safefs.h"
+#include <QFileInfo>
 
 namespace LaunchEnv {
 const char *const kSplitDirVar = "DYLD_SHARED_CACHE_SPLIT_DIR";
@@ -12,6 +14,24 @@ const char *const kPolicyVar = "DYLD_SHARED_CACHE_SPLIT_POLICY";
 
 void stripDyld(QProcessEnvironment *env) {
     for (const QString &name : env->keys()) if (name.startsWith("DYLD_")) env->remove(name);
+}
+
+bool useRuntime(Purpose purpose, QProcessEnvironment *env, const QString &launcher, const QString &runtimeRoot, const QString &prefix,
+                QString *error, NightlyRuntime::PrefixUpdate *update) {
+    const QString broken = NightlyRuntime::error(launcher);
+    if (!broken.isEmpty()) return LauncherCore::fail(error, broken);
+    const auto needed = purpose == Purpose::Start ? NightlyRuntime::prefixUpdate(launcher, prefix) : NightlyRuntime::PrefixUpdate{};
+    if (update) *update = needed;
+    if (needed.needed()) return LauncherCore::fail(error, needed.message(prefix));
+    const bool nightly = !NightlyRuntime::id(launcher).isEmpty();
+    env->remove("DARLING_INSTALL_PREFIX");
+    // A nightly's root comes from its own launcher: a saved runtime root may belong to another runtime.
+    const QString root = nightly ? QFileInfo(QFileInfo(launcher).absolutePath()).absolutePath() : runtimeRoot;
+    if (!root.isEmpty()) env->insert("DARLING_INSTALL_PREFIX", root);
+    // Only a nightly's mode is decided here; other runtimes get the user's own switches.
+    if (nightly) { env->remove("DARLING_NONROOT"); env->insert("DARLING_ROOTLESS", "1"); }
+    env->insert("DPREFIX", prefix);
+    return true;
 }
 
 bool guestEnvironment(QProcessEnvironment *env, const QString &prefix, const QString &storeRoot, QString *error) {

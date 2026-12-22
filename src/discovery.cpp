@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "discovery.h"
 #include "releases.h"
+#include "nightlyruntime.h"
+#include "nightlystore.h"
 #include <algorithm>
 #include <QDir>
 #include <QFileInfo>
@@ -57,6 +59,10 @@ QList<Runtime> runtimes(const QStringList &roots, const QString &installedLaunch
     for (const auto &entry : prebuilt.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks))
         if (LauncherReleases::validTag(entry.fileName()) && LauncherReleases::runtimeLayoutError(entry.absoluteFilePath()).isEmpty())
             add(entry.absoluteFilePath() + "/" + LauncherReleases::launcherPath, entry.absoluteFilePath() + "/" + LauncherReleases::installRoot);
+    for (const QString &id : NightlyStore::ids(dataRoot())) {
+        const QString dir = prebuilt.filePath(id), launcher = NightlyRuntime::launcherPath(dir);
+        if (NightlyRuntime::error(launcher).isEmpty()) add(launcher, NightlyRuntime::installRoot(dir));
+    }
     std::sort(result.begin(), result.end(), [](const Runtime &a, const Runtime &b) { return QFileInfo(a.launcher).lastModified() > QFileInfo(b.launcher).lastModified(); });
     return result;
 }

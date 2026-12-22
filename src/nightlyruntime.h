@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <QProcessEnvironment>
+#include <QString>
+
+// An installed darlinghq nightly (<data>/runtimes/nightly-<date>-<sha10>/opt/darling) used as the Darling runtime.
+// Its launcher is not setuid, so it runs rootless; its default prefix is <data>/prefixes/<id>.
+namespace NightlyRuntime {
+// The id when <launcher> is a nightly's bin/darling (existing or not), else empty.
+QString id(const QString &launcher);
+QString launcherPath(const QString &runtimeDir);
+QString installRoot(const QString &runtimeDir);
+// Why the nightly behind <launcher> cannot be used, or empty (also for a launcher that is no nightly).
+QString error(const QString &launcher);
+// The default prefix all nightlies share, apart from the prefixes of other runtimes.
+QString sharedPrefix();
+
+// The "prefix needs update" state: an initialized or recorded prefix whose last runtime is not <launcher>. Both are
+// empty otherwise. Only a change from or to a nightly counts: other runtimes keep sharing prefixes as before.
+// <from> is "unknown" when nothing is recorded for a nightly, or the record cannot be read.
+struct PrefixUpdate {
+    QString from, to;
+    bool needed() const { return !to.isEmpty(); }
+    QString message(const QString &prefix) const;
+};
+PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix);
+// Remembers, in the launcher's own data outside the prefix, the runtime that is about to start it. The store keeps a
+// recorded nightly. Fails for a nightly while one is being removed, or that is gone.
+bool recordRuntime(const QString &launcher, const QString &prefix, QString *error);
+
+// Runs `darling status --json` with <env> and returns what would stop a nightly, or empty. Empty for other runtimes.
+QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000);
+// What every start of a prefix does first: preflight, then recordRuntime.
+bool beforeStart(const QString &launcher, const QString &prefix, const QProcessEnvironment &env, QString *error);
+}
