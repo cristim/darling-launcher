@@ -3,6 +3,7 @@
 #include "handoffstore.h"
 #include <QHash>
 #include <QStringList>
+#include <functional>
 // Per-run directory layout for the missing-symbol pipeline:
 //   <base>/<run-id>/{research,spec,impl,validate,handoff}  (0700), <stage>.tainted/<agent-id>/
 // While a stage's agent runs, the run root is 0100 (traverse only) and every other directory is 0000.
@@ -16,7 +17,7 @@ public:
     // flock on <root>.lock held while a run is live; -1 if another process holds it.
     int holdRunLock() const;
     // Restores the modes of runs left locked by a crash (not held by a live run) and logs INTERRUPTED.
-    static QStringList recover(const QString &base);
+    static QStringList recover(const QString &base, const std::function<void(const QString &)> &beforeChmod = {});
     // Process ids (other than ours) with a cwd or open file under dir.
     static QList<qint64> processesUsing(const QString &dir);
     static constexpr unsigned BaseMode = 0300; // create and traverse, never list
@@ -35,6 +36,8 @@ public:
     QString lockFor(const QString &stage);
     // Gives back just enough access to read <stage>/OUTPUT.md while the other folders stay locked.
     void openForReport(const QString &stage) const;
+    // Test seam: runs in lockFor() and unlock() with the folder about to have its mode changed.
+    std::function<void(const QString &)> beforeChmod;
     // Restores 0700 modes; tampered is set when a locked directory changed while locked.
     QString unlock(bool *tampered);
     // Moves the stage workspace to <stage>.tainted/<agentId>/ (never deleted) and recreates it empty.

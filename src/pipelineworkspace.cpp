@@ -128,6 +128,8 @@ QString writeNew(int dir, const QString &name, const QByteArray &data) {
 int openDir(const QString &path) { return ::open(local(path).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
 // For *at() calls on a run root that may be locked to 0100: O_PATH needs no read permission.
 int openPath(const QString &path) { return ::open(local(path).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); }
+// chmod of the folder an O_PATH descriptor holds (fchmod refuses one), so a link swapped in cannot redirect it.
+bool chmodFd(int fd, mode_t mode) { return ::chmod(("/proc/self/fd/" + QByteArray::number(fd)).constData(), mode) == 0; }
 QString makePrivateDir(int at, const QString &name) {
     if (::mkdirat(at, local(name).constData(), 0700) != 0 && errno != EEXIST) return "cannot create " + name + ": " + sysError();
     struct stat st {};
@@ -246,8 +248,12 @@ QString PipelineWorkspace::lockFor(const QString &stage) {
     QString error;
     auto lock = [&](const QString &name, unsigned mode) {
         struct stat st {};
-        const QByteArray n = local(name);
-        if (::fchmodat(rootFd, n.constData(), mode, 0) != 0 || ::fstatat(rootFd, n.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0) { error = "cannot lock " + name + ": " + sysError(); return; }
+        if (beforeChmod) beforeChmod(name);
+        const int fd = ::openat(rootFd, local(name).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        const bool done = fd >= 0 && chmodFd(fd, mode) && ::fstat(fd, &st) == 0;
+        if (!done) error = "cannot lock " + name + ": " + sysError();
+        if (fd >= 0) ::close(fd);
+        if (!done) return;
         locked.insert(name, {quint64(st.st_ino), qint64(st.st_ctim.tv_sec), qint64(st.st_ctim.tv_nsec), unsigned(st.st_mode & 07777)});
     };
     for (const QString &name : lockable(rootFd)) if (name != stage) lock(name, 0);
@@ -281,18 +287,25 @@ QString PipelineWorkspace::unlock(bool *tampered) {
     }
     QString error;
     for (auto it = locked.begin(); it != locked.end(); ++it) {
+        // Checked and restored through one descriptor: a link swapped in afterwards cannot redirect the chmod.
+        const int fd = ::openat(rootFd, local(it.key()).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
         struct stat st {};
-        const QByteArray n = local(it.key());
-        if (::fstatat(rootFd, n.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode) || quint64(st.st_ino) != it->inode
-            || st.st_ctim.tv_sec != it->ctimeSec || st.st_ctim.tv_nsec != it->ctimeNsec || unsigned(st.st_mode & 07777) != it->mode) { *tampered = true; if (!S_ISDIR(st.st_mode)) continue; }
-        if (::fchmodat(rootFd, n.constData(), 0700, 0) != 0) error = "cannot unlock " + it.key() + ": " + sysError();
+        if (fd < 0 || ::fstat(fd, &st) != 0 || quint64(st.st_ino) != it->inode || st.st_ctim.tv_sec != it->ctimeSec
+            || st.st_ctim.tv_nsec != it->ctimeNsec || unsigned(st.st_mode & 07777) != it->mode) *tampered = true;
+        if (fd < 0) continue;
+        if (beforeChmod) beforeChmod(it.key());
+        if (!chmodFd(fd, 0700)) error = "cannot unlock " + it.key() + ": " + sysError();
+        ::close(fd);
     }
     locked.clear();
     ::close(rootFd);
     // The base folder must still be unlistable (other runs start concurrently, so its ctime is not compared).
     const QByteArray base = local(QFileInfo(root).absolutePath());
     struct stat st {};
-    if (baseInode && (::lstat(base.constData(), &st) != 0 || quint64(st.st_ino) != baseInode || (st.st_mode & 07777) != BaseMode)) { *tampered = true; ::chmod(base.constData(), BaseMode); }
+    if (baseInode && (::lstat(base.constData(), &st) != 0 || quint64(st.st_ino) != baseInode || (st.st_mode & 07777) != BaseMode)) {
+        *tampered = true;
+        if (const int fd = openPath(QString::fromLocal8Bit(base)); fd >= 0) { chmodFd(fd, BaseMode); ::close(fd); }
+    }
     baseInode = 0;
     return error;
 }
@@ -364,14 +377,20 @@ int PipelineWorkspace::holdRunLock() const {
     if (fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) != 0) { ::close(fd); return -1; }
     return fd;
 }
-QStringList PipelineWorkspace::recover(const QString &base) {
+QStringList PipelineWorkspace::recover(const QString &base, const std::function<void(const QString &)> &beforeChmod) {
     QStringList restored;
-    if (::chmod(local(base).constData(), 0700) != 0) return restored; // listable only for this scan
+    const int baseFd = openPath(base);
+    if (baseFd < 0) return restored;
+    if (!chmodFd(baseFd, 0700)) { ::close(baseFd); return restored; } // listable only for this scan
     const QFileInfoList runs = QDir(base).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks);
-    ::chmod(local(base).constData(), BaseMode);
+    chmodFd(baseFd, BaseMode);
+    ::close(baseFd);
     for (const QFileInfo &run : runs) {
         struct stat st {};
-        if (::lstat(local(run.filePath()).constData(), &st) != 0 || (st.st_mode & 07777) != 0100) continue;
+        if (::lstat(local(run.filePath()).constData(), &st) != 0) continue;
+        // 0700: a launcher that stopped while unlocking leaves the root open and folders inside it still locked.
+        const bool halfway = (st.st_mode & 07777) == 0700 && !run.fileName().contains(".closed-");
+        if ((st.st_mode & 07777) != 0100 && !halfway) continue;
         PipelineWorkspace probe; probe.root = run.filePath();
         const int lock = probe.holdRunLock(); // held by a live run, possibly in another launcher process
         if (lock < 0) continue;
@@ -380,8 +399,16 @@ QStringList PipelineWorkspace::recover(const QString &base) {
         if (!processesUsing(ws.root).isEmpty()) { ::close(lock); continue; }
         const int rootFd = openPath(ws.root);
         if (rootFd < 0) continue;
-        ::fchmodat(rootFd, ".", 0700, 0);
-        for (const QString &name : lockable(rootFd)) ::fchmodat(rootFd, local(name).constData(), 0700, 0);
+        if (halfway) {
+            const QStringList names = lockable(rootFd);
+            if (std::none_of(names.begin(), names.end(), [&](const QString &n) { struct stat child {}; return ::fstatat(rootFd, local(n).constData(), &child, AT_SYMLINK_NOFOLLOW) == 0 && (child.st_mode & 07777) == 0; })) { ::close(rootFd); ::close(lock); continue; }
+        }
+        chmodFd(rootFd, 0700);
+        for (const QString &name : lockable(rootFd)) {
+            if (beforeChmod) beforeChmod(name);
+            const int fd = ::openat(rootFd, local(name).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (fd >= 0) { chmodFd(fd, 0700); ::close(fd); }
+        }
         ::close(rootFd);
         HandoffStore::appendEvent(ws.root, "INTERRUPTED", {{"reason", "the launcher stopped while a stage was running; modes restored"}});
         restored << ws.root;

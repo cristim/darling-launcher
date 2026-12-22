@@ -141,6 +141,58 @@ private slots:
         const QString problems = ws.firewall("impl", {}).join('\n');
         QVERIFY2(problems.contains("research/notes.md cannot be read for checking"), qPrintable(problems));
     }
+    void unlockNeverChmodsThroughALinkSwappedInLate() {
+        auto ws = make(); QCOMPARE(ws.lockFor("impl"), QString());
+        const QByteArray outside = QFile::encodeName(temp->path() + "/outside"), spec = QFile::encodeName(ws.stageDir("spec"));
+        QCOMPARE(::mkdir(outside.constData(), 0500), 0);
+        ws.beforeChmod = [&](const QString &name) {
+            if (name != "spec") return;
+            ::chmod(QFile::encodeName(ws.root).constData(), 0700);
+            QCOMPARE(::rename(spec.constData(), (spec + ".old").constData()), 0); QCOMPARE(::symlink(outside.constData(), spec.constData()), 0);
+        };
+        bool tampered = false; ws.unlock(&tampered);
+        QCOMPARE(mode(QFile::decodeName(outside)), 0500u);
+        ::chmod(outside.constData(), 0700);
+    }
+    void lockAndRecoveryNeverChmodThroughALinkSwappedInLate_data() { QTest::addColumn<bool>("recovering"); QTest::newRow("lock") << false; QTest::newRow("recover") << true; }
+    void lockAndRecoveryNeverChmodThroughALinkSwappedInLate() {
+        QFETCH(bool, recovering);
+        auto ws = make(); if (recovering) QCOMPARE(ws.lockFor("impl"), QString());
+        const QByteArray outside = QFile::encodeName(temp->path() + "/outside"), spec = QFile::encodeName(ws.stageDir("spec"));
+        QCOMPARE(::mkdir(outside.constData(), 0500), 0);
+        const auto swap = [&](const QString &name) {
+            if (name != "spec") return;
+            QCOMPARE(::rename(spec.constData(), (spec + ".old").constData()), 0); QCOMPARE(::symlink(outside.constData(), spec.constData()), 0);
+        };
+        if (recovering) PipelineWorkspace::recover(base, swap);
+        else { ws.beforeChmod = swap; ws.lockFor("impl"); }
+        QCOMPARE(mode(QFile::decodeName(outside)), 0500u);
+        ::chmod(outside.constData(), 0700);
+    }
+    void baseSwappedForALinkIsNeverChmodded_data() { QTest::addColumn<bool>("recovering"); QTest::newRow("unlock") << false; QTest::newRow("recover") << true; }
+    void baseSwappedForALinkIsNeverChmodded() {
+        QFETCH(bool, recovering);
+        auto ws = make(); if (!recovering) QCOMPARE(ws.lockFor("impl"), QString());
+        const QByteArray outside = QFile::encodeName(temp->path() + "/outside"), real = QFile::encodeName(base);
+        QCOMPARE(::mkdir(outside.constData(), 0500), 0);
+        bool swapped = false;
+        const auto swap = [&] {
+            if (swapped) return;
+            swapped = true;
+            QCOMPARE(::chmod(real.constData(), 0700), 0);
+            QCOMPARE(::rename(real.constData(), (real + ".old").constData()), 0); QCOMPARE(::symlink(outside.constData(), real.constData()), 0);
+        };
+        if (recovering) { swap(); PipelineWorkspace::recover(base); }
+        else { ws.beforeChmod = [&](const QString &) { swap(); }; bool tampered = false; ws.unlock(&tampered); QVERIFY(tampered); }
+        QCOMPARE(mode(QFile::decodeName(outside)), 0500u);
+        ::chmod(outside.constData(), 0700);
+    }
+    void recoversARunWhoseUnlockStoppedHalfway() {
+        auto ws = make(); QCOMPARE(ws.lockFor("impl"), QString());
+        QCOMPARE(::chmod(QFile::encodeName(ws.root).constData(), 0700), 0);
+        QCOMPARE(PipelineWorkspace::recover(base), QStringList{ws.root});
+        QCOMPARE(mode(ws.stageDir("research")), 0700u);
+    }
     void taintMovesNeverDeletes() {
         const auto ws = make(); put(ws.stageDir("spec") + "/OUTPUT.md", "x");
         QVERIFY(!ws.taint("spec", "../escape").isEmpty());

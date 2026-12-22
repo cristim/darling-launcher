@@ -26,6 +26,11 @@
   signal or a TAINT record.
 - Any symlink or socket left in a stage folder taints the stage, its `.tmp` included, so an agent CLI that keeps
   one there gets every run of that stage discarded.
+- A launcher that stops after unlocking a run but during the output check leaves it at 0700 with nothing locked,
+  so the next start records no INTERRUPTED event for it.
+- A research folder tree 64 levels deep or more cannot be listed completely, which stops the run at the impl stage.
+- Recovery lists the base folder and reaches each run by path, so a link swapped into the base path between the
+  checks and the listing would be followed.
 - The handoff checker accepts two evasions: `asm_weight` splits on `;` and `|` inside brackets, so three lines
   like `ldr x0, [x1|x2]` pass; and R6 matches only the collapsed path, so `/Volumes/./System/foo` passes.
   Fixing either changes the oracle, so it needs the C++ mirror, a new review and a new pin.
