@@ -3,6 +3,8 @@
 #include "appbrowser.h"
 #include "prefixdialog.h"
 #include "mountdialog.h"
+#include "fixverifypanel.h"
+#include "prdialog.h"
 #include "troubleshooting.h"
 #include "discovery.h"
 #include "nightly_fixture.h"
@@ -906,6 +908,36 @@ private slots:
         QFile count(temporary.path() + "/count"); QVERIFY(count.open(QIODevice::ReadOnly)); QCOMPARE(count.readAll(), QByteArray("x"));
         QVERIFY(dialog->findChild<QTextEdit *>("mountOutput")->toPlainText().contains("One batch authorized"));
         dialog->reject(); QVERIFY(!dialog->isVisible()); window.close(); QVERIFY(!window.isVisible());
+    }
+    // Both report their end through the event loop, so they are still busy until the test runs it.
+    void closeIsRefusedWhileAFixIsVerified() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        // Options that are refused before anything is started.
+        auto *panel = new FixVerifyPanel({}, {}, &window);
+        panel->findChild<QPushButton *>("startFixVerify")->click();
+        QVERIFY(panel->isRunning());
+        window.close();
+        QVERIFY(window.isVisible());
+        QVERIFY2(window.statusBar()->currentMessage().contains("being verified"), qPrintable(window.statusBar()->currentMessage()));
+        QTRY_VERIFY(!panel->isRunning());
+        window.close();
+        QVERIFY(!window.isVisible());
+    }
+    void closeIsRefusedWhileADraftPrIsBusy() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        // The gh of initTestCase fails, so preparing ends at the account and reads nothing else.
+        auto *pr = new DraftPrDialog({"darlinghq/fixture", "fix/abc", "title", "body", {}, "base", {}}, {}, &window);
+        pr->findChild<QPushButton *>("prepareDraftPr")->click();
+        QVERIFY(pr->isBusy());
+        window.close();
+        QVERIFY(window.isVisible());
+        QVERIFY2(window.statusBar()->currentMessage().contains("draft PR"), qPrintable(window.statusBar()->currentMessage()));
+        QTRY_VERIFY_WITH_TIMEOUT(!pr->isBusy(), 30000);
+        QVERIFY2(pr->findChild<QLabel *>("draftPrStatus")->text().contains("Cannot read your GitHub account"), qPrintable(pr->findChild<QLabel *>("draftPrStatus")->text()));
+        window.close();
+        QVERIFY(!window.isVisible());
     }
     void wholeDiskNeverAsksForAuthorization() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
