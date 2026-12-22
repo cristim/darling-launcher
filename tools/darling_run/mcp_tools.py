@@ -61,15 +61,14 @@ def page(run_id, state, offset, limit):
     return result
 
 
-def refuse_if_gated(error_type):
+def refuse_if_gated(error_type, instead="use run_apps_start (it shuts its slot down itself; run_apps_cancel stops a run)"):
     """launch_app and stop_prefix must not go around a configured gate. An unreadable configuration refuses too."""
     try:
         gated = configuration.load(os.environ).gate_argv is not None
     except configuration.ConfigError as error:
         raise error_type(f"cannot tell whether a run gate is configured: {error}")
     if gated:
-        raise error_type("a run gate is configured, so nothing is started or stopped here: use run_apps_start "
-                         "(it shuts its slot down itself; run_apps_cancel stops a run)")
+        raise error_type(f"a run gate is configured, so nothing is started or stopped here: {instead}")
 
 
 def tools(tool_type, error_type, require_actions, confirm_property, read_only_note, disabled_note):

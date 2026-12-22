@@ -688,6 +688,118 @@ ADVERSARIAL_INPUTS = {
 
 
 
+class NightlyToolsTest(ToolTestCase):
+    fixture_args = {"allow_actions": True}
+    ID = "nightly-20261221-0123456789"
+
+    def launcher(self, body="", data=None, error=None):
+        self.calls = self.fx.root / "calls"
+        line = json.dumps({"ok": not error, "exitCode": 3 if error else 0, **({"error": error} if error else {"data": data or {}})})
+        self.fx.executable("darling-launcher", f'echo "$* xdg=$XDG_CONFIG_HOME" >> "{self.calls}"\n{body}\ncat <<\'JSON\'\n{line}\nJSON\n')
+
+    def called(self):
+        return self.calls.read_text().splitlines()
+
+    def test_the_read_only_tools_run_the_launchers_commands(self):
+        self.launcher(data={"builds": [{"id": self.ID, "files": {}}], "unrecognised": 0, "nightlies": [{"id": self.ID}]})
+        listed = self.ok("nightly_list", {"limit": 3})
+        self.assertEqual(listed["builds"], [{"id": self.ID}])
+        self.assertIn("not signed", listed["warning"])
+        self.assertEqual(self.ok("nightly_installed")["nightlies"], [{"id": self.ID}])
+        xdg = f"xdg={self.fx.config_file.parents[1]}"
+        self.assertEqual(self.called(), [f"--headless nightly list --limit 3 --json {xdg}", f"--headless nightly installed --json {xdg}"])
+        self.launcher(error={"code": "source-unavailable", "message": "no listing"})
+        self.refused("nightly_list", {}, "source-unavailable: no listing")
+
+    def test_install_is_a_job_that_is_asked_for_later(self):
+        gate = self.fx.root / "gate"
+        self.launcher(f'echo "downloaded 10%"\nwhile [ ! -e "{gate}" ]; do sleep 0.02; done', {"id": self.ID})
+        self.addCleanup(gate.touch)
+        job = self.ok("nightly_install", {"id": self.ID, "confirm": True, "wait_seconds": 0})
+        self.assertEqual(job["state"], "running")
+        gate.touch()
+        deadline = time.monotonic() + 10
+        while job["state"] == "running" and time.monotonic() < deadline:
+            job = self.ok("nightly_job_status", {"job": job["job"]})
+        self.assertEqual((job["state"], job["result"], job["progress"]), ("succeeded", {"id": self.ID}, ["downloaded 10%"]))
+        self.assertIn(f"nightly install {self.ID} --json", self.called()[0])
+        restarted = mcp.Server(self.fx.config)
+        restarted.initialized = True
+        hints = {tool.name: tool.annotations["openWorldHint"] for tool in restarted.tools.values() if tool.name.startswith("nightly_")}
+        self.assertEqual({name for name, hint in hints.items() if hint}, {"nightly_list", "nightly_install"})
+        self.fx.server = restarted
+        self.assertEqual(self.ok("nightly_job_status", {"job": job["job"]})["state"], "succeeded")
+
+    def test_a_running_job_is_unknown_after_a_restart(self):
+        gate = self.fx.root / "gate"
+        self.launcher(f'while [ ! -e "{gate}" ]; do sleep 0.02; done')
+        first = self.fx.server
+        job = self.ok("nightly_install", {"id": self.ID, "confirm": True, "wait_seconds": 0})["job"]
+        self.addCleanup(lambda: [child.wait(timeout=10) for child in first.children])
+        self.addCleanup(gate.touch)
+        self.fx.server = mcp.Server(self.fx.config)
+        self.fx.server.initialized = True
+        status = self.ok("nightly_job_status", {"job": job})
+        self.assertEqual((status["state"], status["error"]["code"]), ("unknown", "not-tracked"))
+
+    def test_a_query_that_does_not_answer_says_so(self):
+        self.launcher("exec sleep 30")
+        nightly_tools = sys.modules["darling_run.nightly_tools"]
+        with patch.object(nightly_tools, "INSTALLED_TIMEOUT", 0.2), patch.object(nightly_tools, "LIST_TIMEOUT", 0.3):
+            self.refused("nightly_installed", {}, "did not answer within 0.2 s")
+            self.refused("nightly_list", {}, "did not answer within 0.3 s")
+
+    def test_no_shell_command_reaches_the_caller(self):
+        command = f"DPREFIX='{self.fx.data}/prefixes/p' DARLING_ROOTLESS=1 '{self.fx.data}/runtimes/x/bin/darling' shutdown"
+        self.launcher(data={"id": self.ID, "stop": command})
+        job = self.ok("nightly_use", {"id": self.ID, "confirm": True, "wait_seconds": 30})
+        self.assertEqual(job["result"], {"id": self.ID})
+        self.launcher(error={"code": "refused", "message": f"running. Stop it first: {command}"})
+        job = self.ok("nightly_use", {"id": self.ID, "confirm": True, "wait_seconds": 30})
+        self.assertEqual(job["error"]["message"], "running. Stop it first: call stop_prefix for that prefix")
+
+    def test_a_job_says_why_it_failed(self):
+        self.launcher(error={"code": "refused", "message": "not enough free disk space"})
+        job = self.ok("nightly_install", {"id": self.ID, "confirm": True, "wait_seconds": 30})
+        self.assertEqual((job["state"], job["error"]["message"]), ("failed", "not enough free disk space"))
+        self.assertIn("not signed", job["warning"])
+        self.fx.executable("darling-launcher", "exit 9\n")
+        job = self.ok("nightly_install", {"id": self.ID, "confirm": True, "wait_seconds": 30})
+        self.assertEqual((job["state"], job["error"]["code"]), ("failed", "no-result"))
+        self.refused("nightly_job_status", {"job": "../../etc/passwd"}, "job must be")
+        self.refused("nightly_job_status", {"job": "use-20260101T000000-00000000"}, "no such job")
+
+    def test_use_names_a_new_prefix_below_the_root(self):
+        self.launcher(data={"id": self.ID})
+        self.assertEqual(self.ok("nightly_use", {"id": self.ID, "prefix": "fresh", "confirm": True, "wait_seconds": 30})["state"], "succeeded")
+        self.assertIn(f"nightly use {self.ID} --prefix {self.fx.data}/prefixes/fresh --json", self.called()[0])
+        self.ok("nightly_use", {"id": self.ID, "confirm": True, "wait_seconds": 30})
+        self.assertIn(f"nightly use {self.ID} --json", self.called()[1])
+        self.refused("nightly_use", {"id": self.ID, "prefix": "/tmp/p", "confirm": True}, "outside the launcher prefix root")
+        gated = type("Gated", (), {"gate_argv": ["gate"]})()
+        with patch.object(mcp.mcp_tools.configuration, "load", return_value=gated):
+            text = self.refused("nightly_use", {"id": self.ID, "confirm": True}, "run gate")["content"][0]["text"]
+        self.assertIn("use the launcher window or `darling-launcher nightly use`", text)
+        self.assertNotIn("run_apps_start", text)
+        self.assertEqual(len(self.called()), 2)
+
+    def test_actions_need_the_opt_in_confirm_and_a_real_id(self):
+        self.launcher()
+        for name in ("nightly_install", "nightly_use"):
+            self.refused(name, {"id": self.ID, "confirm": False}, "confirm must be true")
+            self.refused(name, {"id": "--macho", "confirm": True}, "id must be a nightly id")
+            self.fx.config.allow_actions = False
+            self.refused(name, {"id": self.ID, "confirm": True}, "actions are disabled")
+            self.fx.config.allow_actions = True
+        self.assertFalse(self.calls.exists())
+
+    def test_another_data_folder_is_refused(self):
+        self.launcher()
+        self.fx.config.data_dir = self.fx.root / "elsewhere"
+        self.refused("nightly_installed", {}, "default data folder")
+        self.assertFalse(self.calls.exists())
+
+
 class RedactionTest(ToolTestCase):
     def test_home_user_and_tokens_are_redacted_everywhere(self):
         fx = self.fx

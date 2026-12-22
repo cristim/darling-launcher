@@ -8,7 +8,7 @@ Run it as `python3 -I tools/launcher-mcp.py`. Stdout carries the protocol; all l
 Environment variables read (nothing else is trusted):
   DARLING_LAUNCHER_DATA_DIR            launcher data root, default ~/.darling-launcher
   DARLING_LAUNCHER_CONFIG              launcher settings file, default <XDG_CONFIG_HOME or ~/.config>/cristim/darling-launcher.conf
-  DARLING_LAUNCHER_MCP_ALLOW_ACTIONS   "1" enables launch_app, import_langid_data and stop_prefix (still needs confirm=true per call)
+  DARLING_LAUNCHER_MCP_ALLOW_ACTIONS   "1" enables launch_app, import_langid_data, stop_prefix, nightly_install and nightly_use (with confirm=true)
 """
 import csv
 import json
@@ -26,7 +26,7 @@ import unicodedata
 
 # -I leaves the script's directory off sys.path; appended, so nothing beside the script can shadow the standard library.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
-from darling_run import mcp_tools, nightly as nightlies, prefixgate  # noqa: E402
+from darling_run import mcp_tools, nightly as nightlies, nightly_tools, prefixgate  # noqa: E402
 
 SERVER_NAME = "darling-launcher-mcp"
 SERVER_VERSION = "0.1.0"
@@ -369,7 +369,7 @@ def is_macos_mount(fstype, source):
     return fstype == "fuse" and source != "/dev/fuse" and (source.startswith("/dev/") or source.endswith(".dmg"))
 
 
-def resolve_prefix(config, value):
+def resolve_prefix(config, value, must_exist=True):
     """Returns the prefix directory for a bare name or an absolute path, which must be a direct,
     non-symlink child of the launcher's prefix root (the same set the GUI's prefix selector lists)."""
     if not isinstance(value, str) or not 1 <= len(value) <= 1024:
@@ -377,6 +377,8 @@ def resolve_prefix(config, value):
     if not control_free(value):
         raise ToolError("prefix must not contain control characters")
     root = config.prefix_root
+    if not must_exist:
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         root_real = Path(os.path.realpath(root, strict=True))
     except OSError:
@@ -397,6 +399,8 @@ def resolve_prefix(config, value):
     path = root_real / name
     info = lstat_or_none(path)
     if info is None:
+        if not must_exist:
+            return path
         raise ToolError(f"prefix {name!r} does not exist under the prefix root")
     if stat.S_ISLNK(info.st_mode):
         raise ToolError("refusing prefix that is a symlink")
@@ -586,13 +590,13 @@ def nightly_preflight(binary, env):
 
 
 class Tool:
-    def __init__(self, name, title, description, properties, required, handler, read_only, output_properties, destructive=False, shell_fields=()):
+    def __init__(self, name, title, description, properties, required, handler, read_only, output_properties, destructive=False, shell_fields=(), open_world=False):
         self.name = name
         self.shell_fields = frozenset(shell_fields)
         self.handler = handler
         self.input_schema = {"type": "object", "properties": properties, "required": list(required), "additionalProperties": False}
         self.output_schema = {"type": "object", "properties": output_properties, "additionalProperties": True}
-        self.annotations = {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": read_only, "openWorldHint": False}
+        self.annotations = {"title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": read_only, "openWorldHint": open_world}
         self.title = title
         self.description = description
 
@@ -728,7 +732,8 @@ class Server:
                             "launch_app, import_langid_data and stop_prefix only work when the user started this server with "
                             "DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 and need confirm=true. When a run gate is configured, apps are started with run_apps_start "
                             "(then polled with run_apps_status) instead of launch_app. Privileged mounts are never run here: "
-                            "mount_plan returns the commands for the user to run.",
+                            "mount_plan returns the commands for the user to run. darlinghq nightlies: nightly_list, nightly_installed, then "
+                            "nightly_install and nightly_use (opt-in and confirm), polled with nightly_job_status.",
         }
 
     def call_tool(self, params):
@@ -1320,6 +1325,8 @@ def build_tools(server):
              {"prefix": prefix_property, "confirm": confirm_property},
              ["prefix", "confirm"], stop_prefix, False, {"exit_code": {"type": "integer"}, "output": {"type": "string"}}, destructive=True),
         *mcp_tools.tools(Tool, ToolError, require_actions, confirm_property, read_only_note, disabled_note),
+        *nightly_tools.tools(server, Tool, ToolError, require_actions, confirm_property, read_only_note, disabled_note,
+                             run_capped, find_tool, child_env, resolve_prefix),
     ]
 
 
