@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "nightlies.h"
+#include <QJsonObject>
 #include <QStringList>
 #include <QTextStream>
 
+// The verbs' common end: with --json the `apps list` envelope, otherwise the message of a failure on err.
+namespace NightlyCli {
+int finish(bool json, int exitCode, const QString &code, const QString &message, const QJsonObject &data, QTextStream &out, QTextStream &err);
+}
 // `darling-launcher nightly <verb> ...`; args follow "nightly".
 // list [--json] [--limit N]: N newest builds, default 20.
 // TSV per build: id, complete|incomplete, bytes of the usable files, modified (UTC) or "-", missing files or "-".

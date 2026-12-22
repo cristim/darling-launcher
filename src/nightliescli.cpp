@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightliescli.h"
+#include "nightlystore.h"
 #include <QCoreApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -7,10 +8,7 @@
 #include <QSysInfo>
 #include <functional>
 
-namespace {
-#define UNSIGNED_NOTICE "Nightlies are not signed: SHA256SUMS only shows download damage, not tampering."
-const char *const kListUsage = "usage: darling-launcher nightly list [--json] [--limit N]\n" UNSIGNED_NOTICE;
-
+namespace NightlyCli {
 // Same envelope as `apps list`; without --json an error is one line on err.
 int finish(bool json, int exitCode, const QString &code, const QString &message, const QJsonObject &data, QTextStream &out, QTextStream &err) {
     if (json) {
@@ -22,6 +20,12 @@ int finish(bool json, int exitCode, const QString &code, const QString &message,
     out.flush();
     return out.status() == QTextStream::WriteFailed && !exitCode ? 4 : exitCode;
 }
+}
+
+namespace {
+using NightlyCli::finish;
+#define UNSIGNED_NOTICE "Nightlies are not signed: SHA256SUMS only shows download damage, not tampering."
+const char *const kListUsage = "usage: darling-launcher nightly list [--json] [--limit N]\n" UNSIGNED_NOTICE;
 
 int listVerb(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTextStream &err) {
     const bool json = args.contains("--json");
@@ -80,6 +84,7 @@ struct Verb {
 int nightliesMainAt(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTextStream &err) {
     const Verb verbs[] = {
         {"list", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return listVerb(baseUrl, a, o, e); }, kListUsage},
+        {"installed", nightlyInstalledVerb, "usage: darling-launcher nightly installed [--json]"},
     };
     const bool help = args.contains("--help") || args.contains("-h");
     QStringList usage;
