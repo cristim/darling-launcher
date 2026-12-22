@@ -4,6 +4,9 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <QtTest>
+#include <fcntl.h>
+#include <future>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -39,11 +42,27 @@ private slots:
             write(dir + "/cmdline", command);
         };
         proc(10, 1, QByteArray("darlingserver\0/p", 16));
-        proc(11, 10, "launchd");
+        QVERIFY(QFile::link("/usr/libexec/darling/bin/darlingserver", f.proc.path() + "/10/exe"));
+        proc(11, 10, "launchd\x1b\n");
         proc(12, 11, "TextEdit");
         proc(13, 1, "unrelated");
         QCOMPARE(PrefixState::prefixProcesses(f.prefix.path(), f.fs()), (QStringList{"10 darlingserver /p", "11 launchd", "12 TextEdit"}));
         QVERIFY(PrefixState::prefixProcesses(f.proc.path(), f.fs()).isEmpty());
+    }
+    void aReusedPidIsNotListed() {
+        Fixture f; f.pidFile("10\n"); f.process(10, "/usr/bin/bash");
+        write(f.proc.path() + "/10/stat", "10 (bash) S 1 0 0"); write(f.proc.path() + "/10/cmdline", "bash");
+        QVERIFY(PrefixState::prefixProcesses(f.prefix.path(), f.fs()).isEmpty());
+    }
+    void aFifoAsPidFileDoesNotBlockTheListing() {
+        Fixture f;
+        const QByteArray fifo = QFile::encodeName(f.prefix.path() + "/.init.pid");
+        QCOMPARE(::mkfifo(fifo.constData(), 0600), 0);
+        auto listed = std::async(std::launch::async, [&] { return PrefixState::prefixProcesses(f.prefix.path(), f.fs()); });
+        const bool returned = listed.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        if (!returned) ::close(::open(fifo.constData(), O_WRONLY | O_NONBLOCK)); // release the blocked reader
+        QVERIFY(returned);
+        QVERIFY(listed.get().isEmpty());
     }
     void noPidNoSocketIsStopped() { Fixture f; QVERIFY(!f.running()); }
     void pidFileWithAbsentProcessIsStopped() { Fixture f; f.pidFile("4242\n"); QVERIFY(!f.running()); }

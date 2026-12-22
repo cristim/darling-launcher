@@ -15,14 +15,18 @@ struct ProcFs {
     std::function<bool(const QString &socketPath)> socketMayBeLive = &PrefixState::socketMayBeLive;
 };
 
+// The ProcFs every check uses unless it is given one. Tests change it to stand in for a guest.
+ProcFs &systemProcFs();
+
 // Fails closed: anything other than "no live socket and no pid file, or a pid file whose
 // /proc/<pid> is definitively absent" counts as running, and `why` says which doubt applied.
-bool prefixRunning(const QString &prefix, const ProcFs &procFs = {}, QString *why = nullptr);
+bool prefixRunning(const QString &prefix, const ProcFs &procFs = systemProcFs(), QString *why = nullptr);
 
 // The one gate for writing into a prefix: takes <prefix>/.darling-launcher/lock and refuses a prefix that may be
 // running. `what` completes "Refusing to change ...". Returns the descriptor (close it to unlock) or -1.
-int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs = {});
+int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs = systemProcFs());
 
-// "pid command" for the prefix's darlingserver and everything below it; empty when that cannot be told.
-QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs = {});
+// "pid command" for the prefix's darlingserver and everything below it, control characters removed; empty when that
+// cannot be told, also when the pid in the prefix now belongs to another program.
+QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs = systemProcFs());
 }

@@ -34,6 +34,7 @@
 #include <QThreadPool>
 #include <QtConcurrent>
 #include <QtTest>
+#include "prefixstate.h"
 #include <QtEndian>
 
 static QString bareRuntime() {
@@ -406,6 +407,38 @@ private slots:
         QTest::addColumn<bool>("confirm");
         QTest::newRow("yes") << true;
         QTest::newRow("no") << false;
+    }
+    void theStopQuestionIsAskedAgainWhenTheListChanges() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling", proc = temporary.path() + "/proc";
+        QVERIFY(QDir().mkpath(source + "/usr/share/langid")); QVERIFY(QDir().mkpath(prefix));
+        auto put = [](const QString &path, const QByteArray &data) { QDir().mkpath(QFileInfo(path).absolutePath()); QFile f(path); QVERIFY(f.open(QIODevice::WriteOnly)); f.write(data); };
+        put(source + "/usr/share/langid/langid.inv", "inv"); put(prefix + "/.init.pid", "999999999");
+        put(runtime, "#!/bin/sh\nrm \"$DPREFIX/.init.pid\"; touch \"$DPREFIX/stopped\"\n");
+        QVERIFY(QFile::setPermissions(runtime, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        put(proc + "/999999999/stat", "999999999 (darlingserver) S 1 0 0"); put(proc + "/999999999/cmdline", "darlingserver");
+        QVERIFY(QFile::link("/usr/libexec/darling/bin/darlingserver", proc + "/999999999/exe"));
+        const auto real = PrefixState::systemProcFs(); PrefixState::systemProcFs().procRoot = proc;
+        const auto restore = qScopeGuard([&] { PrefixState::systemProcFs() = real; });
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime); settings.setValue("volume", source);
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
+        QStringList questions;
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box) return;
+            if (box->windowTitle() != "Stop the prefix?") { box->accept(); return; }
+            QCOMPARE(box->textFormat(), Qt::PlainText);
+            questions << box->text();
+            if (questions.size() == 1) { put(proc + "/999999998/stat", "999999998 (new) S 999999999 0 0"); put(proc + "/999999998/cmdline", "LateApp"); }
+            box->button(QMessageBox::Yes)->click();
+        });
+        answer.start(20);
+        for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
+        QTRY_VERIFY_WITH_TIMEOUT(QFileInfo::exists(prefix + "/usr/share/langid/langid.inv"), 5000);
+        QCOMPARE(questions.size(), 2);
+        QVERIFY(!questions[0].contains("LateApp")); QVERIFY(questions[1].contains("LateApp"));
     }
     void runningPrefixIsStoppedOnlyOnConfirmation() {
         QFETCH(bool, confirm);

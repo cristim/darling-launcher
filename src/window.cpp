@@ -566,22 +566,30 @@ void Window::importDependency(const QString &key, const QString &source, const Q
 }
 bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, std::function<void(const QString &)> refused) {
     QString why;
-    if (!PrefixState::prefixRunning(prefixPath, {}, &why)) return false;
+    if (!PrefixState::prefixRunning(prefixPath, PrefixState::systemProcFs(), &why)) return false;
     const auto refuse = [this, refused](const QString &reason) {
         importRunning = false;
         const QString message = "Nothing was imported: " + reason;
         setBusy(activeProcesses > 0, message);
         if (refused) refused(message);
     };
-    const QStringList running = PrefixState::prefixProcesses(prefixPath);
-    QString list = running.isEmpty() ? QString("The processes in it could not be listed.") : "Running in it:\n" + running.mid(0, 20).join('\n');
-    if (running.size() > 20) list += QString("\n... and %1 more").arg(running.size() - 20);
     importRunning = true; // no second import while the question is open
-    if (QMessageBox::question(this, "Stop the prefix?",
+    for (QStringList running = PrefixState::prefixProcesses(prefixPath);;) {
+        QString list = running.isEmpty() ? QString("The processes in it could not be listed.") : "Running in it:\n" + running.mid(0, 20).join('\n');
+        if (running.size() > 20) list += QString("\n... and %1 more").arg(running.size() - 20);
+        QMessageBox box(QMessageBox::Question, "Stop the prefix?",
             "Importing needs a stopped prefix, and this one may be running (" + why + ").\n\n" + list +
             "\n\nStopping ends everything running in this prefix, including apps started from a terminal or another tool. "
             "An older Darling launcher may also stop other prefixes.\n\nStop it and import?",
-            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) { refuse("the prefix was left running."); return true; }
+            QMessageBox::Yes | QMessageBox::No, this);
+        box.setTextFormat(Qt::PlainText);
+        box.setDefaultButton(QMessageBox::No);
+        if (box.exec() != QMessageBox::Yes) { refuse("the prefix was left running."); return true; }
+        // the answer covers what was listed: ask again when that is no longer what would be stopped
+        const QStringList now = PrefixState::prefixProcesses(prefixPath);
+        if (now == running) break;
+        running = now;
+    }
     if (!QFileInfo(darling->text()).isExecutable()) { refuse("select a Darling launcher to stop the prefix with."); return true; }
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     LaunchEnv::stripDyld(&env);

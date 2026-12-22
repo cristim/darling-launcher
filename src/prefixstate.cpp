@@ -14,7 +14,19 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+namespace {
+// .init.pid is guest-writable: never follow a link and never block on a FIFO planted there.
+int openPidFile(const QString &prefix) {
+    return ::open(QFile::encodeName(prefix + "/.init.pid").constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+}
+}
+
 namespace PrefixState {
+ProcFs &systemProcFs() {
+    static ProcFs procFs;
+    return procFs;
+}
+
 bool socketMayBeLive(const QString &socketPath) {
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
@@ -32,7 +44,7 @@ bool socketMayBeLive(const QString &socketPath) {
 
 bool prefixRunning(const QString &prefix, const ProcFs &procFs, QString *why) {
     auto running = [&](const QString &reason) { if (why) *why = reason; return true; };
-    const int fd = ::open(QFile::encodeName(prefix + "/.init.pid").constData(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
+    const int fd = openPidFile(prefix);
     if (fd < 0 && errno != ENOENT) return running("cannot open .init.pid");
     if (fd >= 0) {
         char buf[34]{};
@@ -75,8 +87,17 @@ QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs) {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.read(4096) : QByteArray();
     };
-    const qint64 init = slurp(prefix + "/.init.pid").trimmed().toLongLong();
+    const int fd = openPidFile(prefix);
+    if (fd < 0) return {};
+    char buf[33]{};
+    const ssize_t n = ::read(fd, buf, 32);
+    ::close(fd);
+    const qint64 init = n > 0 ? QByteArray(buf, int(n)).trimmed().toLongLong() : 0;
     if (init <= 0) return {};
+    const QString initDir = procFs.procRoot + "/" + QString::number(init);
+    // A reused pid is not the server. exe may be unreadable for the real one, comm never is.
+    const QString exe = QFileInfo(QFile::symLinkTarget(initDir + "/exe")).fileName();
+    if ((exe.isEmpty() ? QString::fromLocal8Bit(slurp(initDir + "/comm").trimmed()) : exe) != "darlingserver") return {};
     QHash<qint64, QList<qint64>> children;
     for (const QString &name : QDir(procFs.procRoot).entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
         bool isPid = false;
@@ -92,7 +113,9 @@ QStringList prefixProcesses(const QString &prefix, const ProcFs &procFs) {
         const QString dir = procFs.procRoot + "/" + QString::number(queue[i]);
         QByteArray command = slurp(dir + "/cmdline").replace('\0', ' ').trimmed();
         if (command.isEmpty()) command = slurp(dir + "/comm").trimmed();
-        if (!command.isEmpty()) result << QString::number(queue[i]) + " " + QString::fromLocal8Bit(command.left(120));
+        QString text = QString::fromLocal8Bit(command.left(120)); // chosen by the guest
+        text.removeIf([](QChar c) { return !c.isPrint(); });
+        if (!text.isEmpty()) result << QString::number(queue[i]) + " " + text;
         queue += children.value(queue[i]);
     }
     return result;
