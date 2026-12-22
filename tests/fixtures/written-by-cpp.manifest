@@ -1,0 +1,17 @@
+{"format":"darling-prefix-manifest","version":1}
+{"ctime":1797974645868309362,"inode":746774938,"mode":16877,"mtime":1797974645854309132,"overlay":{"opaque":"y"},"path":"a","size":2,"uid":1000}
+{"ctime":1797974645854309132,"inode":746774975,"mode":33188,"mtime":1797974645854309132,"path":"a/z","sha256":"6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b","size":1,"uid":1000}
+{"ctime":1797974645855309148,"inode":746774977,"mode":33188,"mtime":1797974645855309148,"path":"a-","sha256":"d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35","size":1,"uid":1000}
+{"ctime":1797974645846309000,"inode":746774939,"mode":16877,"mtime":1797974645846309000,"path":"a.b","size":0,"uid":1000}
+{"ctime":1797974645862309263,"inode":746774984,"mode":4516,"mtime":1797974645862309263,"path":"pipe","size":0,"uid":1000}
+{"ctime":1797974645796308179,"inode":746774878,"mode":16877,"mtime":1797974645796308179,"path":"private","size":6,"uid":1000}
+{"ctime":1797974645796308179,"inode":746774879,"mode":16877,"mtime":1797974645796308179,"path":"private/etc","size":0,"uid":1000}
+{"ctime":1797974645883309608,"inode":746774884,"mode":33257,"mtime":1797974645797817954,"overlay":{"redirect":"/o%FFld"},"path":"top","sha256":"cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4","size":3,"uid":1000}
+{"ctime":1797974645841308918,"inode":746774885,"mode":16877,"mtime":1797974645841308918,"path":"usr","size":14,"uid":1000}
+{"ctime":1797974645834308803,"inode":746774886,"mode":16877,"mtime":1797974645834308803,"path":"usr/lib","size":80,"uid":1000}
+{"ctime":1797974645800611291,"inode":746774887,"mode":33188,"mtime":1797974645800611291,"path":"usr/lib/changed.dylib","sha256":"cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4","size":3,"uid":1000}
+{"ctime":1797974645826572176,"inode":746774893,"mode":33188,"mtime":1797974645826572176,"path":"usr/lib/n%FF%0A%25%22%5C %2Bx","sha256":"990cb8ebd0afb7150da453a213036a92f2c05e091df0d803e62d257ea7796c27","size":3,"uid":1000}
+{"ctime":1797974645800653667,"inode":746774888,"mode":33188,"mtime":1797974645800653667,"path":"usr/lib/stale.dylib","sha256":"cba06b5736faf67e54b07b561eae94395e774c517a7d910a54369e1263ccfbd4","size":3,"uid":1000}
+{"ctime":1797974645834308803,"inode":746774916,"mode":33188,"mtime":1797974645834308803,"path":"usr/lib/%C3%A9 ~._-","sha256":"0bfe935e70c321c7ca3afc75ce0d0ca2f98b5422e008bb31c00c6d7f1f1c0ad6","size":1,"uid":1000}
+{"ctime":1797974645841308918,"inode":746774937,"mode":41471,"mtime":1797974645841308918,"path":"usr/link","size":11,"target":"../%FE target","uid":1000}
+{"entries":15,"sha256":"e0dc714fc476e77545506d16c39395e44d499c60c513e3fd9151ac64b88b62da"}
