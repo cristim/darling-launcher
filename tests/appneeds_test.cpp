@@ -94,6 +94,8 @@ private slots:
         // A reason that does not belong to this block is not taken for it.
         const auto cut = AppNeeds::parseLog("Library not loaded: /usr/lib/a.dylib\nnoise\n  Reason: image not found\n");
         QCOMPARE(cut.size(), 1); QVERIFY(cut[0].reason.isEmpty());
+        const auto late = AppNeeds::parseLog("Library not loaded: /usr/lib/a.dylib\n  Referenced from: /x\nnoise\n  Reason: image not found\n");
+        QCOMPARE(late.size(), 1); QCOMPARE(late[0].referencedFrom, QString("/x")); QVERIFY(late[0].reason.isEmpty());
     }
     void diagnoseKeepsItsBehaviour() {
         const auto hydra = LauncherCore::diagnose(kPreviewLog);

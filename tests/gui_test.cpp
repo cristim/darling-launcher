@@ -95,8 +95,8 @@ private slots:
         QCOMPARE(calls(own), QByteArray("status rootless=1 nonroot=unset\nshell rootless=1 nonroot=unset\n"));
         window.findChild<QPushButton *>("Stop selected prefix processes")->click();
         QTRY_VERIFY_WITH_TIMEOUT(calls(own).endsWith("shell rootless=1 nonroot=unset\nshutdown rootless=1 nonroot=unset\n"), 5000);
-        QTRY_VERIFY_WITH_TIMEOUT(window.findChildren<QProcess *>().isEmpty() || window.findChildren<QProcess *>().first()->state() == QProcess::NotRunning, 5000);
-        pickRuntime(window, other); // leaving the nightly leaves its prefix too
+        // Refused until the shutdown has been handled. Leaving the nightly leaves its prefix too.
+        QTRY_VERIFY_WITH_TIMEOUT((pickRuntime(window, other), window.findChild<QLineEdit *>("darlingField")->text() == other), 5000);
         QCOMPARE(window.findChild<QLineEdit *>("prefixField")->text(), LauncherDiscovery::managedPrefix(LauncherDiscovery::dataRoot()));
     }
     void failedOrCancelledNightlyKeepsTheSelection_data() {
