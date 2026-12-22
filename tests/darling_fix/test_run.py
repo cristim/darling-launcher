@@ -1,6 +1,8 @@
+import contextlib
 import hashlib
 import os
 import shutil
+import signal
 import socket
 import sys
 import tempfile
@@ -142,6 +144,18 @@ class Probe(unittest.TestCase):
         with self.assertRaisesRegex(FixError, message):
             self.check(prefix)
 
+    def end_leftovers(self):
+        """Ends the sandboxes that show this test's own temporary directory; returns how many there were."""
+        found = 0
+        for pid in filter(str.isdigit, os.listdir("/proc")):
+            with contextlib.suppress(OSError):  # it ended meanwhile, or belongs to someone else
+                with open(f"/proc/{pid}/cmdline", "rb") as stream:
+                    argv = stream.read().split(b"\0")
+                if argv[0] == b"bwrap" and self.work.encode() in argv:
+                    os.kill(int(pid), signal.SIGKILL)
+                    found += 1
+        return found
+
     def test_the_standard_prefix_passes(self):
         self.check(self.good)
 
@@ -153,7 +167,9 @@ class Probe(unittest.TestCase):
         self.refused(self.plus("--bind", self.build + "/sub", self.build + "/sub"), "mounted at .*/sub")
 
     def test_a_child_that_outlives_the_step_is_refused(self):
+        self.addCleanup(self.end_leftovers)  # the point of this prefix is that its processes stay
         self.refused([a for a in self.good if a != "--die-with-parent"], "outlives")
+        self.assertTrue(self.end_leftovers())
 
     def test_anything_else_that_is_visible_is_refused(self):
         self.refused(self.plus("--ro-bind", self.media, "/run/media"), "mounted at /run/media")
