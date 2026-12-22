@@ -92,9 +92,11 @@ class BackgroundFixTest : public QObject {
         const QString tree = data + "/component-trees/" + id;
         return pinned->size() == 40 && put(base + "/upstream/later.txt", "two\n")
             && git(base + "/upstream", {"add", "."}) && git(base + "/upstream", {"commit", "-qm", "later"})
-            && QDir().mkpath(tree + "/source") && QDir().mkpath(tree + "/build")
-            && put(tree + "/component-tree.json", "{\"commit\":\"0123456789" + QByteArray(30, 'a')
-                   + "\",\"repos\":{\"darlinghq/fixture\":{\"path\":\".\",\"sha\":\"" + pinned->toLatin1() + "\"}}}");
+            && QDir().mkpath(tree + "/source") && QDir().mkpath(tree + "/build") && writeTree(id, pinned->toLatin1());
+    }
+    bool writeTree(const QString &id, const QByteArray &sha) {
+        return put(data + "/component-trees/" + id + "/component-tree.json", "{\"commit\":\"0123456789" + QByteArray(30, 'a')
+                   + "\",\"repos\":{\"darlinghq/fixture\":{\"path\":\".\",\"sha\":\"" + sha + "\"}}}");
     }
     // BackgroundFix names no build tool, so the embedded one is replaced: of two resources at one path the one
     // registered first wins. The tool deletes its own folder, so the fake records below the test's folder.
@@ -346,6 +348,11 @@ private slots:
         QVERIFY(!offer->isEnabled());
         verify->click();
         QTRY_VERIFY2_WITH_TIMEOUT(panel->findChild<QMessageBox *>("fixVerifyConsent"), qPrintable(status->text()), 30000);
+        // The result stays open while its verification runs.
+        auto *result = dialog.findChild<QDialog *>("fixResultDialog");
+        result->reject();
+        result->close();
+        QVERIFY(result->isVisible() && panel->isRunning());
         panel->findChild<QMessageBox *>("fixVerifyConsent")->findChild<QPushButton *>("acceptFixVerify")->click();
         QTRY_VERIFY_WITH_TIMEOUT(!panel->isRunning(), 40000);
         QVERIFY2(status->text().startsWith(helps ? "Verified: " : "Not verified: "), qPrintable(status->text()));
@@ -367,6 +374,34 @@ private slots:
         QFile started(t + "/apps");
         QVERIFY(started.open(QIODevice::ReadOnly));
         QCOMPARE(started.readAll(), (prefix + ' ' + app + '\n').toUtf8().repeated(7));
+        QVERIFY(result->isVisible());
+        result->reject();
+        QVERIFY(!result->isVisible());
+    }
+
+    void aTreeThatChangedDuringTheAgentRunCannotBeVerified() {
+        const QString launcher = makeNightly(fakeDarling("exit 1"));
+        QString pinned;
+        QVERIFY(pin(kNightlyId, &pinned));
+        TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_FixtureSymbol"}, {"launcher", launcher}});
+        QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line
+        dialog.show();
+        dialog.chooseActions(false, false, true, "claude");
+        QTRY_VERIFY(dialog.findChild<QDialog *>("fixConfirmDialog"));
+        auto *box = dialog.findChild<QDialog *>("fixConfirmDialog");
+        box->findChild<QLineEdit *>("fixRepository")->setText("darlinghq/fixture");
+        box->findChild<QPushButton *>("startSandboxedFix")->click();
+        // The run starts from the commit that was confirmed; the tree now names the newer one.
+        const QByteArray newer = gitSays(base + "/upstream", {"rev-parse", "HEAD"});
+        QVERIFY(newer.size() == 40 && newer != pinned.toLatin1() && writeTree(kNightlyId, newer));
+        QTRY_VERIFY(dialog.findChild<BackgroundFix *>());
+        QSignalSpy finished(dialog.findChild<BackgroundFix *>(), &BackgroundFix::finished);
+        QVERIFY(finished.wait(40000));
+        QVERIFY2(dialog.findChild<QTextEdit *>("fixResult")->toPlainText().contains("darlinghq/fixture at " + pinned), "another start");
+        const QString status = dialog.findChild<QLabel *>("fixVerifyStatus")->text();
+        QVERIFY2(status.contains("did not start from the commit " + QString(kNightlyId)), qPrintable(status));
+        QVERIFY(!dialog.findChild<QPushButton *>("startFixVerify")->isEnabled());
+        QVERIFY(!dialog.findChild<QPushButton *>("offerDraftPr")->isEnabled());
     }
 
     void aSecondLibraryWaitsForTheFirstAnswer() {
