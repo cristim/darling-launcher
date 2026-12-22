@@ -288,6 +288,8 @@ endif()
 if(LAUNCHER_TEST_PYTHON)
     add_test(NAME launcher-component-build-tests COMMAND ${LAUNCHER_TEST_PYTHON} -m unittest discover -s ${CMAKE_CURRENT_SOURCE_DIR}/tests/darling_fix -p "test_*.py")
     set_tests_properties(launcher-component-build-tests PROPERTIES TIMEOUT 120 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+    add_test(NAME launcher-component-tree-tests COMMAND ${LAUNCHER_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tests/component_tree_test.py)
+    set_tests_properties(launcher-component-tree-tests PROPERTIES TIMEOUT 300 ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endif()
 
 qt_add_resources(darling-launcher runtime_builder PREFIX "/launcher" FILES tools/all-vibedarling-pr-prefix.py)
