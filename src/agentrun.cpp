@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QUuid>
+#include <algorithm>
 #include <unistd.h>
 
 namespace {
@@ -91,10 +92,31 @@ QString sandboxError(const QString &bwrap, const QProcessEnvironment &environmen
     if (probe.waitForFinished(5000) && probe.exitStatus() == QProcess::NormalExit && probe.exitCode() == 0) return {};
     return "bubblewrap cannot create a sandbox (are user namespaces disabled?), so the agent was not started: " + QString::fromLocal8Bit(probe.readAllStandardError()).trimmed();
 }
+
+// The command prefix that puts a run in its own systemd scope with a memory limit, and the environment it
+// needs; empty when no limit can be set.
+QStringList memoryScope(QProcessEnvironment *environment, qint64 bytes) {
+    const QString systemd = QStandardPaths::findExecutable("systemd-run");
+    if (systemd.isEmpty()) return {};
+    QProcessEnvironment reaching = *environment;
+    for (const char *name : {"XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"}) // how systemd-run reaches the user manager
+        if (qEnvironmentVariableIsSet(name)) reaching.insert(name, qEnvironmentVariable(name));
+    const QStringList scope{systemd, "--user", "--scope", "--quiet", "-p", "MemoryMax=" + QString::number(bytes), "-p", "MemorySwapMax=0",
+                            "-p", "OOMPolicy=stop", "--"};
+    QProcess probe;
+    probe.setProcessEnvironment(reaching);
+    // A user manager without the memory controller accepts the property and ignores it.
+    probe.start(systemd, scope.mid(1) + QStringList{"/usr/bin/sh", "-c",
+        "read -r limit < /sys/fs/cgroup\"$(sed -n s/^0:://p /proc/self/cgroup)\"/memory.max && [ \"$limit\" != max ]"});
+    if (!probe.waitForFinished(5000) || probe.exitStatus() != QProcess::NormalExit || probe.exitCode() != 0) return {};
+    *environment = reaching;
+    return scope;
+}
 }
 
 AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
-                                      const LauncherTroubleshooting::AgentAccess &access, const QString &userCheckout) {
+                                      const LauncherTroubleshooting::AgentAccess &access, const QString &userCheckout,
+                                      const Limits &limits) {
     Command command;
     const auto fail = [&command](const QString &error) { command.error = error; return command; };
     if (agent == "opencode")
@@ -102,6 +124,10 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     const Adapter *adapter = nullptr;
     for (const Adapter &candidate : adapters()) if (agent == candidate.agent) adapter = &candidate;
     if (!adapter) return fail("Unsupported agent: " + agent);
+    if (limits.seconds < 1 || limits.seconds > kMaxRunSeconds) return fail("The run limit must be between 1 second and " + QString::number(kMaxRunSeconds / 3600) + " hours.");
+    // An unusable size would make systemd-run or bubblewrap fail, and a run must not start unlimited because of one.
+    if (limits.memoryBytes < kMinMemoryBytes || std::min({limits.tmpBytes, limits.homeBytes, limits.shmBytes}) < kMinTmpfsBytes)
+        return fail("Invalid size limit: memory needs at least 16 MB, and /tmp, HOME and /dev/shm at least 1 MB each.");
 
     const QString home = QDir::homePath(), data = canonical(LauncherDiscovery::dataRoot());
     const QString work = resolveDirectory(workspace, &command.error);
@@ -156,7 +182,8 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
         else if (info.exists()) args << "--ro-bind" << path << path;
     }
     args << "--ro-bind" << "/etc" << "/etc" << "--proc" << "/proc" << "--dev" << "/dev"
-         << "--size" << "2147483648" << "--tmpfs" << "/tmp" << "--size" << "536870912" << "--tmpfs" << home
+         << "--size" << QString::number(limits.shmBytes) << "--tmpfs" << "/dev/shm"
+         << "--size" << QString::number(limits.tmpBytes) << "--tmpfs" << "/tmp" << "--size" << QString::number(limits.homeBytes) << "--tmpfs" << home
          << "--ro-bind" << run + "/private" << "/run/agent-files" << "--ro-bind" << run + "/net" << "/run/agent";
     if (!within(executable, "/usr")) {
         QString install = QFileInfo(executable).absolutePath();
@@ -165,7 +192,8 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
         args << "--ro-bind" << install << install;
     }
     for (const QString &dir : readOnly) args << "--ro-bind" << dir << dir;
-    args << "--bind" << work << work << "--chdir" << work;
+    // The tmpfs that bubblewrap makes for / and /dev are unsized, so nothing may be written to them.
+    args << "--bind" << work << work << "--remount-ro" << "/dev" << "--remount-ro" << "/" << "--chdir" << work;
     QProcessEnvironment inside = command.environment;
     inside.insert("HOME", home);
     inside.insert("PATH", QFileInfo(executable).absolutePath() + ":/usr/local/bin:/usr/bin");
@@ -174,13 +202,20 @@ AgentRun::Command AgentRun::sandboxed(const QString &agent, const QString &promp
     args << "--" << python << "-I" << "-c" << proxy << "inside" << "/run/agent/s" << "/run/agent-files" << config << "--" << executable
          << agentOptions(agent, config + '/' + promptFile, QStringList{work} + readOnly, access.tools);
 
+    // Decided here, so that the proxy knows whether an out-of-memory count is this run's limit.
+    const QStringList scope = memoryScope(&command.environment, limits.memoryBytes);
+    if (scope.isEmpty()) command.warning = "This run has no memory limit: systemd-run cannot set one for your session.";
     QJsonArray extra;
     for (const QString &name : adapter->extra) extra << config + '/' + name;
-    const QJsonObject spec{{"run", run}, {"parent", QCoreApplication::applicationPid()}, {"timeout", 7200}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
+    const QJsonObject spec{{"run", run}, {"parent", QCoreApplication::applicationPid()}, {"timeout", limits.seconds}, {"memory", scope.isEmpty() ? 0 : limits.memoryBytes}, {"credential", credential}, {"extra", extra}, {"promptFile", promptFile},
                            {"keys", QJsonArray::fromStringList(adapter->keys)}, {"refresh", adapter->refresh}, {"expiry", QJsonArray::fromStringList(adapter->expiry)},
                            {"hosts", QJsonArray::fromStringList(adapter->hosts)}, {"environment", QJsonObject{{"PATH", "/usr/bin"}}}};
     command.program = python;
     command.arguments = QStringList{"-I", "-c", proxy, "host", QString::fromUtf8(QJsonDocument(spec).toJson(QJsonDocument::Compact)), "--", bwrap} + args;
     command.input = prompt.toUtf8();
+    if (!scope.isEmpty()) {
+        command.arguments = scope.mid(1) + QStringList{command.program} + command.arguments;
+        command.program = scope.first();
+    }
     return command;
 }

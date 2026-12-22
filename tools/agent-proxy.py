@@ -200,7 +200,9 @@ def prepare(content, spec):
     if expiry is None:
         raise ValueError(f"it shows no expiry at {spec['expiry'][0]}, so no login without a refresh token can be trusted to last")
     if expiry < time.time() + spec["timeout"] + 300:
-        raise ValueError("its login expires before a run could end. Open the agent once yourself, which renews it")
+        ends = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expiry))
+        raise ValueError(f"its login ends at {ends}, before a run limited to {spec['timeout'] // 60} minutes (and 5 more) "
+                         "could end. Sign in to the agent again, or choose a shorter run limit")
     holder, _, name = spec["refresh"].rpartition(".")
     lookup(kept, holder).pop(name, None)
     return json.dumps(kept).encode()
@@ -299,6 +301,18 @@ def die_with(parent):
         raise SystemExit("agent-proxy: the launcher is gone")
 
 
+def out_of_memory(limit):
+    """Whether this process's scope, which the launcher limited to so many bytes, ran out of memory."""
+    if not limit:
+        return False
+    with open("/proc/self/cgroup") as file:
+        group = next(line[3:].strip() for line in file if line.startswith("0::"))
+    with open(f"/sys/fs/cgroup{group}/memory.events") as file:
+        events = dict(line.split() for line in file)
+    # oom counts this limit being reached; oom_kill alone would also count the machine running out.
+    return int(events["oom"]) > 0 and int(events["oom_kill"]) > 0
+
+
 def supervise(child, limit):
     try:
         return child.wait(timeout=limit)
@@ -316,9 +330,15 @@ def supervise(child, limit):
 def host(spec, command):
     child = None
 
-    def stop(number, _):
+    def exit_code(code):
+        if not out_of_memory(spec["memory"]):
+            return code
+        say(f"stopped: it used more than {spec['memory'] >> 20} MB of memory")
+        return 123
+
+    def stop(number, _):  # systemd sends SIGTERM too, when the scope runs out of memory
         if child is None:
-            sys.exit(128 + number)
+            sys.exit(exit_code(128 + number))
         child.terminate()
 
     for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
@@ -353,7 +373,7 @@ def host(spec, command):
         serve(server, lambda client: tunnel(client, allowed))
         child = subprocess.Popen(command, env=spec["environment"], stdin=stdin)
 
-        code = supervise(child, spec["timeout"])
+        code = exit_code(supervise(child, spec["timeout"]))
     finally:
         remove(run, secrets)
         os.close(held)
@@ -361,6 +381,11 @@ def host(spec, command):
 
 
 def inside(path, source, config, command):
+    try:  # if memory runs out, the kernel should take the agent and leave the proxy to report and clean up
+        with open("/proc/self/oom_score_adj", "w") as file:
+            file.write("500")
+    except OSError:
+        pass
     os.makedirs(config, 0o700, exist_ok=True)
     for name in os.listdir(source):
         with open(os.path.join(config, name), "xb") as file:

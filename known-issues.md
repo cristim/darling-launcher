@@ -85,11 +85,13 @@
 - The proxy checks the TLS server name, not what is sent inside TLS (an HTTP Host header naming another site
   on the same server, or an encrypted ClientHello).
 - Nothing is written back to the user's files. claude and codex get no refresh token, so a run is refused when
-  the login ends within the run limit (2 hours) and 5 minutes; a CLI may not renew a login that has not ended
-  yet, so this can block a user for a while. codex with only an API key is refused (no expiry to read).
+  the login ends within the run limit (the caller's; 30 minutes by default, 4 hours at most) and 5 minutes; a
+  CLI may not renew a login that has not ended yet, so the user may have to sign in again. codex with only an API key is refused (no expiry to read).
 - Untested with the real CLIs, and to be checked before this is wired in: whether claude and codex accept a
   credential without a refresh token (codex may also try to refresh an old `last_refresh`).
 - agy gets its refresh token, which the agent can read and send; if Google rotated it during a run, the user's
   copy would be stale.
 - A SIGKILLed proxy leaves its credential copy until the next run sweeps it (or a reboot, on XDG_RUNTIME_DIR).
 - The host lists come from vendor documentation and have not been tried with the real agents.
+- The memory limit needs a systemd user manager with the memory controller. Without one the run starts with
+  no limit and says so in `Command::warning`, which the integration must show.

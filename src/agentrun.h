@@ -3,6 +3,15 @@
 #include "troubleshooting.h"
 
 namespace AgentRun {
+constexpr int kMaxRunSeconds = 4 * 60 * 60;
+constexpr qint64 kMinMemoryBytes = 16 << 20, kMinTmpfsBytes = 1 << 20;
+// Exit codes of a run that did not finish, so that neither passes for done or cancelled.
+constexpr int kOutOfMemoryExit = 123, kTimedOutExit = 124;
+// Caps on one run. A claude or codex login must outlast seconds, which is why the default is short.
+struct Limits {
+    int seconds = 30 * 60;
+    qint64 memoryBytes = 4LL << 30, tmpBytes = 512 << 20, homeBytes = 256 << 20, shmBytes = 64 << 20;
+};
 // Start program from the main thread with exactly this environment, write input to its stdin and close it.
 // The run ends when the starting process does.
 struct Command {
@@ -11,6 +20,7 @@ struct Command {
     QProcessEnvironment environment;
     QByteArray input;
     QString error;
+    QString warning; // a protection this run goes without
     bool valid() const { return error.isEmpty(); }
 };
 // Wraps a background agent run in bubblewrap. The workspace must be under the launcher's workspaces;
@@ -18,5 +28,6 @@ struct Command {
 // a checkout the user named for this fix.
 // There is no unsandboxed fallback: any problem is returned as an error.
 Command sandboxed(const QString &agent, const QString &prompt, const QString &workspace,
-                  const LauncherTroubleshooting::AgentAccess &access = {}, const QString &userCheckout = {});
+                  const LauncherTroubleshooting::AgentAccess &access = {}, const QString &userCheckout = {},
+                  const Limits &limits = {});
 }

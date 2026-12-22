@@ -66,10 +66,34 @@ open(mine, "w").write("rewritten")
 json.dump({"leaks": leaks, "replies": replies}, open("report", "w"))
 )PY";
 
+// Fills every place in memory it can write and reports how far it got.
+static const char *const kFiller = R"PY(#!/usr/bin/python3
+import json, os
+written, open_places = {}, []
+for place in ("/tmp", os.environ["HOME"], "/dev/shm"):
+    written[place] = 0
+    try:
+        with open(place + "/fill", "wb", buffering=0) as file:
+            while written[place] < 16 << 20:
+                written[place] += file.write(b"x" * (1 << 20))
+    except OSError:
+        pass
+for path in ("/new", "/dev/new", "/run/new", "/run/agent/new"):
+    try:
+        open(path, "w").close()
+        open_places.append(path)
+    except OSError:
+        pass
+mounts = [line.split() for line in open("/proc/self/mounts")]
+writable = sorted(m[1] for m in mounts if m[2] == "tmpfs" and "rw" in m[3].split(",") and m[1] != os.getcwd())
+json.dump({"written": written, "open": open_places, "tmpfs": writable}, open("report", "w"))
+)PY";
+
 class AgentRunTest : public QObject {
     Q_OBJECT
     QScopedPointer<QTemporaryDir> root;
     QString base, home, data, work, tools, bin;
+    const QByteArray bus = qgetenv("DBUS_SESSION_BUS_ADDRESS"); // read before a test overwrites it
 
     static void write(const QString &path, const QByteArray &text, bool executable = false) {
         QVERIFY(QDir().mkpath(QFileInfo(path).absolutePath()));
@@ -82,8 +106,15 @@ class AgentRunTest : public QObject {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     }
-    AgentRun::Command build(const QString &agent, const QString &prompt = "fix it") {
-        return AgentRun::sandboxed(agent, prompt, work, {{tools}, {"Bash(x:*)"}});
+    AgentRun::Command build(const QString &agent, const QString &prompt = "fix it", const AgentRun::Limits &limits = {}) {
+        return AgentRun::sandboxed(agent, prompt, work, {{tools}, {"Bash(x:*)"}}, {}, limits);
+    }
+    static void run(const AgentRun::Command &command, QProcess *process) {
+        process->setProcessEnvironment(command.environment);
+        process->start(command.program, command.arguments);
+        process->write(command.input);
+        process->closeWriteChannel();
+        QVERIFY(process->waitForFinished(30000));
     }
 
 private slots:
@@ -146,6 +177,7 @@ private slots:
             QVERIFY(!args.join(' ').contains("secret prompt"));
             QVERIFY(args.contains("--unshare-all") && !args.contains("--share-net"));
             QVERIFY(!command.environment.contains("HOME"));
+            QVERIFY(args.join(' ').contains("\"timeout\":1800}"));
             const QStringList options = args.mid(args.lastIndexOf(bin + '/' + name) + 1);
             if (QString(name) == "claude") {
                 QVERIFY(options.contains("Read,Edit,Write,Glob,Grep,Bash(x:*)"));
@@ -185,12 +217,9 @@ private slots:
             {"vanishing", QJsonArray{home + "/outside"}}};
         const auto command = build("claude", QString::fromUtf8(QJsonDocument(want).toJson()));
         REQUIRE_SANDBOX(command);
+        QVERIFY(command.warning.contains("memory")); // the fake runtime directory has no user manager
         QProcess process;
-        process.setProcessEnvironment(command.environment);
-        process.start(command.program, command.arguments);
-        process.write(command.input);
-        process.closeWriteChannel();
-        QVERIFY(process.waitForFinished(30000));
+        run(command, &process);
         close(unixSocket);
         close(tcp);
         QVERIFY2(process.exitCode() == 0, process.readAllStandardError().constData());
@@ -201,6 +230,62 @@ private slots:
         QCOMPARE(read(home + "/.claude/.credentials.json"), QByteArray(kCredential));
         QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").exists());
         QVERIFY(QDir(base + "/runtime/darling-launcher/agent-run").isEmpty());
+    }
+
+    void refusesARunLimitOutOfRange() {
+        for (int seconds : {0, -1, AgentRun::kMaxRunSeconds + 1})
+            QVERIFY(build("claude", "p", {seconds}).error.contains("run limit"));
+        for (qint64 AgentRun::Limits::*size : {&AgentRun::Limits::memoryBytes, &AgentRun::Limits::tmpBytes,
+                                               &AgentRun::Limits::homeBytes, &AgentRun::Limits::shmBytes})
+            for (qint64 value : {qint64(-1), qint64(0), qint64(4096)}) {
+                AgentRun::Limits limits;
+                limits.*size = value;
+                const auto command = build("claude", "p", limits);
+                QVERIFY(command.error.contains("size limit") && command.program.isEmpty());
+            }
+    }
+
+    void everyWritablePlaceIsCapped() {
+        write(bin + "/claude", kFiller, true);
+        AgentRun::Limits limits;
+        limits.tmpBytes = limits.homeBytes = limits.shmBytes = 4 << 20;
+        const auto command = build("claude", "p", limits);
+        REQUIRE_SANDBOX(command);
+        QProcess process;
+        run(command, &process);
+        QVERIFY2(process.exitCode() == 0, process.readAllStandardError().constData());
+        const QJsonObject report = QJsonDocument::fromJson(read(work + "/report")).object();
+        const QJsonObject written = report.value("written").toObject();
+        QCOMPARE(written.size(), 3);
+        for (const QString &place : written.keys())
+            QVERIFY2(written.value(place).toInt() > 0 && written.value(place).toInt() <= 4 << 20, qPrintable(place));
+        QCOMPARE(report.value("open").toArray(), QJsonArray());
+        QStringList expected{"/dev/shm", "/tmp", home};
+        expected.sort();
+        QCOMPARE(report.value("tmpfs").toArray(), QJsonArray::fromStringList(expected));
+    }
+
+    void theWholeRunHasAMemoryLimit() {
+        write(bin + "/claude", "#!/usr/bin/python3\nopen('started', 'w')\nheld = [b'x' * (1 << 20) for _ in range(48)]\nopen('survived', 'w')\n", true);
+        qunsetenv("XDG_RUNTIME_DIR");
+        qputenv("DBUS_SESSION_BUS_ADDRESS", bus);
+        AgentRun::Limits limits;
+        limits.memoryBytes = 30 << 20;
+        const auto command = build("claude", "p", limits);
+        REQUIRE_SANDBOX(command);
+        // As with bubblewrap, a missing limit fails unless the skip is asked for by name.
+        if (!command.warning.isEmpty()) {
+            if (!qEnvironmentVariableIsSet("LAUNCHER_SKIP_MEMORY_LIMIT_TESTS")) QFAIL(qPrintable(command.warning));
+            QSKIP(qPrintable(command.warning));
+        }
+        QProcess process;
+        run(command, &process);
+        const QByteArray errors = process.readAllStandardError();
+        QVERIFY2(process.exitStatus() == QProcess::NormalExit && process.exitCode() == AgentRun::kOutOfMemoryExit, errors.constData());
+        QVERIFY2(errors.contains("stopped: it used more than 30 MB of memory"), errors.constData());
+        QVERIFY2(QFileInfo::exists(work + "/started"), errors.constData());
+        QVERIFY(!QFileInfo::exists(work + "/survived"));
+        QVERIFY(QDir(data + "/agent-run").isEmpty());
     }
 };
 QTEST_GUILESS_MAIN(AgentRunTest)

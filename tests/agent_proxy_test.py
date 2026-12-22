@@ -121,8 +121,12 @@ class Credential(unittest.TestCase):
         soon = time.time() + 3600
         for spec, data in ((self.claude, {"claudeAiOauth": {"expiresAt": soon * 1000}}),
                            (self.codex, {"tokens": {"access_token": token(soon)}})):
-            with self.assertRaisesRegex(ValueError, "Open the agent once"):
+            with self.assertRaisesRegex(ValueError, "login ends at .* UTC, before a run limited to 120 minutes"):
                 self.copy(spec, data)
+
+    def test_a_shorter_run_accepts_a_login_that_ends_sooner(self):
+        data = {"claudeAiOauth": {"expiresAt": (time.time() + 3600) * 1000}}
+        self.assertTrue(self.copy({**self.claude, "timeout": 1800}, data))
 
     def test_refuses_when_no_expiry_is_shown(self):
         for spec, data in ((self.claude, {"claudeAiOauth": {"accessToken": "a"}}), (self.claude, {"claudeAiOauth": {"expiresAt": "later"}}),
@@ -175,7 +179,7 @@ class Lifetime(unittest.TestCase):
 
     def command(self, script, **changes):
         spec = {"run": str(self.run_dir), "parent": os.getpid(), "timeout": 60, "credential": str(self.real), "extra": [],
-                "promptFile": "", "hosts": [], "keys": [], "environment": {"PATH": "/usr/bin"}, **changes}
+                "promptFile": "", "hosts": [], "keys": [], "memory": 0, "environment": {"PATH": "/usr/bin"}, **changes}
         agent = f"import os, time\nopen({str(self.pid_file)!r}, 'w').write(str(os.getpid()))\n{script}"
         return [sys.executable, "-I", str(source), "host", json.dumps(spec), "--", sys.executable, "-c", agent]
 
@@ -241,7 +245,7 @@ class Lifetime(unittest.TestCase):
         process = subprocess.run(self.command("", keys=["claudeAiOauth"], refresh="claudeAiOauth.refreshToken",
                                               expiry=["claudeAiOauth.expiresAt", "ms"]), capture_output=True)
         self.assertNotEqual(process.returncode, 0)
-        self.assertIn(b"Open the agent once", process.stderr)
+        self.assertIn(b"login ends at 1970-01-01 00:00 UTC", process.stderr)
         self.assertFalse(self.pid_file.exists() or self.run_dir.exists())
 
     def test_a_sweep_leaves_a_live_run_alone(self):
