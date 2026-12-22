@@ -352,7 +352,10 @@ private slots:
         QVERIFY(QFile::rename(away, s.volume));
         const QByteArray stored = read(s.record());
         s.request.listOnly = true;
-        QVERIFY(s.run(kLog)); // agreed and available now, and still only listed
+        // A listing holds no lock, so it must not write: with the store read-only a write would fail the run.
+        QVERIFY(QFile::setPermissions(s.store, QFile::ReadOwner | QFile::ExeOwner));
+        const auto writable = qScopeGuard([&] { QFile::setPermissions(s.store, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner); });
+        QVERIFY2(s.run(kLog), qPrintable(s.error)); // agreed and available now, and still only listed
         QVERIFY(s.nothingCopied());
         QCOMPARE(s.report.agreed, QStringList{"data:langid"});
         QCOMPARE(s.offered(), kAll.mid(0, 2));
