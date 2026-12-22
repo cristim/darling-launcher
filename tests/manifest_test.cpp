@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -317,6 +318,17 @@ private slots:
         QString error;
         QVERIFY2(Manifest::save(out, "m", scanned(root, {}, &error), &error), qPrintable(error));
         QVERIFY2(Manifest::load(out, "m", ignore, &error), qPrintable(error));
+    }
+    // The Python reader is tested against this file, so it has to stay what save() writes.
+    void theCommittedFixtureIsSavedAgainByteForByte() {
+        const QFileInfo fixture(QFINDTESTDATA("fixtures/written-by-cpp.manifest"));
+        QVERIFY(fixture.isFile());
+        QVector<Entry> entries;
+        QString error;
+        QVERIFY2(Manifest::load(fixture.path(), fixture.fileName(), [&](const Entry &e) { entries.append(e); return true; }, &error),
+                 qPrintable(error));
+        QVERIFY2(Manifest::save(out, "m", produce(entries), &error), qPrintable(error));
+        QCOMPARE(slurp(out + "/m"), slurp(fixture.filePath()));
     }
     void loadRefusesDamagedFiles() {
         QString error;
