@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "nightliescli.h"
+#include "nightlyinstall.h"
 #include "nightlystore.h"
 #include <QCoreApplication>
 #include <QJsonArray>
@@ -24,7 +25,6 @@ int finish(bool json, int exitCode, const QString &code, const QString &message,
 
 namespace {
 using NightlyCli::finish;
-#define UNSIGNED_NOTICE "Nightlies are not signed: SHA256SUMS only shows download damage, not tampering."
 const char *const kListUsage = "usage: darling-launcher nightly list [--json] [--limit N]\n" UNSIGNED_NOTICE;
 
 int listVerb(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTextStream &err) {
@@ -84,6 +84,7 @@ struct Verb {
 int nightliesMainAt(const QUrl &baseUrl, const QStringList &args, QTextStream &out, QTextStream &err) {
     const Verb verbs[] = {
         {"list", [&](const QStringList &a, QTextStream &o, QTextStream &e) { return listVerb(baseUrl, a, o, e); }, kListUsage},
+        {"install", nightlyInstallMain, NIGHTLY_INSTALL_USAGE},
         {"installed", nightlyInstalledVerb, "usage: darling-launcher nightly installed [--json]"},
         {"remove", nightlyRemoveVerb, "usage: darling-launcher nightly remove <id> --yes [--json]"},
     };

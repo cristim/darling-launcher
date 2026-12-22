@@ -5,6 +5,7 @@
 #include <QStringList>
 #include <QTextStream>
 
+#define UNSIGNED_NOTICE "Nightlies are not signed: SHA256SUMS only shows download damage, not tampering."
 // The verbs' common end: with --json the `apps list` envelope, otherwise the message of a failure on err.
 namespace NightlyCli {
 int finish(bool json, int exitCode, const QString &code, const QString &message, const QJsonObject &data, QTextStream &out, QTextStream &err);
