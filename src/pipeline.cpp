@@ -425,9 +425,9 @@ void MissingSymbolPipeline::stageExited(int code, QProcess::ExitStatus) {
         if (rel.startsWith("inputs/") || rel.startsWith("trace/") || rel == "OUTPUT.md") continue;
         if (const QString problem = scanFile(path); !problem.isEmpty()) reasons << rel + problem;
     }
-    for (QDirIterator it(dir, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories); it.hasNext();)
-        if (const QString sub = it.next(); !QFileInfo(sub).isReadable() || !QFileInfo(sub).isExecutable()) reasons << sub.mid(dir.size() + 1) + " is a folder the launcher cannot check";
+    for (const QString &f : PipelineWorkspace::unlistableFolders(dir)) reasons << f.mid(ws.root.size() + 1) + " is a folder the launcher cannot check";
     if (needsFirewall(activeStage)) reasons += ws.firewall(activeStage, names(delivered.value(activeStage)));
+    reasons.removeDuplicates();
     // OUTPUT.md is checked here on every path (cancel, timeout, stray, bad verdict), not only when submitted.
     struct stat outSt {};
     if (::lstat(QFile::encodeName(dir + "/OUTPUT.md").constData(), &outSt) == 0 && (!S_ISREG(outSt.st_mode) || outSt.st_nlink != 1))

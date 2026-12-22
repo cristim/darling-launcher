@@ -31,6 +31,9 @@ case $mode in
   r10lockwait) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md
     i=0; while [ ! -e "$F/ready" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
     chmod 000 OUTPUT.md .. . ;;
+  nolist300|nolist100) out; echo 'Notes: the function calls sub_1A2B first.' > note.txt; chmod "${mode#nolist}" . ;;
+  hidesub) out; mkdir hide; echo 'private research notes' > hide/a.txt; chmod 000 hide ;;
+  copyresearch) out; echo 'private research notes' > copy.md ;;
   r10mute) printf 'Loaded from libsystem_kernel.dylib+0x1c2\n' > OUTPUT.md; chmod 000 OUTPUT.md ;;
   lockroot) out; chmod 000 .. ;;
   fifosleep) mkfifo OUTPUT.md; sleep 600 ;;

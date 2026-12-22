@@ -40,6 +40,8 @@ public:
     // Content that must never be in impl/validate: research files, research releases, raw trace
     // objects, or inputs that were not delivered. Returns the problems found.
     QStringList firewall(const QString &stage, const QStringList &delivered) const;
+    // dir and the folders under it that cannot be listed: a scan would silently see them as empty.
+    static QStringList unlistableFolders(const QString &dir);
 private:
     struct Locked { quint64 inode; qint64 ctimeSec, ctimeNsec; unsigned mode; };
     QHash<QString, Locked> locked;

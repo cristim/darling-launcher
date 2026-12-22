@@ -596,6 +596,21 @@ private slots:
         const auto r = run(); QCOMPARE(r.state, State::Done);
         QCOMPARE(QDir(r.ws.root + "/spec.tainted").entryList(QDir::Dirs | QDir::NoDotAndDotDot).size(), 1);
     }
+    // A folder that cannot be listed must not scan as an empty one.
+    void unlistableStageFolderIsATaintReason_data() { QTest::addColumn<QString>("mode"); QTest::newRow("no read") << "nolist300"; QTest::newRow("no read or write") << "nolist100"; }
+    void unlistableStageFolderIsATaintReason() {
+        if (::geteuid() == 0) QSKIP("root can list any folder");
+        QFETCH(QString, mode); plan("spec 1 " + mode + "\n");
+        const auto r = run(); QCOMPARE(r.state, State::Done);
+        const auto recs = audit(r.ws);
+        QVERIFY(std::any_of(recs.begin(), recs.end(), [](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == "spec" && o.value("reason").toString().contains("spec is a folder the launcher cannot check"); }));
+    }
+    void researchInAHiddenFolderIsStillFirewalled() {
+        plan("research 1 hidesub\nimpl 1 copyresearch\n");
+        const auto r = run(); QCOMPARE(r.state, State::Done);
+        const auto recs = audit(r.ws);
+        QVERIFY(std::any_of(recs.begin(), recs.end(), [](const QJsonObject &o) { return o.value("verdict") == "TAINT" && o.value("stage") == "impl" && o.value("reason").toString().contains("copy.md is a copy of research material"); }));
+    }
     void launcherNeverWritesThroughALinkTheAgentLeft() {
         QFile victim(fake + "/victim"); QVERIFY(victim.open(QIODevice::WriteOnly)); victim.write("keep"); victim.close();
         plan("spec 1 linkbrief\n"); // rejected (R6), so the launcher writes REJECTED.txt and a new BRIEF.md in that folder

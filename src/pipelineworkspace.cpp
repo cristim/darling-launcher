@@ -142,6 +142,23 @@ QStringList lockable(int rootFd) {
         if (names.match(n).hasMatch()) out << n;
     return out;
 }
+// Adds owner bits to our own folder or single-link file, never following a symlink; true for a folder.
+bool grant(int at, const QByteArray &name, mode_t dirBits, mode_t fileBits) {
+    struct stat st {};
+    if (::fstatat(at, name.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_uid != ::geteuid()) return false;
+    const mode_t bits = S_ISDIR(st.st_mode) ? dirBits : S_ISREG(st.st_mode) && st.st_nlink == 1 ? fileBits : 0;
+    if ((st.st_mode & bits) != bits) ::fchmodat(at, name.constData(), (st.st_mode & 07777) | bits, AT_SYMLINK_NOFOLLOW);
+    return S_ISDIR(st.st_mode);
+}
+// Evidence that is moved aside stays fully readable, so later stages can still be compared with it.
+void openTree(int at, const QByteArray &name, int depth = 0) {
+    if (!grant(at, name, S_IRWXU, S_IRUSR) || depth > 64) return;
+    const int fd = ::openat(at, name.constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return;
+    for (const QString &n : QDir(QString("/proc/self/fd/%1").arg(fd)).entryList(QDir::AllEntries | QDir::System | QDir::Hidden | QDir::NoDotAndDotDot))
+        openTree(fd, local(n), depth + 1);
+    ::close(fd);
+}
 // Visits regular files under dir without following symlinks.
 template <typename F> void eachFile(const QString &dir, F visit) {
     QDirIterator it(dir, QDir::Files | QDir::Hidden | QDir::NoSymLinks, QDirIterator::Subdirectories);
@@ -243,18 +260,12 @@ QString PipelineWorkspace::lockFor(const QString &stage) {
     return error;
 }
 void PipelineWorkspace::openForReport(const QString &stage) const {
-    // Adds owner bits to our own folder or single-link file; a symlink is never followed.
-    auto grant = [](int at, const QByteArray &name, mode_t bits) {
-        struct stat st {};
-        if (::fstatat(at, name.constData(), &st, AT_SYMLINK_NOFOLLOW) != 0 || st.st_uid != ::geteuid()) return;
-        if (S_ISDIR(st.st_mode) || (S_ISREG(st.st_mode) && st.st_nlink == 1)) ::fchmodat(at, name.constData(), (st.st_mode & 07777) | bits, AT_SYMLINK_NOFOLLOW);
-    };
-    grant(AT_FDCWD, local(root), S_IXUSR);
+    grant(AT_FDCWD, local(root), S_IXUSR, 0);
     const int rootFd = openPath(root);
     if (rootFd < 0) return;
-    grant(rootFd, local(stage), S_IXUSR);
+    grant(rootFd, local(stage), S_IXUSR, 0);
     if (const int stageFd = ::openat(rootFd, local(stage).constData(), O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC); stageFd >= 0) {
-        grant(stageFd, "OUTPUT.md", S_IRUSR);
+        grant(stageFd, "OUTPUT.md", 0, S_IRUSR);
         ::close(stageFd);
     }
     ::close(rootFd);
@@ -292,6 +303,7 @@ QString PipelineWorkspace::taint(const QString &stage, const QString &agentId) c
     const int rootFd = openDir(root);
     if (rootFd < 0) return "cannot open " + root;
     const QString dir = stage + ".tainted";
+    openTree(rootFd, local(stage)); // moving a folder needs write permission on it
     QString error = makePrivateDir(rootFd, dir);
     const int taintFd = error.isEmpty() ? ::openat(rootFd, local(dir).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
     if (error.isEmpty() && (taintFd < 0 || ::renameat(rootFd, local(stage).constData(), taintFd, local(agentId).constData()) != 0)) error = "cannot move the tainted " + stage + " workspace: " + sysError();
@@ -300,14 +312,24 @@ QString PipelineWorkspace::taint(const QString &stage, const QString &agentId) c
     ::close(rootFd);
     return error;
 }
+QStringList PipelineWorkspace::unlistableFolders(const QString &dir) {
+    if (!QFileInfo(dir).isDir()) return {};
+    QStringList folders{dir}, out;
+    for (QDirIterator it(dir, QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDirIterator::Subdirectories); it.hasNext();) folders << it.next();
+    for (const QString &f : folders) if (!QFileInfo(f).isReadable() || !QFileInfo(f).isExecutable()) out << f;
+    return out;
+}
 QStringList PipelineWorkspace::firewall(const QString &stage, const QStringList &delivered) const {
     QSet<QString> forbidden; QStringList problems;
+    for (const QString &dir : {stageDir("research"), root + "/research.tainted", stageDir(stage)})
+        for (const QString &f : unlistableFolders(dir)) problems << f.mid(root.size() + 1) + " is a folder the launcher cannot check";
     for (const QString &dir : {stageDir("research"), root + "/research.tainted"})
         eachFile(dir, [&](const QString &path) {
             // Launcher-written and scratch files are not research material and would only cause false matches.
             static const QRegularExpression skip("(?:^|/)(?:\\.tmp/.*|BRIEF\\.md|REJECTED\\.txt)$");
             if (skip.match(path.mid(dir.size() + 1)).hasMatch() || QFileInfo(path).size() == 0) return;
             if (const QString h = hashPath(path); !h.isEmpty()) forbidden << h;
+            else problems << path.mid(root.size() + 1) + " cannot be read for checking";
         });
     QString error;
     for (const auto &r : HandoffStore::releases(root, &error)) if (r.from == "research") forbidden << r.sha256;
