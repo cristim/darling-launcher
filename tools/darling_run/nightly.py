@@ -291,7 +291,7 @@ def record(dirs, launcher, prefix):
             check(dirs, launcher)
         records = _lock_records(dirs[-1])
         # As recordRuntime: a record of this prefix in any data folder can rule never_setuid out, and then all say so.
-        held = {at: _read_record(at) for at in [path] + [_record_path(folder, prefix) for folder in dirs]}
+        held = {at: _read_record(at) for at in dict.fromkeys([path] + [_record_path(folder, prefix) for folder in dirs])}
         setuid = not nightly or any(old is not None and not _allows_never_setuid(dirs, old) for old in held.values())
         content = _record_content(dict(held[path] or {}), data, nightly, str(prefix), launcher)
         if setuid:
