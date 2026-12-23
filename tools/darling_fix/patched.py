@@ -3,6 +3,9 @@
 
 git runs only in a repository made here, which borrows the objects of the launcher's clean clone: no file, setting
 or hook of the component tree or of the clone takes part."""
+import contextlib
+import fcntl
+import glob
 import hashlib
 import os
 import re
@@ -105,6 +108,24 @@ def _patched_files(scratch, base, patch, expected, directory):
     return files
 
 
+@contextlib.contextmanager
+def _kept(source):
+    """Meanwhile darling-component-tree.py cannot configure the tree again: both arms need the same build."""
+    # its lock file; a tree made by hand has none
+    markers = glob.glob(os.path.join(glob.escape(os.path.dirname(source)), ".component-tree-*"))
+    locks = []
+    try:
+        for marker in markers:
+            locks.append(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW))
+            fcntl.flock(locks[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+        yield
+    except BlockingIOError:
+        raise FixError(f"darling-component-tree is working on {os.path.dirname(source)}. Try again when it has ended.")
+    finally:
+        for lock in locks:
+            os.close(lock)
+
+
 def build_arms(nightly, source, build_dir, clone, repository, base, patch, expected, image, out, sandbox, **options):
     """{"tree": id, "control": result, "patched": result}, each result as build.build gives it.
 
@@ -128,7 +149,8 @@ def build_arms(nightly, source, build_dir, clone, repository, base, patch, expec
     changed = _patched_files(scratch, base, patch, expected, files)
     prefix = os.path.relpath(checkout, source)
     overlays = {os.path.normpath(os.path.join(prefix, name)): path for name, path in changed.items()}
-    control = build.build(nightly, source, build_dir, image, os.path.join(out, "control"), sandbox, **options)
-    patched = build.build(nightly, source, build_dir, image, os.path.join(out, "patched"), sandbox,
-                          overlays=overlays, changed=list(overlays), **options)
+    with _kept(source):
+        control = build.build(nightly, source, build_dir, image, os.path.join(out, "control"), sandbox, **options)
+        patched = build.build(nightly, source, build_dir, image, os.path.join(out, "patched"), sandbox,
+                              overlays=overlays, changed=list(overlays), **options)
     return {"tree": expected, "control": control, "patched": patched}

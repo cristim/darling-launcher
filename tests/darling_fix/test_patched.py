@@ -1,3 +1,4 @@
+import fcntl
 import os
 import pathlib
 import shutil
@@ -69,6 +70,26 @@ class Arms(unittest.TestCase):
         with self.assertRaisesRegex(FixError, message):
             self.arms(**changes)
         self.assertEqual(self.builds, [])
+
+    def test_the_component_tree_is_not_configured_meanwhile(self):
+        self.change(self.edit)
+        marker = self.root / ".component-tree-n"
+        marker.touch()
+        with open(marker, "rb+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            self.refused("darling-component-tree is working on")
+        shutil.rmtree(self.out)
+        build = self.build
+
+        def locked(*args, **kwargs):
+            with open(marker, "rb+") as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return build(*args, **kwargs)
+        with mock.patch("darling_fix.build.build", locked):
+            self.arms()
+        self.assertEqual(len(self.builds), 2)
+        with open(marker, "rb+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_builds_without_and_with_exactly_the_shown_patch(self):
         self.change(self.edit)
