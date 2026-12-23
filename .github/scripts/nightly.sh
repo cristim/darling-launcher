@@ -64,7 +64,7 @@ boot() {
 	jq -e '.state == "done" and .arms[0].apps[0].status == "passed" and .arms[0].apps[0].rc == 0' <<< "$state" > /dev/null ||
 		die "sw_vers did not pass: $(jq -c '.arms' <<< "$state")"
 	# "checked" once the run engine compares the files with the manifest (branch feat/runtime-files-check).
-	jq -e '.install.runtime_files == "unchecked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
+	jq -e '.install.runtime_files == "checked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
 	proved "first boot in an empty prefix, $(jq -c '{state, app: .arms[0].apps[0] | {id, status, rc}, install: .install | {version, runtime_files}}' <<< "$state")"
 }
 
