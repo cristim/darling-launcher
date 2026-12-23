@@ -74,6 +74,7 @@
 - Once another runtime was recorded for a path, a prefix made again there stays held back.
 - The window knows the records in a data folder of the Python tools only when it has their
   `DARLING_LAUNCHER_DATA_DIR` in its own environment.
+  The same goes for the check that the records of a prefix agree, and for a prefix update's pins in them.
 - What a start writes over shipped files is listed as kept and never blocking: everything below `private/var/run`,
   `certsIndex.data`, `certsTable.data`, `SystemVersion.plist` and `SystemVersionCompat.plist` (also removed) when they
   differ from the old nightly's, and a `cert.pem` that begins with the certificate import's marker line. An edit by
