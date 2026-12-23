@@ -295,6 +295,8 @@ private slots:
         QVERIFY(file.open(QIODevice::WriteOnly));
         file.close();
         QCOMPARE(::rename(QFile::encodeName(prefix + "/plain").constData(), (QFile::encodeName(prefix) + '/' + name).constData()), 0);
+        // Not every Qt can remove a name that is no UTF-8, and init() starts from an empty prefix.
+        const auto tidy = qScopeGuard([&] { ::unlink((QFile::encodeName(prefix) + '/' + name).constData()); });
         QString out, err;
         QCOMPARE(cli({"plan", prefix, "--to", kNew}, &out, &err), 0);
         for (const QChar c : std::as_const(out)) QVERIFY2(c == '\n' || c == '\t' || (c >= ' ' && c < QChar(127)), qPrintable(out));
@@ -360,7 +362,10 @@ private slots:
         Request r = request();
         SafeFs::Fd lock;
         QString error;
-        const auto env = qScopeGuard([] { qunsetenv("DARLING_NOOVERLAYFS"); });
+        const auto env = qScopeGuard([&] {
+            qunsetenv("DARLING_NOOVERLAYFS");
+            QFile::setPermissions(prefix + "/Users/u/notes", QFile::ReadOwner | QFile::WriteOwner);
+        });
         if (how == "running") QVERIFY(writeFile(prefix + "/.init.pid", "x"));
         if (how == "starting")
             QVERIFY(writeFile(home("proc/7/comm"), "darling\n") && writeFile(home("proc/7/environ"), "DPREFIX=" + prefix.toUtf8()));
