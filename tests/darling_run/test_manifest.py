@@ -605,6 +605,32 @@ class NeverSetuid(Fixture):
             nightly.start([self.data], "/usr/local/bin/darling", prefix)
         self.assertIn(f"The record {path} is damaged.", str(refused.exception))
 
+    def test_a_start_keeps_what_the_launcher_wrote_and_drops_only_the_pins_nothing_needs(self):
+        # The rows of aStartDropsOnlyThePinsNothingNeeds in tests/nightlyruntime_test.cpp.
+        pin = "nightly-20261221-bbbbbbbbbb"
+        rows = [("used", None, False, True), ("used", '{"state":"applying"}', True, True), ("used", "{", True, True),
+                ("used", '{"state":"committed"}', False, True), ("empty", None, False, False),
+                ("absent", None, False, False)]
+        for number, (folder, journal, update_to, rollback) in enumerate(rows):
+            with self.subTest(folder=folder, journal=journal):
+                prefix = Path(self.data, f"pinned{number}")
+                if folder != "absent":
+                    prefix.mkdir()
+                if folder == "used":
+                    (prefix / "doc").write_text("x")
+                if journal:
+                    run = prefix / ".darling-launcher/updates/1"
+                    run.mkdir(parents=True)
+                    (run / "journal.json").write_text(journal)
+                path = nightly._record_path(self.data, str(prefix))
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(json.dumps({"launcher": "/usr/local/bin/darling", "update_to": pin,
+                                            "rollback_runtime": pin, "later_field": "kept"}))
+                nightly.record([self.data], "/usr/local/bin/darling", str(prefix))
+                held = json.loads(path.read_text())
+                self.assertEqual(("update_to" in held, "rollback_runtime" in held), (update_to, rollback))
+                self.assertEqual(held["later_field"], "kept")
+
     def make_folder(self, prefix, state):
         folder = Path(prefix)
         if folder.is_symlink():
