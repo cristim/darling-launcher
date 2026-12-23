@@ -219,7 +219,9 @@ class ComponentTree(unittest.TestCase):
         status, output = self.run_tool()
         self.assertEqual(status, 0, output)
         source = self.tree / "source"
-        self.assertEqual(json.loads((self.tree / "component-tree.json").read_text()), {
+        made = json.loads((self.tree / "component-tree.json").read_text())
+        self.assertEqual([f"-D{d}" for d in made.pop("settings")], self.calls()[0][1][7:])
+        self.assertEqual(made, {
             "commit": self.commit,
             "repos": {"darlinghq/darling": {"path": "source", "sha": self.commit},
                       "darlinghq/darling-x": {"path": "source/src/external/x", "sha": self.x}}})
@@ -303,6 +305,28 @@ class ComponentTree(unittest.TestCase):
         status, output = self.run_tool()
         self.assertIn("already complete", output)
         self.assertEqual((status, len(self.calls())), (0, calls))
+
+    def test_configures_a_complete_tree_again_for_other_settings(self):
+        self.assertEqual(self.run_tool()[0], 0)
+        record = self.tree / "component-tree.json"
+        made = json.loads(record.read_text())
+        (self.tree / "source/src/a.c").write_text("kept")
+        self.host.rename(self.root / "offline")
+        os.environ["FAKE_FAIL"] = "ninja"
+        self.assertEqual(self.run_tool("-D", "X=1")[0], 1)
+        del os.environ["FAKE_FAIL"]
+        self.assertEqual(json.loads(record.read_text()), made)
+        status, output = self.run_tool("-D", "X=1")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(json.loads(record.read_text()), {**made, "settings": [*made["settings"], "X=1"]})
+        self.assertIn("-DX=1", self.calls()[-2][1])
+        self.assertEqual((self.tree / "source/src/a.c").read_text(), "kept")
+        self.assertIn("already complete", self.run_tool("-D", "X=1")[1])
+        del made["settings"]  # as made before settings were recorded
+        record.write_text(json.dumps(made))
+        calls = len(self.calls())
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(len(self.calls()), calls + 2)
 
     def test_refuses_lfs_content_that_the_pointer_does_not_name(self):
         for content, message in ((CONTENT[:-1], "ended 1 bytes early"), (CONTENT + "x", "refused the content of 'data.bin'"),

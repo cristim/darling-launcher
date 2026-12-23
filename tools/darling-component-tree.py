@@ -339,10 +339,7 @@ class Tree:
             raise FixError(f"refused the content of {shown!r}: it is not the file that its Git LFS pointer names")
         os.replace(target + ".new", target)
 
-    def configure_and_build(self, commit, arch, jobs, definitions):
-        self.need(CONFIGURE, "configuring")
-        print(f"configuring: CMake and ninja now run code from {OWNER} at commit {commit} with your user rights",
-              flush=True)
+    def settings(self, arch, definitions):
         # no Swift toolchain of the host's, so that two hosts configure alike; the user's -D comes later and wins
         fixed = ["CMAKE_BUILD_TYPE=Release", "ENABLE_TESTS=OFF", "CMAKE_C_COMPILER=clang",
                  "CMAKE_CXX_COMPILER=clang++", "CMAKE_ASM_COMPILER=clang", f"COMPONENTS={_COMPONENTS}",
@@ -353,9 +350,15 @@ class Tree:
         given = [d.split("=", 1)[1] for d in definitions if d.startswith(("SWIFT_TOOLCHAIN=", "SWIFT_TOOLCHAIN:"))]
         if not given or given[-1] in ("OFF", "NO", "FALSE", "0", "N"):
             fixed += self.reexport_definitions()
+        return [*fixed, *definitions]
+
+    def configure_and_build(self, commit, jobs, settings):
+        self.need(CONFIGURE, "configuring")
+        print(f"configuring: CMake and ninja now run code from {OWNER} at commit {commit} with your user rights",
+              flush=True)
         # --fresh, so that a -D left out on a rerun does not live on in the cache; what was built stays
         self.run(["cmake", "--fresh", "-G", "Ninja", "-S", self.source, "-B", self.build,
-                  *(f"-D{d}" for d in [*fixed, *definitions])], _environment())
+                  *(f"-D{d}" for d in settings)], _environment())
         # the link commands name the ld64 they need, whose file name depends on the architecture
         with open(os.path.join(self.build, "build.ninja"), encoding="utf-8", errors="surrogateescape") as stream:
             linkers = {os.path.relpath(found, self.build)
@@ -384,7 +387,29 @@ class Tree:
         self.report("building the linker and signer")
 
 
-def make(tree, nightly_commit, arch, jobs, definitions):
+def record(tree, commit, repos, settings):
+    temporary = tree.done + ".new"
+    with open(temporary, "w", encoding="utf-8") as stream:
+        json.dump({"commit": commit, "repos": repos, "settings": settings}, stream, indent=2)
+        stream.flush()
+        os.fsync(stream.fileno())
+    os.replace(temporary, tree.done)
+
+
+def configure_again(tree, jobs, settings):
+    """For a complete tree. False when it already has these settings."""
+    with open(tree.done, encoding="utf-8") as stream:
+        done = json.load(stream)
+    if done.get("settings") == settings:
+        return False
+    check_tools()
+    # recorded last, so that a run that fails here is repeated
+    tree.configure_and_build(done["commit"], jobs, settings)
+    record(tree, done["commit"], done["repos"], settings)
+    return True
+
+
+def make(tree, nightly_commit, jobs, settings):
     fresh = not os.path.exists(os.path.join(tree.source, ".git"))
     if fresh:
         # a GiB of margin, as the sizes are estimates
@@ -401,7 +426,7 @@ def make(tree, nightly_commit, arch, jobs, definitions):
         if os.path.isdir(directory):
             for name in headers:
                 os.makedirs(os.path.join(directory, "darling", "include", name), exist_ok=True)
-    tree.configure_and_build(commit, arch, jobs, definitions)
+    tree.configure_and_build(commit, jobs, settings)
 
     repos = {f"{OWNER}/darling": {"path": "source", "sha": commit}}
     names = [repository for repository, _ in modules.values()]
@@ -414,12 +439,7 @@ def make(tree, nightly_commit, arch, jobs, definitions):
     # listed before the tree counts as complete, so that a later run can finish the removal
     with open(os.path.join(tree.root, ".git-data.json"), "w", encoding="utf-8") as stream:
         json.dump([os.path.relpath(git_dir, tree.root) for git_dir in tree.git_dirs], stream)
-    temporary = tree.done + ".new"
-    with open(temporary, "w", encoding="utf-8") as stream:
-        json.dump({"commit": commit, "repos": repos}, stream, indent=2)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, tree.done)
+    record(tree, commit, repos, settings)
     # darling-verify-build and the launcher read the files alone
     tree.drop_git_data()
 
@@ -444,12 +464,15 @@ def main(argv=None):
         short = recorded_commit(args.data, args.nightly)
         tree = Tree(os.path.join(args.data, "component-trees", args.nightly), args.nightly, args.reserve_gb)
         try:
+            settings = tree.settings(arch, args.definitions)
             if os.path.exists(tree.done):
                 tree.drop_git_data()
-                print(f"the component tree is already complete: {tree.root}")
-                return 0
-            check_tools()
-            make(tree, short, arch, args.jobs, args.definitions)
+                if not configure_again(tree, args.jobs, settings):
+                    print(f"the component tree is already complete: {tree.root}")
+                    return 0
+            else:
+                check_tools()
+                make(tree, short, args.jobs, settings)
         finally:
             os.close(tree.lock)
     except (FixError, OSError) as error:

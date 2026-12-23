@@ -169,7 +169,8 @@ from which `tools/darling-verify-build.py` rebuilds single libraries:
 below the tree. That file is written last. It needs `git`, `cmake` 3.24 or newer, `ninja`, `clang`, LLVM with `llvm-config`, the Vulkan headers and loader and
 what Darling's own configure step requires; it starts with 9 GiB free, by default. It takes about 4 GiB (an estimate; the script prints the measured size after each large step). Once the tree
 is complete its git data is removed, so it is not a git checkout. Run the same command again to resume an interrupted run; a
-repository whose download was cut off is downloaded again.
+repository whose download was cut off is downloaded again. With other settings (`-D`, or a newer version of the script) the
+same command configures a complete tree again, without a download.
 
 The nightly's record holds ten digits of its commit, so the script first looks up the full id in the history of
 `darlinghq/darling`. Git fetches only from `https://github.com/darlinghq/`, without your git settings, credentials or hooks.
