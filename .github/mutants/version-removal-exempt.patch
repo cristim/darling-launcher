@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..d68f69b 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -46,7 +46,7 @@ bool startWritten(const Entry &e, const PrefixPlan::Runtime &from, const std::fu
+     if (inRunFolder(e.path)) return true;
+     for (const char *name : kStartFiles)
+         if (e.path == name) return true;
+-    if (whiteout(e)) return e.path == kCompatPlist;
++    if (whiteout(e)) return e.path == kCompatPlist || e.path.endsWith("SystemVersion.plist");
+     if (e.type() != Type::File) return false;
+     // A copy of what the old runtime ships is stale like any other, so that the new one's file is what shows.
+     const auto old = from.constFind(e.path);

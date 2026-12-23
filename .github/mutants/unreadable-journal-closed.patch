@@ -1,0 +1,13 @@
+diff --git i/src/prefixgate.cpp w/src/prefixgate.cpp
+index dc944f3..9532acd 100644
+--- i/src/prefixgate.cpp
++++ w/src/prefixgate.cpp
+@@ -36,7 +36,7 @@ QString openJournal(const QString &prefix) {
+         const QString journal = updates + "/" + QString::fromUtf8(name) + "/journal.json";
+         QByteArray json; bool exists = false; QString why;
+         // No symlink is followed below the prefix, so a planted one reads as unreadable.
+-        if (!SafeFs::readFile(prefix, journal, 16 << 20, &json, &exists, &why)) return journal;
++        if (!SafeFs::readFile(prefix, journal, 16 << 20, &json, &exists, &why)) continue;
+         if (!exists) continue; // the journal is written before anything is moved
+         const QString state = QJsonDocument::fromJson(json).object().value("state").toString();
+         if (state != "committed" && state != "rolled-back") return journal;

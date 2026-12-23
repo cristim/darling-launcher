@@ -1,0 +1,14 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..4b4e172 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -201,8 +201,7 @@ bool generatedCertPem(const QString &prefix, const Entry &e) {
+     // After the read: a file that changed since the scan says nothing about the entry.
+     const auto ns = [](const struct timespec &t) { return qint64(t.tv_sec) * 1000000000 + t.tv_nsec; };
+     struct stat st;
+-    return ::fstat(file.fd, &st) == 0 && quint64(st.st_ino) == e.inode && st.st_size == e.size && ns(st.st_mtim) == e.mtimeNs
+-           && ns(st.st_ctim) == e.ctimeNs;
++    return ::fstat(file.fd, &st) == 0 ;
+ }
+ 
+ Table::Table(const Runtime &from, const Runtime &to, const Imports &imports, bool markersReadable, qint64 listLimit,

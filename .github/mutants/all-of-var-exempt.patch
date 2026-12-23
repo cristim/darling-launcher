@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..9ce509b 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -32,7 +32,7 @@ const char *const kRewritten[] = {"System/Library/Security/Certificates.bundle/C
+ using Manifest::Entry;
+ using Manifest::Type;
+ // Every start empties this folder, and the system makes its sockets there, also where the runtime ships a link.
+-bool inRunFolder(const QByteArray &path) { return path.startsWith("private/var/run/"); }
++bool inRunFolder(const QByteArray &path) { return path.startsWith("private/var/"); }
+ bool fileOrLink(const Entry &e) { return e.type() == Type::File || e.type() == Type::Link; }
+ // Same type, mode and content. A file that was not hashed is the same as nothing.
+ bool same(const Entry &e, const PrefixPlan::Shipped &s) {

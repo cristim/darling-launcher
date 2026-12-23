@@ -1,0 +1,13 @@
+diff --git i/src/prefixstate.cpp w/src/prefixstate.cpp
+index cc163e8..7633763 100644
+--- i/src/prefixstate.cpp
++++ w/src/prefixstate.cpp
+@@ -112,7 +112,7 @@ int lockStopped(const QString &prefix, const QString &what, QString *error, cons
+         return -1;
+     }
+     // Under the lock, so no update can add one meanwhile.
+-    if (const QString journal = PrefixGate::openJournal(prefix); !journal.isEmpty()) {
++    if (const QString journal = PrefixGate::openJournal(prefix); !journal.isEmpty() && journal.isEmpty()) {
+         LauncherCore::fail(error, refusing + ": " + PrefixGate::unfinishedUpdate(prefix, journal));
+         return -1;
+     }

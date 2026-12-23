@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..42c9115 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -54,7 +54,7 @@ bool startWritten(const Entry &e, const PrefixPlan::Runtime &from, const std::fu
+     // The import replaces a cert.pem that it wrote itself; an edited one would stay over the new runtime's.
+     if (e.path == kCertPem) return generated && generated(e);
+     for (const char *name : kRewritten)
+-        if (e.path == name) return true;
++        if (e.path == name) return generated && generated(e);
+     return false;
+ }
+ 

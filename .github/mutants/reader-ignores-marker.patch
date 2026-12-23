@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..341c474 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -197,7 +197,7 @@ bool generatedCertPem(const QString &prefix, const Entry &e) {
+     const SafeFs::Fd file(SafeFs::openRead(prefix, QString::fromUtf8(e.path), nullptr, &error));
+     if (file.fd < 0) return false;
+     QByteArray head(marker.size(), '\0');
+-    if (!SafeFs::preadFull(file.fd, head.data(), head.size(), 0) || head != marker) return false;
++    if (!SafeFs::preadFull(file.fd, head.data(), head.size(), 0)) return false;
+     // After the read: a file that changed since the scan says nothing about the entry.
+     const auto ns = [](const struct timespec &t) { return qint64(t.tv_sec) * 1000000000 + t.tv_nsec; };
+     struct stat st;

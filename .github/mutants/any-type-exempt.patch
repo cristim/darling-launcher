@@ -1,0 +1,14 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index 266e5da..784444c 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -47,8 +47,7 @@ bool startWritten(const Entry &e, const PrefixPlan::Runtime &from, const std::fu
+     for (const char *name : kStartFiles)
+         if (e.path == name) return true;
+     if (whiteout(e)) return e.path == kCompatPlist;
+-    if (e.type() != Type::File) return false;
+-    // A copy of what the old runtime ships is stale like any other, so that the new one's file is what shows.
++        // A copy of what the old runtime ships is stale like any other, so that the new one's file is what shows.
+     const auto old = from.constFind(e.path);
+     if (old != from.cend() && same(e, *old)) return false;
+     // The import replaces a cert.pem that it wrote itself; an edited one would stay over the new runtime's.
