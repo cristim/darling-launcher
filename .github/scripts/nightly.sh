@@ -114,11 +114,11 @@ tamper() {
 	jq -e --arg file "$file was changed" '.error.code == "refused" and (.error.message | contains($file))' <<< "$result" > /dev/null ||
 		die "the refusal does not name $file"
 	proved "one byte of $file changed: $(jq -c .error <<< "$result")"
-	# the run engine has a check of its own; its run ends as invalid, which run() would take for a failure
+	# the run engine has a check of its own; its run ends as failed, which is what is wanted here
 	id=$(DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 python3 -I tools/darling-run.py start - --confirm --wait \
 		<<< "$(request "$(jq -n --arg exe "$path" '[{id: "changed", exe: $exe, bound_s: 60}]')")" | head -1) || :
 	state=$(python3 -I tools/darling-run.py status "$id" --json)
-	jq -e --arg file "$file was changed" '.state == "invalid" and .install.runtime_files == "changed" and
+	jq -e --arg file "$file was changed" '.state == "failed" and .install.runtime_files == "changed" and
 		(.arms[0].apps[0] | .status == "INVALID" and (.invalid_reason | contains($file)))' <<< "$state" > /dev/null ||
 		die "the run engine did not refuse the changed nightly: $state"
 	proved "the run engine refused it too: $(jq -c '{state, runtime_files: .install.runtime_files, app: .arms[0].apps[0].status}' <<< "$state")"
