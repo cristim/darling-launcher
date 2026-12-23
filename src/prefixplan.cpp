@@ -22,8 +22,14 @@ namespace {
 // Darling or the launcher writes these again at every start.
 const char *const kStartFiles[] = {"private/etc/passwd", "private/etc/master.passwd", "private/etc/group",
                                    "Library/Preferences/.GlobalPreferences.plist"};
+// The certificate import writes these over the shipped files when the system is loaded.
+const char *const kCertificateFiles[] = {"private/etc/ssl/cert.pem",
+                                         "System/Library/Security/Certificates.bundle/Contents/Resources/certsIndex.data",
+                                         "System/Library/Security/Certificates.bundle/Contents/Resources/certsTable.data"};
 using Manifest::Entry;
 using Manifest::Type;
+// Every start empties this folder, and the system makes its sockets there, also where the runtime ships a link.
+bool inRunFolder(const QByteArray &path) { return path.startsWith("private/var/run/"); }
 bool fileOrLink(const Entry &e) { return e.type() == Type::File || e.type() == Type::Link; }
 // Same type, mode and content. A file that was not hashed is the same as nothing.
 bool same(const Entry &e, const PrefixPlan::Shipped &s) {
@@ -33,6 +39,16 @@ bool same(const Entry &e, const PrefixPlan::Shipped &s) {
     return fileOrLink(e) && !content.isEmpty() && content == s.content;
 }
 bool whiteout(const Entry &e) { return (S_ISCHR(e.mode) && e.rdev == 0) || e.overlay.contains("whiteout"); }
+bool startWritten(const Entry &e) {
+    if (inRunFolder(e.path)) return true;
+    for (const char *name : kStartFiles)
+        if (e.path == name) return true;
+    // Only as the import leaves them: a link or a removal there is somebody else's.
+    if (e.type() != Type::File || whiteout(e)) return false;
+    for (const char *name : kCertificateFiles)
+        if (e.path == name) return true;
+    return false;
+}
 
 using LauncherCore::fail;
 using PrefixPlan::Runtime;
@@ -201,7 +217,7 @@ void Table::add(Entry e) {
     while (!opaque.isEmpty() && !e.path.startsWith(opaque.last() + '/')) opaque.removeLast();
     const auto now = to.constFind(e.path);
     if (e.type() == Type::Directory && now != to.cend() && !S_ISDIR(now->mode) && e.path != "var" && e.path != "tmp"
-        && opaque.isEmpty() && !below(e.path, imports.apps) && !below(e.path, imports.libraries)) {
+        && !inRunFolder(e.path) && opaque.isEmpty() && !below(e.path, imports.apps) && !below(e.path, imports.libraries)) {
         tree.append(std::move(e));
         return;
     }
@@ -245,8 +261,7 @@ void Table::classify(const Entry &e) {
         }
         if (fileOrLink(e) && inNew && same(e, *now)) return Rule::SameAsNew;
         if (!opaque.isEmpty()) return Rule::Opaque;
-        for (const char *name : kStartFiles)
-            if (e.path == name) return Rule::LauncherFile;
+        if (startWritten(e)) return Rule::LauncherFile;
         if (whiteout(e) && inNew) return Rule::Whiteout;
         // Trees that can move never reach this: see add().
         if (isDirectory) return inNew && !nowDirectory ? Rule::FilledDirectory : Rule::Directory;

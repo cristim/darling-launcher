@@ -108,7 +108,7 @@ programs() {
 # What two starts leave in a new prefix that no app was run in, listed with the prefix unmounted: paths and types,
 # never contents. Then the update plan from that nightly to the newest one must find nothing in the way.
 upper() {
-	local launcher=$1 old new prefix=$work/upper-prefix bin log result boot began=$SECONDS
+	local launcher=$1 old new prefix=$work/upper-prefix bin before result boot began=$SECONDS
 	new=$(nightly_id)
 	old=$("$launcher" nightly list --json --limit 20 |
 		jq -er --arg new "$new" '[.data.builds[] | select(.complete and (.tooOld | not) and .id < $new)][0].id')
@@ -120,25 +120,29 @@ upper() {
 	# Without a terminal darling would fall back to a copy of the system files; fail instead.
 	export DARLING_NOOVERLAYFS=0
 	in_prefix() { DPREFIX=$prefix DARLING_ROOTLESS=1 timeout 120 "$bin" "$@"; }
+	# Loads of the system so far: the importer's last line about cert.pem appears once at every load.
+	loads() {
+		local log=
+		[[ ! -d $prefix ]] || log=$(find "$prefix" -name darling-hostcerts.log -type f)
+		[[ -z $log ]] && echo 0 || grep -c 'etc/ssl/cert\.pem from ' "$log" || :
+	}
 	for boot in 1 2; do
+		before=$(loads)
 		if ((boot == 1)); then
 			result=$("$launcher" nightly use "$old" --prefix "$prefix" --json) || die "nightly use: $result"
 		else
 			in_prefix shell /usr/bin/true || die "the second boot failed"
 		fi
-		# The importer's state file appears once; its last log line about cert.pem appears at every load.
 		for _ in $(seq 180); do
-			log=$(find "$prefix" -name darling-hostcerts.log -type f)
-			[[ -f $prefix/private/var/db/org.darlinghq.hostcerts.plist && -n $log ]] &&
-				(($(grep -c 'etc/ssl/cert\.pem from ' "$log") >= boot)) && break
+			(($(loads) > before)) && break
 			sleep 1
 		done
+		(($(loads) > before)) || die "boot $boot: the certificate import did not finish"
 		[[ -f $prefix/private/var/db/org.darlinghq.hostcerts.plist ]] || die "boot $boot: no certificate state file"
-		(($(grep -c 'etc/ssl/cert\.pem from ' "$log") >= boot)) || die "boot $boot: the certificate import did not finish"
 		in_prefix shutdown || die "boot $boot: shutdown failed"
 		for _ in $(seq 60); do pgrep -f "[d]arlingserver $prefix" > /dev/null || break; sleep 1; done
 		! pgrep -f "[d]arlingserver $prefix" > /dev/null || die "boot $boot: the server is still running"
-		echo "boot $boot done after $((SECONDS - began)) s"
+		echo "boot $boot done after $((SECONDS - began)) s, $(loads) certificate imports so far"
 	done
 	never_setuid "$prefix"
 	echo ".darling-fsmode: $(cat "$prefix/.darling-fsmode" 2> /dev/null || echo absent)"

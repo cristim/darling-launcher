@@ -482,6 +482,59 @@ private slots:
         QCOMPARE(result.kept.size(), 4);
         QCOMPARE(rows(result.blocking), QStringList());
     }
+    // What a measured start leaves over shipped paths: never moved and never in the way.
+    void plan_start_written_not_blocking() {
+        const QByteArray anchors = "System/Library/Security/Certificates.bundle/Contents/Resources/";
+        const Runtime from{{"private/etc/ssl/cert.pem", {kFile, "old"}}, {anchors + "certsIndex.data", {kFile, "old"}},
+                           {anchors + "certsTable.data", {kFile, "old"}}, {"private/var/run/syslog", {kLink, "t"}},
+                           {"private/var/run/gone", {kLink, "t"}}, {"private/var/run/folder", {kLink, "t"}},
+                           {"private/var/run/hidden", {kDir, {}}}};
+        Runtime to = from;
+        for (auto &shipped : to)
+            if (shipped.mode == kFile) shipped.content = "new";
+        const QVector<Entry> entries{entry(anchors + "certsIndex.data", kFile, "written"), entry(anchors + "certsTable.data", kFile, "old"),
+                                     entry("private/etc/ssl/cert.pem", kFile, "written"), entry("private/var/run/folder", kDir),
+                                     entry("private/var/run/folder/in", kFile, "u"), entry("private/var/run/gone", kWhiteout),
+                                     entry("private/var/run/hidden", kFile, "u"), entry("private/var/run/syslog", S_IFSOCK)};
+        const Result result = run(from, to, entries);
+        QCOMPARE(rows(result.blocking) + rows(result.moves), QStringList());
+        QCOMPARE(result.counts[int(Rule::LauncherFile)], 8);
+        // Without proof about opaque markers as well.
+        QCOMPARE(rows(run(from, to, entries, {}, false).blocking), QStringList());
+    }
+    // Everything next to those paths is judged as before.
+    void onlyWhatAStartWritesIsExempt_data() {
+        QTest::addColumn<QByteArray>("path");
+        QTest::addColumn<quint32>("mode");
+        QTest::addColumn<int>("rule");
+        const QByteArray cert = "private/etc/ssl/cert.pem";
+        const QByteArray index = "System/Library/Security/Certificates.bundle/Contents/Resources/certsIndex.data";
+        QTest::newRow("below var, not var/run") << QByteArray("private/var/db/f") << kFile << int(Rule::ChangedSystemFile);
+        QTest::newRow("a name that begins alike") << QByteArray("private/var/running") << kFile << int(Rule::ChangedSystemFile);
+        QTest::newRow("the run folder itself") << QByteArray("private/var/run") << kFile << int(Rule::ChangedSystemFile);
+        QTest::newRow("a removal elsewhere") << QByteArray("private/var/db/f") << kWhiteout << int(Rule::Whiteout);
+        QTest::newRow("another cert.pem") << QByteArray("etc/ssl/cert.pem") << kFile << int(Rule::ChangedSystemFile);
+        QTest::newRow("a link for cert.pem") << cert << kLink << int(Rule::ChangedSystemFile);
+        QTest::newRow("a link for the index") << index << kLink << int(Rule::ChangedSystemFile);
+        QTest::newRow("cert.pem removed") << cert << kWhiteout << int(Rule::Whiteout);
+        QTest::newRow("a folder for cert.pem") << cert << kDir << int(Rule::FilledDirectory);
+    }
+    void onlyWhatAStartWritesIsExempt() {
+        QFETCH(QByteArray, path);
+        QFETCH(quint32, mode);
+        QFETCH(int, rule);
+        const Runtime runtime{{path, {kFile, "shipped"}}};
+        QVector<Entry> entries{entry(path, mode, "mine")};
+        if (mode == kDir) entries << entry(path + "/mine", kFile, "u");
+        QCOMPARE(rows(run(runtime, runtime, entries).blocking), QStringList({QString::fromUtf8(path) + ':' + QString::number(rule)}));
+    }
+    // A removal can also be a plain file with a mark.
+    void aMarkedRemovalOfACertificateFileBlocks() {
+        const Runtime runtime{{"private/etc/ssl/cert.pem", {kFile, "shipped"}}};
+        Entry marked = entry("private/etc/ssl/cert.pem", kFile);
+        marked.overlay.insert("whiteout", "y");
+        QCOMPARE(rows(run(runtime, runtime, {marked}).blocking), QStringList({"private/etc/ssl/cert.pem:6"}));
+    }
     void plan_whiteout_blocks() {
         const Runtime runtime{{"f", {kFile, "x"}}};
         Entry marked = entry("g", kFile);

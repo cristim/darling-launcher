@@ -10,7 +10,7 @@
 // The dry run of a prefix update: what of a prefix would be moved away as an old copy of Darling's own files, what
 // stays and what blocks the update. Nothing here writes.
 namespace PrefixPlan {
-// The rows of the decision table, first match wins.
+// The rows of the decision table, first match wins. LauncherFile is what the launcher or a start itself writes.
 enum class Rule { VarTmp = 1, Import, SameAsNew, Opaque, LauncherFile, Whiteout, EmptyTree, FilledDirectory, Directory,
                   Stale, HidesDirectory, ChangedSystemFile, Unknown };
 constexpr int kRules = 13;
