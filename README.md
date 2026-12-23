@@ -167,7 +167,8 @@ from which `tools/darling-verify-build.py` rebuilds single libraries:
 `~/.darling-launcher/component-trees/<nightly-id>/` with `source/` (pass as `--source`), `build/` (`--build`) and
 `component-tree.json`, which holds the commit and, for each rebuildable repository, its pinned commit and its folder
 below the tree. That file is written last. It needs `git`, `cmake` 3.24 or newer, `ninja`, `clang`, LLVM with `llvm-config`, the Vulkan headers and loader and
-what Darling's own configure step requires; it starts with 9 GiB free, by default. It takes about 4 GiB (an estimate; the script prints the measured size after each large step). Once the tree
+what Darling's own configure step requires; it starts with 9 GiB free, by default. A tree takes 3.0 GiB, and up to
+3.6 GiB while it is made (measured with nightly-20261221; the script prints the size after each large step). Once the tree
 is complete its git data is removed, so it is not a git checkout. Run the same command again to resume an interrupted run; a
 repository whose download was cut off is downloaded again. With other settings (`-D`, or a newer version of the script) the
 same command configures a complete tree again, without a download.

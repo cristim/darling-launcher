@@ -39,8 +39,8 @@ _ARCHS = {"x86_64": "x86_64", "aarch64": "arm64"}
 # project() call of its own directory. Network has a setting for it.
 _REEXPORTERS = ("foundation", "AppKit", "CoreGraphics", "CoreText")
 _PLACEHOLDERS = ("Foundation", "AppKit", "CoreGraphics", "CoreText", "Network")
-# estimated sizes in GiB of what each step adds
-HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.2, 0.4, 2.7, 0.5, 0.2
+# sizes in GiB of what each step adds, measured with nightly-20261221-a187a99405 (0.01, 0.2, 3.0, 0.3, 0.01) and rounded up
+HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.1, 0.3, 3.2, 0.4, 0.1
 _ID = re.compile(r"nightly-(\d{8})-([0-9a-f]{10})")
 _LFS = b"version https://git-lfs.github.com/spec/"
 _POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d{1,12})\n")
@@ -412,7 +412,7 @@ def configure_again(tree, jobs, settings):
 def make(tree, nightly_commit, jobs, settings):
     fresh = not os.path.exists(os.path.join(tree.source, ".git"))
     if fresh:
-        # a GiB of margin, as the sizes are estimates
+        # a GiB of margin, as another nightly can be larger
         tree.need(HISTORY + SUPERPROJECT + SUBMODULES + CONFIGURE + TOOLS + 1, "starting")
     commit = tree.full_commit(nightly_commit)
     tree.checkout(tree.source, f"{OWNER}/darling", commit, SUPERPROJECT, "fetching the superproject")
