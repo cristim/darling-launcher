@@ -293,7 +293,7 @@ bool make(const Request &request, Plan *plan, QString *error) {
     if (recorded.isEmpty() && NightlyRuntime::hasRecord(prefix)) plan->record = launcher.isEmpty() ? "a damaged record" : launcher;
     if (recorded.isEmpty() && request.from.isEmpty())
         return fail(error, (plan->record.isEmpty() ? QString("Which nightly last started this prefix is not recorded")
-                            : launcher.isEmpty() ? QString("The record of this prefix is damaged")
+                            : launcher.isEmpty() ? NightlyRuntime::recordProblem(prefix)
                             : "The record of this prefix names " + launcher + ", which is no nightly of this launcher")
                                + ". Name the nightly that last started it with --from");
     if (!recorded.isEmpty() && !request.from.isEmpty() && request.from != recorded)

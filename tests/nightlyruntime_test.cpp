@@ -17,7 +17,10 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QtTest>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 class NightlyRuntimeTest : public QObject {
     Q_OBJECT
@@ -265,8 +268,16 @@ private slots:
         QCOMPARE(LauncherCore::repairPrefix(b, {}, prefix).first().name, QString("Prefix needs update"));
         QVERIFY(!QFileInfo::exists(prefix + ".calls"));
         QDir records(QDir::homePath() + "/.darling-launcher/prefix-records");
-        QVERIFY(writeFile(records.filePath(records.entryList(QDir::Files).first()), "not json"));
+        const QString file = records.filePath(records.entryList(QDir::Files).first());
+        QVERIFY(writeFile(file, "not json"));
         QCOMPARE(state(a), "unknown > " + QString(kNightlyId));
+        QVERIFY(NightlyRuntime::prefixUpdate(a, prefix).message(prefix).contains("The record " + file + " is damaged."));
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0) == 0);
+        const QString unreadable = "Cannot read the record " + file + ". Make it readable";
+        QVERIFY(NightlyRuntime::prefixUpdate(a, prefix).message(prefix).contains(unreadable));
+        QVERIFY(!NightlyRuntime::recordRuntime("/a/darling", prefix, &error));
+        QVERIFY2(error.startsWith(unreadable), qPrintable(error));
+        QVERIFY(::chmod(QFile::encodeName(file).constData(), 0600) == 0);
         QCOMPARE(state(other), "unknown > " + other);
     }
     void theStoreKeepsARecordedNightlyAndNoneStartsDuringARemoval() {
@@ -319,6 +330,51 @@ private slots:
         QVERIFY(!NightlyRuntime::recordRuntime(launcher, prefix, &error));
         QVERIFY2(error.contains("receipt"), qPrintable(error));
         QCOMPARE(record(), more);
+    }
+    void noStartSlipsBetweenTheReadAndTheWriteOfAnother_data() {
+        QTest::addColumn<bool>("nightlyFirst");
+        QTest::addColumn<bool>("toolsFolder");
+        QTest::newRow("nightly first") << true << false;
+        QTest::newRow("setuid first") << false << false;
+        QTest::newRow("the tools have their own folder") << true << true;
+    }
+    void noStartSlipsBetweenTheReadAndTheWriteOfAnother() {
+        QFETCH(bool, nightlyFirst);
+        QFETCH(bool, toolsFolder);
+        const QString rootless = makeNightly(fakeDarling("exit 0")), setuid = "/usr/local/bin/darling";
+        const QString prefix = QDir::homePath() + "/race", records = LauncherDiscovery::dataRoot() + "/prefix-records";
+        const QString first = nightlyFirst ? rootless : setuid, second = nightlyFirst ? setuid : rootless;
+        QDir(records).removeRecursively();
+        QDir(prefix).removeRecursively();
+        const auto tidy = qScopeGuard([] {
+            qunsetenv("DARLING_LAUNCHER_DATA_DIR");
+            NightlyRuntime::recordReadHook() = nullptr;
+        });
+        if (toolsFolder) qputenv("DARLING_LAUNCHER_DATA_DIR", QFile::encodeName(QDir::homePath() + "/tools-data"));
+        // Probes the file tests/darling_run/test_manifest.py probes.
+        const auto locked = [&] {
+            const SafeFs::Fd probe(::open(QFile::encodeName(records + "/.lock").constData(), O_RDONLY | O_CLOEXEC));
+            return probe.fd >= 0 && ::flock(probe.fd, LOCK_SH | LOCK_NB) != 0;
+        };
+        QString error;
+        bool waiting = true;
+        int held = 0, read = 0;
+        NightlyRuntime::recordReadHook() = [&] {
+            ++read;
+            if (locked()) ++held;
+            // It can start now, so it does.
+            else if (waiting && !toolsFolder) {
+                waiting = false;
+                NightlyRuntime::recordRuntime(second, prefix, &error);
+            }
+        };
+        QVERIFY2(NightlyRuntime::recordRuntime(first, prefix, &error), qPrintable(error));
+        QVERIFY(read > 0);
+        QCOMPARE(held, read);
+        QVERIFY(!locked());
+        NightlyRuntime::recordReadHook() = nullptr;
+        if (waiting) QVERIFY2(NightlyRuntime::recordRuntime(second, prefix, &error), qPrintable(error));
+        QCOMPARE(NightlyRuntime::record(prefix).value("never_setuid"), QJsonValue(false));
     }
     // The cases tests/darling_run/test_manifest.py runs too. "custom" is the data folder of the Python tools.
     void theRecordSaysWhetherAPrefixNeverRanSetuid_data() {

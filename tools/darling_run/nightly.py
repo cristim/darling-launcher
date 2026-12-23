@@ -178,19 +178,21 @@ def prefix_update(dirs, launcher, prefix):
         recorded = True
         try:
             last = json.loads(path.read_text("utf-8"))["launcher"]
-        except (OSError, ValueError, KeyError, TypeError):
-            break
-        if isinstance(last, str) and last:
-            same = last == launcher or not (nightly or locate(dirs, last)[0])
-            return None if same else (version(last), version(launcher))
-        break
+        except OSError as error:
+            return ("unknown", version(launcher), f"Cannot read the record {path}: {error.strerror}. Make it readable and try again.")
+        except (ValueError, KeyError, TypeError):
+            last = None
+        if not isinstance(last, str) or not last:
+            return ("unknown", version(launcher), f"The record {path} is damaged.")
+        same = last == launcher or not (nightly or locate(dirs, last)[0])
+        return None if same else (version(last), version(launcher))
     return ("unknown", version(launcher)) if recorded or nightly else None
 
 
 def update_message(update, prefix):
     again = "Initialize" if update[0] == "unknown" else f"Select {update[0]} again, or initialize"
     return (f"prefix_needs_update: {prefix} was last started by {update[0]}, and the selected Darling runtime is {update[1]}. "
-            f"Nothing was started. {again} another, empty folder.")
+            f"Nothing was started. {' '.join([again, 'another, empty folder.', *update[2:]])}")
 
 
 def start(dirs, launcher, prefix):
@@ -202,13 +204,15 @@ def start(dirs, launcher, prefix):
 
 
 def _read_record(path):
-    """What the record at path holds, {} when it is damaged, None when there is none. OSError when it cannot be read."""
+    """What the record at path holds, {} when it is damaged, None when there is none. Refused when it cannot be read."""
     try:
         content = json.loads(path.read_bytes())
     except FileNotFoundError:
         return None
     except (ValueError, RecursionError):
         return {}
+    except OSError as error:
+        raise Refused(f"cannot read the record {path}: {error.strerror}; make it readable and try again")
     return content if isinstance(content, dict) else {}
 
 
@@ -253,12 +257,29 @@ def _record_content(content, data, nightly, prefix, launcher):
     return content
 
 
+def _lock_records(home):
+    """The lock recordRuntime takes too, held while records are read and written. Always after .archive.lock."""
+    path = Path(home) / "prefix-records" / ".lock"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        lock = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        except OSError:
+            os.close(lock)
+            raise
+    except OSError as error:
+        raise Refused(f"cannot record which Darling runtime starts this prefix: cannot lock {path}: {error.strerror}")
+    return lock
+
+
 def record(dirs, launcher, prefix):
     """Records the runtime about to start prefix, in the data folder a nightly comes from, so that the store keeps it."""
     # The per-prefix start lock (a separate task) is to be taken here.
     nightly, data = locate(dirs, launcher)
     path = _record_path(data or dirs[0], prefix)
-    lock = None
+    home = _record_path(dirs[-1], prefix)  # the one the window and `prefix plan` read
+    lock = records = None
     try:
         if nightly:
             # `nightly remove` holds this exclusively and looks for records under it.
@@ -268,6 +289,7 @@ def record(dirs, launcher, prefix):
             except BlockingIOError:
                 raise Refused("a nightly is being removed; try again")
             check(dirs, launcher)
+        records = _lock_records(dirs[-1])
         # As recordRuntime: a record of this prefix in any data folder can rule never_setuid out, and then all say so.
         held = {at: _read_record(at) for at in [path] + [_record_path(folder, prefix) for folder in dirs]}
         setuid = not nightly or any(old is not None and not _allows_never_setuid(dirs, old) for old in held.values())
@@ -280,8 +302,11 @@ def record(dirs, launcher, prefix):
         elif _absent_or_empty(prefix):
             content["never_setuid"] = True
         _write_record(path, content)
+        if not nightly and home != path and held[home] is None:
+            _write_record(home, content)
     except OSError as error:
         raise Refused(f"cannot record which Darling runtime starts this prefix: {error.strerror}")
     finally:
-        if lock is not None:
-            os.close(lock)
+        for held_lock in (records, lock):
+            if held_lock is not None:
+                os.close(held_lock)

@@ -39,11 +39,15 @@ bool readRecord(const QString &path, QJsonObject *record, bool *found, QString *
     *found = file.open(QIODevice::ReadOnly);
     if (*found) {
         *record = QJsonDocument::fromJson(file.readAll()).object();
+        if (NightlyRuntime::recordReadHook()) NightlyRuntime::recordReadHook()();
         return true;
     }
     struct stat st;
-    if (::stat(QFile::encodeName(path).constData(), &st) != 0 && errno == ENOENT) return true;
-    *error = "Cannot read the record " + path;
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0 && errno == ENOENT) {
+        if (NightlyRuntime::recordReadHook()) NightlyRuntime::recordReadHook()();
+        return true;
+    }
+    *error = "Cannot read the record " + path + ". Make it readable and try again";
     return false;
 }
 bool writeRecord(const QString &path, const QJsonObject &record, QString *error) {
@@ -151,9 +155,25 @@ QString error(const QString &launcher) {
     return {};
 }
 
+std::function<void()> &recordReadHook() {
+    static std::function<void()> hook;
+    return hook;
+}
+
+QString recordProblem(const QString &prefix) {
+    const QString path = recordPath(prefix);
+    QJsonObject found;
+    bool exists = false;
+    QString error;
+    if (!readRecord(path, &found, &exists, &error)) return error;
+    return exists && found.value("launcher").toString().isEmpty() ? "The record " + path + " is damaged" : QString();
+}
+
 QString PrefixUpdate::message(const QString &prefix) const {
+    const QString problem = from == "unknown" ? recordProblem(prefix) : QString();
     return "Prefix needs update: " + prefix + " was last started by " + from + ", and the selected Darling runtime is " + to
-           + ". Nothing was started. " + (from == "unknown" ? QString("Initialize") : "Select " + from + " again, or initialize") + " another, empty folder.";
+           + ". Nothing was started. " + (from == "unknown" ? QString("Initialize") : "Select " + from + " again, or initialize") + " another, empty folder."
+           + (problem.isEmpty() ? QString() : " " + problem + ".");
 }
 
 QJsonObject record(const QString &prefix) {
@@ -218,6 +238,22 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
             return false;
         }
     }
+    QByteArray sha256;
+    QString why;
+    if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
+        if (error) *error = "Cannot record the file manifest of " + nightly + ": " + why;
+        return false;
+    }
+    // Held over the reads and writes below only, so that no start overwrites what another wrote in between. The Python
+    // tools take it too. Always after .archive.lock.
+    const QString lockPath = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
+    SafeFs::Fd records;
+    if (QDir().mkpath(QFileInfo(lockPath).absolutePath()))
+        records.fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (records.fd < 0 || ::flock(records.fd, LOCK_EX) != 0) {
+        if (error) *error = "Cannot record which Darling runtime starts this prefix: cannot lock " + lockPath;
+        return false;
+    }
     const QString path = recordPath(prefix);
     // The Python tools may keep a record of this prefix in their own data folder.
     QStringList paths{path};
@@ -241,12 +277,6 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     }
     // What else the record holds stays; runtime_manifest goes with the runtime.
     QJsonObject record = held.first();
-    QByteArray sha256;
-    QString why;
-    if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
-        if (error) *error = "Cannot record the file manifest of " + nightly + ": " + why;
-        return false;
-    }
     if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
     else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
     if (setuid) record.insert("never_setuid", false);

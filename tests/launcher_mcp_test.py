@@ -1174,7 +1174,7 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         launched = self.ok("launch_app", launch)
         self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", launched["output"])
         self.assertEqual(launched["runtime_files"], "no_manifest")
-        [record] = (self.fx.data / "prefix-records").iterdir()
+        [record] = (self.fx.data / "prefix-records").glob("*.json")
         self.assertNotIn("never_setuid", json.loads(record.read_text()))  # the folder held the imported app already
         self.nightly("nightly-20261222-abcdefabcd")
         (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
@@ -1240,7 +1240,7 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
 
         with patch.object(mcp, "nightly_preflight", another_runtime):
             self.refused("launch_app", {"prefix": "default", "app": "Calc", "confirm": True}, "prefix_needs_update")
-        [record] = (self.fx.data / "prefix-records").iterdir()
+        [record] = (self.fx.data / "prefix-records").glob("*.json")
         self.assertEqual(json.loads(record.read_text())["launcher"], "/other/darling")
         self.assertFalse(Path(str(prefix) + ".calls").exists())
 
@@ -1277,7 +1277,7 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
                 mcp.nightlies.record(dirs, launcher, str(fx.root))
             fcntl.flock(removal, fcntl.LOCK_UN)
             mcp.nightlies.record(dirs, launcher, str(fx.root))
-        self.assertEqual(len(list((home / "prefix-records").iterdir())), 1)
+        self.assertEqual(len(list((home / "prefix-records").glob("*.json"))), 1)
         self.assertFalse((fx.data / "prefix-records").exists())
 
     def test_a_record_keeps_what_it_held_and_names_the_runtime_manifest(self):

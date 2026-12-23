@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The nightly file check against real files and a manifest the C++ code wrote."""
+import fcntl
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import signal
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -505,6 +507,103 @@ class NeverSetuid(Fixture):
                     self.assertEqual(value, start["never_setuid"])
         finally:
             tidy()
+
+    def locked(self):
+        """Whether the records lock is held. tests/nightlyruntime_test.cpp probes the same file."""
+        try:
+            probe = os.open(self.data + "/prefix-records/.lock", os.O_RDONLY)
+        except FileNotFoundError:
+            return False
+        try:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return False
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(probe)
+
+    def test_neither_of_two_starts_slips_between_the_read_and_the_write_of_the_other(self):
+        setuid, rootless = "/usr/local/bin/darling", self.root + "/opt/darling/bin/darling"
+        read = nightly._read_record
+        for number, (first, second) in enumerate([(rootless, setuid), (setuid, rootless)]):
+            prefix, waiting = f"{self.data}/race{number}", [second]
+            os.makedirs(prefix)
+
+            def after_read(path):
+                held = read(path)
+                if waiting and not self.locked():
+                    nightly.record([self.data], waiting.pop(), prefix)  # it can start now, so it does
+                return held
+
+            with self.subTest(first=first), patch.object(nightly, "check"):
+                with patch.object(nightly, "_read_record", after_read):
+                    nightly.record([self.data], first, prefix)
+                if waiting:
+                    nightly.record([self.data], waiting.pop(), prefix)
+                self.assertIs(json.loads(nightly._record_path(self.data, prefix).read_text())["never_setuid"], False)
+
+    def test_a_start_waits_for_whoever_holds_the_records(self):
+        prefix, contended, done = self.data + "/p", threading.Event(), threading.Event()
+        os.makedirs(self.data + "/prefix-records")
+        holder = os.open(self.data + "/prefix-records/.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        flock = fcntl.flock
+
+        def seen(fd, operation):
+            if operation == fcntl.LOCK_EX:
+                try:
+                    flock(fd, operation | fcntl.LOCK_NB)
+                    return
+                except BlockingIOError:
+                    contended.set()
+            flock(fd, operation)
+
+        def start():
+            try:
+                nightly.record([self.data + "/custom", self.data], "/usr/local/bin/darling", prefix)
+                done.set()
+            finally:
+                contended.set()
+
+        with patch.object(nightly.fcntl, "flock", seen):
+            other = threading.Thread(target=start, daemon=True)
+            other.start()
+            self.assertTrue(contended.wait(30))
+            self.assertFalse(done.is_set())
+            self.assertFalse(nightly._record_path(self.data, prefix).exists())
+            flock(holder, fcntl.LOCK_UN)
+            other.join(30)
+        self.assertTrue(done.is_set())
+
+    def test_the_tools_folder_gets_its_record_and_so_does_home(self):
+        custom, prefix = self.data + "/custom", self.data + "/p"
+        read, held = nightly._read_record, []
+        with patch.object(nightly, "_read_record", lambda path: (held.append(self.locked()), read(path))[1]):
+            nightly.record([custom, self.data], "/usr/local/bin/darling", prefix)
+        self.assertEqual(set(held), {True})
+        home = json.loads(nightly._record_path(self.data, prefix).read_text())
+        self.assertEqual(home, json.loads(nightly._record_path(custom, prefix).read_text()))
+        self.assertIs(home["never_setuid"], False)
+
+    def test_a_record_that_cannot_be_used_is_named(self):
+        prefix = self.data + "/p"
+        os.makedirs(prefix)
+        nightly.record([self.data], "/usr/local/bin/darling", prefix)
+        path = nightly._record_path(self.data, prefix)
+        os.makedirs(prefix + "/private/etc")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        for start in (nightly.record, nightly.start):
+            with self.assertRaises(nightly.Refused) as refused:
+                start([self.data], "/usr/local/bin/darling", prefix)
+            self.assertIn(str(path), str(refused.exception))
+            self.assertIn("readable", str(refused.exception))
+        path.chmod(0o600)
+        path.write_text("{")
+        with self.assertRaises(nightly.Refused) as refused:
+            nightly.start([self.data], "/usr/local/bin/darling", prefix)
+        self.assertIn(f"The record {path} is damaged.", str(refused.exception))
 
     def make_folder(self, prefix, state):
         folder = Path(prefix)

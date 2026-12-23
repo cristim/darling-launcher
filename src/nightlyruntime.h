@@ -33,6 +33,10 @@ struct PrefixUpdate {
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix);
 // What is recorded for <prefix>; empty when there is no record or it cannot be read.
 QJsonObject record(const QString &prefix);
+// Which record file of <prefix> cannot be used and why, or empty.
+QString recordProblem(const QString &prefix);
+// For tests: runs after each record is read.
+std::function<void()> &recordReadHook();
 // Whether there is a record file for <prefix>, readable or not.
 bool hasRecord(const QString &prefix);
 // The manifest digest in the receipt of <nightly>; empty for one installed before there were manifests, or not installed.
