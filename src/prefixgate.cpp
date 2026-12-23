@@ -44,6 +44,11 @@ QString openJournal(const QString &prefix) {
     return {};
 }
 
+QString unfinishedUpdate(const QString &prefix, const QString &journal) {
+    return prefix + "/" + journal + " shows an update of this prefix that did not finish, or cannot be read, so its system files may be "
+           "half old and half new. This version of the launcher cannot finish or undo an update.";
+}
+
 Start::~Start() { unlock(); }
 
 bool Start::open(const QString &path, QString *error) {
@@ -61,8 +66,7 @@ bool Start::open(const QString &path, QString *error) {
     const QString journal = openJournal(prefix); // under the lock, so no writer can add one meanwhile
     if (journal.isEmpty()) return true;
     unlock();
-    return LauncherCore::fail(error, "Nothing was started: " + prefix + "/" + journal + " shows an update of this prefix that did not finish, "
-                                         "or cannot be read, so its system files may be half old and half new. This version of the launcher cannot finish or undo an update.");
+    return LauncherCore::fail(error, "Nothing was started: " + unfinishedUpdate(prefix, journal));
 }
 
 void Start::releaseIfServerSeen() {

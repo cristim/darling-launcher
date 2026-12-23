@@ -12,6 +12,8 @@ namespace PrefixGate {
 // The first journal, relative to the prefix, that is unfinished or cannot be read, or the folder on the way to the
 // journals that is a link or cannot be listed; empty when there is none.
 QString openJournal(const QString &prefix);
+// Why the prefix must be left alone; <journal> is what openJournal() gave.
+QString unfinishedUpdate(const QString &prefix, const QString &journal);
 
 // What one start of a prefix holds. Destroying it lets go.
 class Start : public QObject {

@@ -101,7 +101,8 @@ bool prefixRunning(const QString &prefix, const ProcFs &procFs, QString *why) {
     return false;
 }
 
-int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs) {
+int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs, const char *verb) {
+    const QString refusing = "Refusing to " + QString(verb) + " " + what;
     bool busy = false;
     SafeFs::Fd lock(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, error, &busy));
     if (lock.fd < 0) {
@@ -112,13 +113,12 @@ int lockStopped(const QString &prefix, const QString &what, QString *error, cons
     }
     // Under the lock, so no update can add one meanwhile.
     if (const QString journal = PrefixGate::openJournal(prefix); !journal.isEmpty()) {
-        LauncherCore::fail(error, "Refusing to change " + what + ": " + prefix + "/" + journal
-                                      + " shows an update of this prefix that did not finish, or cannot be read.");
+        LauncherCore::fail(error, refusing + ": " + PrefixGate::unfinishedUpdate(prefix, journal));
         return -1;
     }
     QString why;
     if (prefixRunning(prefix, procFs, &why)) {
-        LauncherCore::fail(error, "Refusing to change " + what + " while the prefix may be running: " + why
+        LauncherCore::fail(error, refusing + " while the prefix may be running: " + why
                                       + ". Stop everything in it first (darling shutdown with DPREFIX set to it).");
         return -1;
     }

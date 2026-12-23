@@ -258,6 +258,8 @@ private slots:
         if (kind == "no app") options.app.clear();
         const FixVerify::Result result = FixVerify::verify(options, hooks);
         QVERIFY2(!result.verified && result.reason.contains(reason), qPrintable(result.reason));
+        // Verify only checks: it does not say that it would have changed anything.
+        QVERIFY2(!result.reason.contains("to change"), qPrintable(result.reason));
         QVERIFY(result.record.isEmpty() && folders().isEmpty());
         QCOMPARE(calls(), QByteArray()); // above all no shutdown of someone else's processes
     }

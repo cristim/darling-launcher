@@ -191,7 +191,7 @@ private slots:
         const SafeFs::Fd lock(PrefixState::lockStopped(f.prefix.path(), "libraries", &error, f.fs()));
         QCOMPARE(lock.fd < 0, refused);
         if (refused)
-            QVERIFY2(error.startsWith("Refusing to change libraries: " + path) && error.contains("did not finish"), qPrintable(error));
+            QVERIFY2(error.startsWith("Refusing to change libraries: " + path) && error.contains("cannot finish or undo"), qPrintable(error));
     }
     void realSocketProbe() {
         QTemporaryDir dir; const QString path = dir.path() + "/s.sock";

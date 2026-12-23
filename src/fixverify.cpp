@@ -293,7 +293,7 @@ Result Verification::run() {
     if (const QString why = refusal(); !why.isEmpty()) return refuse(why);
     QString error;
     // Exclusive until the end: every start by the launcher takes it shared, so none happens in between.
-    SafeFs::Fd lock(PrefixState::lockStopped(options.prefix, "the prefix", &error));
+    SafeFs::Fd lock(PrefixState::lockStopped(options.prefix, "in this prefix", &error, PrefixState::systemProcFs(), "verify"));
     if (lock.fd < 0) return refuse(error);
     if (PrefixState::runningOrStarting(options.prefix, PrefixState::systemProcFs(), &error)) return refuse("The prefix is in use: " + error);
     if (const auto update = NightlyRuntime::prefixUpdate(options.launcher, options.prefix); update.needed())
