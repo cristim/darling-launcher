@@ -79,7 +79,7 @@
   differ from the old nightly's, and a `cert.pem` that begins with the certificate import's marker line. An edit by
   hand to any of them but `cert.pem` is therefore not told apart, and with the guest's `ImportHostCertificates`
   preference off a changed certificate file stays and hides the new nightly's.
-- A plan has only run on test fixtures and, in CI, on a new prefix after two starts with no app. No real update has
+- A plan has only run on test fixtures and, in CI, on a new prefix after three starts with no app. No real update has
   been applied.
 - Removing an app drops its catalog record and with it the list of libraries imported for it, so a plan no longer
   knows those as imports. Where the new nightly has a link or file, such a folder that the old nightly did not ship
