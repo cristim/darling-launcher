@@ -116,6 +116,8 @@ jobs:
       run: bash .github/scripts/nightly.sh boot
     - name: A compiled program that exits 0, exits 3 and crashes
       run: bash .github/scripts/nightly.sh programs
+    - name: What two starts leave in a new prefix, and the update plan for it
+      run: bash .github/scripts/nightly.sh upper "$PWD/launcher/darling-launcher"
     - name: A changed system file stops the start
       run: bash .github/scripts/nightly.sh tamper "$PWD/launcher/darling-launcher"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

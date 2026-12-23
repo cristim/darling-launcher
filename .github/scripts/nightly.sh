@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage, on a throwaway runner, in this order: nightly.sh install <darling-launcher> | boot | programs |
-# tamper <darling-launcher>. Installs the newest darlinghq nightly for this user and runs it.
+# upper <darling-launcher> | tamper <darling-launcher>. Installs the newest darlinghq nightly for this user and runs it.
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -105,6 +105,62 @@ programs() {
 	proved "compiled C program: ${got//$'\n'/; }"
 }
 
+# What two starts leave in a new prefix that no app was run in, listed with the prefix unmounted: paths and types,
+# never contents. Then the update plan from that nightly to the newest one must find nothing in the way.
+upper() {
+	local launcher=$1 old new prefix=$work/upper-prefix bin log result boot began=$SECONDS
+	new=$(nightly_id)
+	old=$("$launcher" nightly list --json --limit 20 |
+		jq -er --arg new "$new" '[.data.builds[] | select(.complete and (.tooOld | not) and .id < $new)][0].id')
+	result=$("$launcher" nightly install "$old" --json) || die "install of $old failed: $result"
+	echo "installed $old in $((SECONDS - began)) s"
+	du -sh "$data/runtimes/$old" "$data/runtimes/$new" "$data"
+	df -h "$data"
+	bin=$data/runtimes/$old/opt/darling/bin/darling
+	# Without a terminal darling would fall back to a copy of the system files; fail instead.
+	export DARLING_NOOVERLAYFS=0
+	in_prefix() { DPREFIX=$prefix DARLING_ROOTLESS=1 timeout 120 "$bin" "$@"; }
+	for boot in 1 2; do
+		if ((boot == 1)); then
+			result=$("$launcher" nightly use "$old" --prefix "$prefix" --json) || die "nightly use: $result"
+		else
+			in_prefix shell /usr/bin/true || die "the second boot failed"
+		fi
+		# The importer's state file appears once; its last log line about cert.pem appears at every load.
+		for _ in $(seq 180); do
+			log=$(find "$prefix" -name darling-hostcerts.log -type f)
+			[[ -f $prefix/private/var/db/org.darlinghq.hostcerts.plist && -n $log ]] &&
+				(($(grep -c 'etc/ssl/cert\.pem from ' "$log") >= boot)) && break
+			sleep 1
+		done
+		[[ -f $prefix/private/var/db/org.darlinghq.hostcerts.plist ]] || die "boot $boot: no certificate state file"
+		(($(grep -c 'etc/ssl/cert\.pem from ' "$log") >= boot)) || die "boot $boot: the certificate import did not finish"
+		in_prefix shutdown || die "boot $boot: shutdown failed"
+		for _ in $(seq 60); do pgrep -f "[d]arlingserver $prefix" > /dev/null || break; sleep 1; done
+		! pgrep -f "[d]arlingserver $prefix" > /dev/null || die "boot $boot: the server is still running"
+		echo "boot $boot done after $((SECONDS - began)) s"
+	done
+	never_setuid "$prefix"
+	echo ".darling-fsmode: $(cat "$prefix/.darling-fsmode" 2> /dev/null || echo absent)"
+	find "$data/runtimes/$old/opt/darling/libexec/darling" -mindepth 1 -printf '%y\t%P\n' > "$work/from.list"
+	find "$data/runtimes/$new/opt/darling/libexec/darling" -mindepth 1 -printf '%y\t%P\n' > "$work/to.list"
+	find "$prefix" -mindepth 1 -path "$prefix/.darling-launcher" -prune -o -printf '%y\t%P\n' > "$work/upper.list"
+	echo "upper layer, $(wc -l < "$work/upper.list") entries. Not directories, and directories where a nightly has something else."
+	echo "type in the prefix, in $old, in $new (- is not shipped), path:"
+	awk -F'\t' 'FILENAME == ARGV[1] { from[$2] = $1; next }
+		FILENAME == ARGV[2] { to[$2] = $1; next }
+		{ f = $2 in from ? from[$2] : "-"; t = $2 in to ? to[$2] : "-" }
+		$1 != "d" || (f != "-" && f != "d") || (t != "-" && t != "d") { print $1 "\t" f "\t" t "\t" $2 }' \
+		"$work/from.list" "$work/to.list" "$work/upper.list" | LC_ALL=C sort -t "$(printf '\t')" -k4 |
+		sed "s/\b$(id -un)\b/<login>/g"
+	result=$("$launcher" prefix plan "$prefix" --to "$new" --json) || die "prefix plan: $result"
+	jq -c '.data | .summary, .blocking[]' <<< "$result" | sed "s/\b$(id -un)\b/<login>/g"
+	jq -e '.data.opaque_markers_known and .data.summary.blocking == 0' <<< "$result" > /dev/null ||
+		die "the plan from $old to $new is blocked after two starts and no app"
+	du -sh "$prefix"
+	proved "no blocking entry from $old to $new after two starts and no app, in $((SECONDS - began)) s"
+}
+
 tamper() {
 	local launcher=$1 prefix=$work/use-prefix file=usr/bin/sw_vers path result rc=0 byte id state
 	path=$(root)/libexec/darling/$file
@@ -137,6 +193,7 @@ case ${1:-} in
 install) install_newest "$2" ;;
 boot) boot ;;
 programs) programs ;;
+upper) upper "$2" ;;
 tamper) tamper "$2" ;;
 *) die "unknown command: ${1:-}" ;;
 esac
