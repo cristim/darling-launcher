@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -246,7 +246,7 @@
+     }
+     // Held over the reads and writes below only, so that no start overwrites what another wrote in between. The Python
+     // tools take it too. Always after .archive.lock.
+-    const QString lockPath = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
++    const QString lockPath = qEnvironmentVariable("DARLING_LAUNCHER_DATA_DIR", LauncherDiscovery::dataRoot()) + "/prefix-records/.lock";
+     SafeFs::Fd records;
+     if (QDir().mkpath(QFileInfo(lockPath).absolutePath()))
+         records.fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);

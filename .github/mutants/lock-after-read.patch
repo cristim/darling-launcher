@@ -1,0 +1,32 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -246,14 +246,6 @@
+     }
+     // Held over the reads and writes below only, so that no start overwrites what another wrote in between. The Python
+     // tools take it too. Always after .archive.lock.
+-    const QString lockPath = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
+-    SafeFs::Fd records;
+-    if (QDir().mkpath(QFileInfo(lockPath).absolutePath()))
+-        records.fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+-    if (records.fd < 0 || ::flock(records.fd, LOCK_EX) != 0) {
+-        if (error) *error = "Cannot record which Darling runtime starts this prefix: cannot lock " + lockPath;
+-        return false;
+-    }
+     const QString path = recordPath(prefix);
+     // The Python tools may keep a record of this prefix in their own data folder.
+     QStringList paths{path};
+@@ -275,6 +267,14 @@
+         if (exists && !allowsNeverSetuid(found)) setuid = true;
+         held << found;
+     }
++    const QString lockPath = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
++    SafeFs::Fd records;
++    if (QDir().mkpath(QFileInfo(lockPath).absolutePath()))
++        records.fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (records.fd < 0 || ::flock(records.fd, LOCK_EX) != 0) {
++        if (error) *error = "Cannot record which Darling runtime starts this prefix: cannot lock " + lockPath;
++        return false;
++    }
+     // What else the record holds stays; runtime_manifest goes with the runtime.
+     QJsonObject record = held.first();
+     if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
