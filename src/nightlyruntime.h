@@ -37,6 +37,9 @@ QJsonObject record(const QString &prefix);
 bool hasRecord(const QString &prefix);
 // The manifest digest in the receipt of <nightly>; empty for one installed before there were manifests, or not installed.
 bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error);
+// Puts into *programs, by name, the sha256 of everything directly in the host programs' folder of the nightly in
+// <runtimeDir>; empty for what is not a regular file.
+bool hashPrograms(const QString &runtimeDir, QJsonObject *programs, QString *error, const std::atomic<bool> *cancel = nullptr);
 // The launcher recorded as the last to start <prefix>, or empty.
 QString recordedLauncher(const QString &prefix);
 // Saves the runtime and prefix the launcher uses from now on. False when the settings cannot be written.
@@ -46,10 +49,10 @@ bool saveSelection(const QString &launcher, const QString &installRoot, const QS
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error);
 
 // Why the files of the nightly behind <launcher> are not those that were installed, with the way out, or empty (also
-// for another runtime, and for a nightly installed before there were manifests, which the log says). Takes a moment,
+// for another runtime, and for what a nightly installed by an older launcher cannot be compared with, which the log says). Takes a moment,
 // and much longer when every file has to be hashed again: keep it off a GUI thread.
 QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel = nullptr);
-// Checks the files of a nightly against its install manifest, then runs `darling status --json` with <env>; returns
+// Checks the files of a nightly against its install manifest and receipt, then runs `darling status --json` with <env>; returns
 // what would stop the nightly, or empty. Empty for other runtimes.
 QString preflight(const QString &launcher, const QProcessEnvironment &env, int timeoutMs = 10000, const std::atomic<bool> *cancel = nullptr);
 // What every start of a prefix does first: take <gate>, preflight, then prefixUpdate once more and recordRuntime. The caller keeps <gate> until

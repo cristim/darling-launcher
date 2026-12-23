@@ -365,5 +365,59 @@ class ChangesTest(Fixture):
             self.check(lambda: True)
 
 
+class Programs(Fixture):
+    """The cases tests/nightlyinstall_test.cpp runs too."""
+
+    def test_a_changed_program_is_not_started(self):
+        cases = json.loads((HERE.parent / "nightly_program_cases.json").read_text())
+        self.assertTrue(cases)
+        for case in cases:
+            with self.subTest(case["name"]):
+                shutil.rmtree(self.root)
+                os.makedirs(self.tree)
+                build(self.tree)
+                folder = Path(self.root, "opt/darling/bin")
+                folder.mkdir()
+                for name in ("darling", "darlingserver", "tool"):
+                    (folder / name).write_text(name)
+                manifest_fixture.record(self.data, NAME)
+                receipt = json.loads(self.receipt.read_text())
+                receipt["programs"] = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in folder.iterdir()}
+                self.act(folder, case)
+                if "programs" in case:
+                    receipt["programs"] = case["programs"]
+                if case.get("drop_programs"):
+                    del receipt["programs"]
+                self.receipt.write_text(json.dumps(receipt))
+                if case["expect"]:
+                    with self.assertRaises(nightly.Refused) as refused:
+                        self.check()
+                    self.assertIn(case["expect"], str(refused.exception))
+                else:
+                    self.assertEqual(self.check(), "checked")
+
+    def act(self, folder, case):
+        action = case.get("do")
+        if not action:
+            return
+        path = folder / case["file"]
+        if action == "change":
+            before, content = path.stat(), bytearray(path.read_bytes())
+            content[-1] ^= 1
+            path.write_bytes(content)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        elif action == "add":
+            path.write_text("new")
+        elif action == "add-folder":
+            path.mkdir()
+            (path / "inside").write_text("new")
+        elif action == "remove":
+            path.unlink()
+        else:
+            self.assertEqual(action, "link")
+            path.rename(Path(self.data, "aside"))
+            path.symlink_to(Path(self.data, "aside"))
+
+
 if __name__ == "__main__":
     unittest.main()

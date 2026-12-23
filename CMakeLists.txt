@@ -194,6 +194,7 @@ target_compile_definitions(launcher-prefix-tests PRIVATE TEST_SOURCE_DIR="${CMAK
 add_test(NAME launcher-prefix-tests COMMAND launcher-prefix-tests -nocrashhandler)
 add_executable(launcher-nightly-install-tests tests/nightlyinstall_test.cpp)
 target_link_libraries(launcher-nightly-install-tests PRIVATE launcher_core Qt6::Test)
+target_compile_definitions(launcher-nightly-install-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME launcher-nightly-install-tests COMMAND launcher-nightly-install-tests -nocrashhandler)
 add_executable(launcher-gui-tests tests/gui_test.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp)
 target_link_libraries(launcher-gui-tests PRIVATE launcher_core Qt6::Widgets Qt6::Concurrent Qt6::Test)

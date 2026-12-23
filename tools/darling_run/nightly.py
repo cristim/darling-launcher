@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 import tempfile
+from urllib.parse import quote
 
 from . import manifest
 
@@ -78,13 +79,13 @@ def check(dirs, launcher):
                       "without running it. Use a nightly dated 2026-12-18 or later.")
 
 
-def manifest_digest(data, nightly):
-    """The manifest digest in the receipt of nightly; empty for one installed before there were manifests."""
+def read_receipt(data, nightly):
+    """The receipt of nightly; empty when it has none."""
     try:
         with manifest.open_regular(os.path.join(data, "runtimes", nightly, "nightly-receipt.json")) as handle:
             content = handle.read((1 << 20) + 1)
     except FileNotFoundError:
-        return ""
+        return {}
     except OSError as error:
         raise Refused(f"nightly-receipt.json cannot be read: {error.strerror}")
     try:
@@ -93,13 +94,45 @@ def manifest_digest(data, nightly):
         receipt = None
     if not isinstance(receipt, dict):
         raise Refused("nightly-receipt.json is damaged")
-    digest = receipt.get("manifest_sha256")
+    return receipt
+
+
+def manifest_digest(data, nightly):
+    """The manifest digest in the receipt of nightly; empty for one installed before there were manifests."""
+    digest = read_receipt(data, nightly).get("manifest_sha256")
     return digest if isinstance(digest, str) else ""
 
 
+def _hashes_by_name(programs):
+    return isinstance(programs, dict) and all(isinstance(value, str) and re.fullmatch("[0-9a-f]{64}", value)
+                                              for value in programs.values())
+
+
+def program_changes(folder, recorded, stop=lambda: False):
+    """The first difference, by name, between the programs the receipt lists and those in folder, or why that cannot be
+    told, else empty. As programChanges does."""
+    walk = manifest._Walk(lambda entry: True, stop)
+    try:
+        # A sha256 only for a regular file. What lies deeper is left alone: its folder already differs.
+        found = {os.fsdecode(entry.path): entry.sha256 for entry in walk.tree(folder) if b"/" not in entry.path}
+    except (manifest.Damaged, OSError) as error:
+        return f"the files cannot be checked: {error}"
+    if stop():
+        return "the files cannot be checked: Cancelled"
+    if walk.problems:
+        where, reason = walk.problems[0]
+        return f"the files cannot be checked: {where.decode('utf-8', 'replace')}: {reason}"
+    for name in sorted(recorded.keys() | found.keys()):
+        if recorded.get(name) != found.get(name):
+            how = "added" if name not in recorded else "removed" if name not in found else "changed"
+            return f"opt/darling/bin/{quote(name.encode('utf-8', 'replace')[:300], safe='/ +')} was {how}"
+    return ""
+
+
 def check_files(dirs, launcher, stop=lambda: False):
-    """Compares a nightly's files with its manifest before a start, as changedFiles does. None for another runtime, else
-    "checked" or "no_manifest"; raises Refused when they differ, cannot be told, or stop() ended the comparison."""
+    """Compares a nightly's files with its manifest and receipt before a start, as changedFiles does. None for another
+    runtime, else "checked" or "no_manifest"; raises Refused when they differ, cannot be told, or stop() ended the
+    comparison."""
     nightly, data = locate(dirs, launcher)
     if not nightly:
         return None
@@ -108,16 +141,21 @@ def check_files(dirs, launcher, stop=lambda: False):
     way_out = (f"move {runtimes}/{nightly} out of {runtimes} and install {nightly} again. "
                "Your prefix and its record stay valid.")
     try:
+        receipt = read_receipt(data, nightly)
+        if "programs" in receipt and not _hashes_by_name(receipt["programs"]):
+            raise Refused("nightly-receipt.json is damaged")
         digest = manifest_digest(data, nightly)
     except Refused as error:
         raise Refused(f"{refused} cannot be checked: {error}. To go on, {way_out}")
-    if not digest:
-        return "no_manifest"
-    difference = manifest.changes(os.path.join(runtimes, nightly, "opt/darling/libexec/darling"),
-                                  os.path.join(runtimes, nightly + ".manifest"), digest, stop)
+    difference = ""
+    if digest:
+        difference = manifest.changes(os.path.join(runtimes, nightly, "opt/darling/libexec/darling"),
+                                      os.path.join(runtimes, nightly + ".manifest"), digest, stop)
+    if not difference and "programs" in receipt:
+        difference = program_changes(os.path.join(runtimes, nightly, "opt/darling/bin"), receipt["programs"], stop)
     if difference:
         raise Refused(f"{refused} are not those that were installed: {difference}. Undo the change, or {way_out}")
-    return "checked"
+    return "checked" if digest else "no_manifest"
 
 
 def _record_path(data, prefix):

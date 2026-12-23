@@ -181,7 +181,7 @@ The install is identified by the path and SHA-256 of its `bin/darling`, and for 
 `version` (its id) and `commit` of its receipt. The run never asks the binary: anything but `status` sets up or
 changes `DPREFIX`, or `~/.darling` without one, and older builds do not know `status`.
 
-A nightly's files under `libexec/darling` are compared with the manifest recorded at its installation before each
+A nightly's files under `libexec/darling` and `bin` are compared with what was recorded at its installation before each
 guest session, and nothing of the nightly is run before the first comparison. `install.runtime_files` is `checked`, or
 `no_manifest` for a nightly installed before there were manifests, `changed` after a session was refused, and
 `not_checked` when the run ended before any comparison was made. It is absent for an install that is no nightly. When

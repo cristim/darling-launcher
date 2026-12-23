@@ -112,6 +112,8 @@ private slots:
         QCOMPARE(receipt.value("unpacked_bytes").toInteger(), qint64(10));
         QCOMPARE(receipt.value("archives").toArray().size(), 2);
         QCOMPARE(receipt.value("signed"), QJsonValue(false));
+        QCOMPARE(receipt.value("programs").toObject(),
+                 (QJsonObject{{"darling", QString::fromLatin1(QCryptographicHash::hash("host", QCryptographicHash::Sha256).toHex())}}));
         // every entry of the guest tree, and the receipt names exactly this file
         QByteArray all;
         QStringList listed;
@@ -364,6 +366,58 @@ private slots:
         QVERIFY(log.open(QIODevice::ReadOnly));
         const QByteArray lines = log.readAll();
         QVERIFY2(lines.contains("ms, 0 hashed again") && lines.contains("ms, 1 hashed again: private/etc/hosts was changed"), lines.constData());
+    }
+    // The cases tests/darling_run/test_manifest.py runs too: what is done to bin/ of an installed nightly, or to its receipt.
+    void aChangedProgramIsNotStarted_data() {
+        QTest::addColumn<QJsonObject>("how");
+        QFile file(QStringLiteral(TEST_SOURCE_DIR) + "/tests/nightly_program_cases.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonArray cases = QJsonDocument::fromJson(file.readAll()).array();
+        QVERIFY(!cases.isEmpty());
+        for (const QJsonValue &one : cases) QTest::newRow(qPrintable(one["name"].toString())) << one.toObject();
+    }
+    void aChangedProgramIsNotStarted() {
+        QFETCH(QJsonObject, how);
+        Fixture f;
+        const QByteArray previous = qgetenv("HOME");
+        qputenv("HOME", f.root.toUtf8());
+        const auto restore = qScopeGuard([&] { qputenv("HOME", previous); });
+        f.request.dataRoot = LauncherDiscovery::dataRoot();
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darling", fakeDarling("exit 0"), true));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/darlingserver", "#!/bin/sh\n", true));
+        QVERIFY(writeFile(f.hostTree + "/opt/darling/bin/tool", "tool", true));
+        f.pack();
+        const auto result = f.install();
+        QCOMPARE(result.error, QString());
+        const QString launcher = NightlyRuntime::launcherPath(result.runtime), bin = result.runtime + "/opt/darling/bin/";
+        const QString action = how["do"].toString(), name = how["file"].toString();
+        if (action == "change") {
+            const QDateTime before = QFileInfo(bin + name).lastModified();
+            QFile file(bin + name);
+            QVERIFY(file.open(QIODevice::ReadWrite));
+            QByteArray content = file.readAll();
+            content.back() = content.back() ^ 1;
+            QVERIFY(file.seek(0) && file.write(content) == content.size() && file.flush()
+                    && file.setFileTime(before, QFileDevice::FileModificationTime));
+        }
+        if (action == "add") QVERIFY(writeFile(bin + name, "new"));
+        if (action == "add-folder") QVERIFY(writeFile(bin + name + "/inside", "new"));
+        if (action == "remove") QVERIFY(QFile::remove(bin + name));
+        // The same content, reached through a link.
+        if (action == "link") QVERIFY(QFile::rename(bin + name, f.root + "/aside") && QFile::link(f.root + "/aside", bin + name));
+        QFile file(result.runtime + "/nightly-receipt.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QJsonObject receipt = QJsonDocument::fromJson(file.readAll()).object();
+        file.close();
+        if (how.contains("programs")) receipt.insert("programs", how["programs"]);
+        if (how["drop_programs"].toBool()) receipt.remove("programs");
+        QVERIFY(writeFile(result.runtime + "/nightly-receipt.json", QJsonDocument(receipt).toJson()));
+        QFile::remove(LauncherLog::path());
+        const QString problem = NightlyRuntime::changedFiles(launcher), expected = how["expect"].toString();
+        if (expected.isEmpty()) QCOMPARE(problem, QString());
+        else QVERIFY2(problem.contains("Nothing was started") && problem.contains(expected), qPrintable(problem));
+        QFile log(LauncherLog::path());
+        QCOMPARE(log.open(QIODevice::ReadOnly) && log.readAll().contains("without hashes of its programs"), how["drop_programs"].toBool());
     }
     void unsafeContentIsRefused() {
         // tar lists the folder alias itself, so the link collides with it; prefix_test covers writes through a link.

@@ -76,13 +76,14 @@
 
 ## Installed nightlies (src/nightlyruntime.cpp, src/manifest.cpp)
 
-- Before a start the launcher compares a nightly's `opt/darling/libexec/darling` with its manifest. Of `bin/darling`
-  and `bin/darlingserver` it checks only that they exist, are executable and not setuid, so changed content is not
-  noticed.
+- Before a start the launcher compares a nightly's `opt/darling/libexec/darling` with its manifest, and the files in
+  `opt/darling/bin` with the hashes in its receipt. `lib/binfmt.d` and `share/` are not compared. The receipt lies
+  beside what it describes, so this finds damage and mistakes, not an attacker.
 - The run engine compares the files before each guest session, not between the apps of a shared one, so a change made
   by an app is not seen until the next session.
 - A cancel is noticed while the files are compared, not while the manifest itself is read.
-- A nightly installed before the manifest existed has none, so changes to its files are not noticed.
+- A nightly installed before the manifest or the program hashes existed lacks them, so changes to those files are not
+  noticed.
 - The mode of that top folder itself is not recorded, so a change to it is not noticed.
 - Quitting during the `darling status` call before a start can take over 10 seconds: that call is not cancelled.
 

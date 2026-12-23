@@ -37,7 +37,7 @@ when the settings name a runtime root, `DARLING_INSTALL_PREFIX` for `darling` ch
 `DARLING_ROOTLESS=1`, and `launch_app` refuses with `prefix_needs_update` to start an initialized prefix that another runtime started, when either of the two is a nightly.
 
 Before anything of a nightly is run, `launch_app` compares its `opt/darling/libexec/darling` with the file manifest
-recorded at its installation, as the launcher window does, and starts and records nothing when something differs or
+and its `opt/darling/bin` with the hashes recorded at its installation, as the launcher window does, and starts and records nothing when something differs or
 the comparison cannot be made. The message names the first difference and the way out. The result says
 `runtime_files`: `checked`, or `no_manifest` for a nightly installed before there were manifests.
 

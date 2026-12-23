@@ -1,0 +1,14 @@
+[
+  {"name": "untouched", "expect": ""},
+  {"name": "one byte, size and time kept", "do": "change", "file": "darlingserver", "expect": "opt/darling/bin/darlingserver was changed"},
+  {"name": "file added", "do": "add", "file": "extra", "expect": "opt/darling/bin/extra was added"},
+  {"name": "hidden file added", "do": "add", "file": ".extra", "expect": "opt/darling/bin/.extra was added"},
+  {"name": "folder added", "do": "add-folder", "file": "sub", "expect": "opt/darling/bin/sub was added"},
+  {"name": "file removed", "do": "remove", "file": "tool", "expect": "opt/darling/bin/tool was removed"},
+  {"name": "replaced by a link", "do": "link", "file": "tool", "expect": "opt/darling/bin/tool was changed"},
+  {"name": "programs is a list", "programs": [], "expect": "nightly-receipt.json is damaged"},
+  {"name": "programs is null", "programs": null, "expect": "nightly-receipt.json is damaged"},
+  {"name": "a hash is a number", "programs": {"darling": 1}, "expect": "nightly-receipt.json is damaged"},
+  {"name": "a hash is too short", "programs": {"darling": "abc"}, "expect": "nightly-receipt.json is damaged"},
+  {"name": "receipt of an older launcher", "drop_programs": true, "do": "change", "file": "darlingserver", "expect": ""}
+]

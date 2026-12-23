@@ -33,6 +33,40 @@ QString recordPath(const QString &prefix) {
     const QByteArray key = (real.isEmpty() ? QDir::cleanPath(prefix) : real).toUtf8();
     return LauncherDiscovery::dataRoot() + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
 }
+// Empty *receipt when the nightly has none, or is not installed.
+bool readReceipt(const QString &nightly, QJsonObject *receipt, QString *error) {
+    QByteArray data;
+    bool exists = false;
+    if (!SafeFs::readFile(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly, "nightly-receipt.json", 1 << 20, &data, &exists, error)) return false;
+    const QJsonDocument json = QJsonDocument::fromJson(data);
+    if (exists && !json.isObject()) {
+        *error = "nightly-receipt.json is damaged";
+        return false;
+    }
+    *receipt = json.object();
+    return true;
+}
+bool hashesByName(const QJsonValue &programs) {
+    static const QRegularExpression sha256(QStringLiteral(R"(\A[0-9a-f]{64}\z)"));
+    const QJsonObject byName = programs.toObject();
+    for (const QJsonValue &value : byName)
+        if (!sha256.match(value.toString()).hasMatch()) return false;
+    return programs.isObject();
+}
+// The first difference, by name, between the programs the receipt lists and those there are, or why that cannot be told.
+QString programChanges(const QString &runtimeDir, const QJsonObject &recorded, const std::atomic<bool> *cancel) {
+    QJsonObject found;
+    QString error;
+    if (!NightlyRuntime::hashPrograms(runtimeDir, &found, &error, cancel)) return "the files cannot be checked: " + error;
+    QStringList names = recorded.keys() + found.keys();
+    names.sort();
+    for (const QString &name : std::as_const(names)) {
+        if (recorded.value(name) == found.value(name)) continue;
+        return "opt/darling/bin/" + QString::fromLatin1(name.toUtf8().left(300).toPercentEncoding("/ +"))
+               + (!recorded.contains(name) ? " was added" : !found.contains(name) ? " was removed" : " was changed");
+    }
+    return {};
+}
 }
 
 namespace NightlyRuntime {
@@ -94,16 +128,22 @@ QString recordedLauncher(const QString &prefix) { return record(prefix).value("l
 bool hasRecord(const QString &prefix) { return QFileInfo::exists(recordPath(prefix)); }
 
 bool manifestDigest(const QString &nightly, QByteArray *sha256, QString *error) {
-    QByteArray data;
-    bool exists = false;
-    if (!SafeFs::readFile(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly, "nightly-receipt.json", 1 << 20, &data, &exists, error)) return false;
-    const QJsonDocument receipt = QJsonDocument::fromJson(data);
-    if (exists && !receipt.isObject()) {
-        *error = "nightly-receipt.json is damaged";
-        return false;
-    }
-    *sha256 = receipt.object().value("manifest_sha256").toString().toLatin1();
+    QJsonObject receipt;
+    if (!readReceipt(nightly, &receipt, error)) return false;
+    *sha256 = receipt.value("manifest_sha256").toString().toLatin1();
     return true;
+}
+
+bool hashPrograms(const QString &runtimeDir, QJsonObject *programs, QString *error, const std::atomic<bool> *cancel) {
+    Manifest::ScanOptions options;
+    options.cancel = cancel;
+    options.skip = [](const QByteArray &path) { return path.contains('/'); };
+    QVector<Manifest::Problem> problems;
+    const auto take = [&](const Manifest::Entry &e) {
+        programs->insert(QString::fromUtf8(e.path), QString::fromLatin1(e.sha256));
+        return true;
+    };
+    return Manifest::scan(installRoot(runtimeDir) + "/bin", options, take, &problems, error);
 }
 
 PrefixUpdate prefixUpdate(const QString &launcher, const QString &prefix) {
@@ -166,21 +206,29 @@ QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel) {
     const QString nightly = id(launcher);
     if (nightly.isEmpty()) return {};
     const QString runtimes = LauncherDiscovery::dataRoot() + "/runtimes";
-    QByteArray sha256;
+    QJsonObject receipt;
     QString error;
     const QString refused = "Nothing was started: the files of the Darling nightly " + nightly;
     // Nothing of a changed nightly can be undone or removed while a prefix records it, but a new install can replace it.
     const QString wayOut = "move " + runtimes + "/" + nightly + " out of " + runtimes + " and install " + nightly
                            + " again. Your prefix and its record stay valid.";
-    if (!manifestDigest(nightly, &sha256, &error)) return refused + " cannot be checked: " + error + ". To go on, " + wayOut;
-    if (sha256.isEmpty()) {
+    const bool read = readReceipt(nightly, &receipt, &error);
+    const QJsonValue programs = receipt.value("programs");
+    if (read && !programs.isUndefined() && !hashesByName(programs)) error = "nightly-receipt.json is damaged";
+    if (!error.isEmpty()) return refused + " cannot be checked: " + error + ". To go on, " + wayOut;
+    const QByteArray sha256 = receipt.value("manifest_sha256").toString().toLatin1();
+    if (sha256.isEmpty())
         LauncherLog::write("runtime", nightly + " was installed without a file manifest, so a change to its files is not detected. Only a new install records one.");
-        return {};
-    }
+    if (programs.isUndefined())
+        LauncherLog::write("runtime", nightly + " was installed without hashes of its programs, so a change to them is not detected. Only a new install records them.");
+    if (sha256.isEmpty() && programs.isUndefined()) return {};
     QElapsedTimer clock;
     clock.start();
     int rehashed = 0;
-    const QString difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed, cancel);
+    QString difference;
+    if (!sha256.isEmpty())
+        difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed, cancel);
+    if (difference.isEmpty() && !programs.isUndefined()) difference = programChanges(runtimes + "/" + nightly, programs.toObject(), cancel);
     LauncherLog::write("runtime", QString("checked the files of %1 in %2 ms, %3 hashed again").arg(nightly).arg(clock.elapsed()).arg(rehashed)
                                       + (difference.isEmpty() ? QString() : ": " + difference));
     if (difference.isEmpty()) return {};
