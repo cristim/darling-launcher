@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -58,7 +58,7 @@
+     QJsonObject found;
+     QString error;
+     if (!NightlyRuntime::hashPrograms(runtimeDir, &found, &error, cancel)) return "the files cannot be checked: " + error;
+-    QStringList names = recorded.keys() + found.keys();
++    QStringList names = recorded.keys();
+     names.sort();
+     for (const QString &name : std::as_const(names)) {
+         if (recorded.value(name) == found.value(name)) continue;

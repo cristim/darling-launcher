@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -137,7 +137,7 @@
+ bool hashPrograms(const QString &runtimeDir, QJsonObject *programs, QString *error, const std::atomic<bool> *cancel) {
+     Manifest::ScanOptions options;
+     options.cancel = cancel;
+-    options.skip = [](const QByteArray &path) { return path.contains('/'); };
++    options.skip = [](const QByteArray &path) { return path != "darling"; };
+     QVector<Manifest::Problem> problems;
+     const auto take = [&](const Manifest::Entry &e) {
+         programs->insert(QString::fromUtf8(e.path), QString::fromLatin1(e.sha256));

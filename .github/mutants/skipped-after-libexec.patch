@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -232,7 +232,7 @@
+     QString difference;
+     if (!sha256.isEmpty())
+         difference = Manifest::changes(runtimes + "/" + nightly + "/opt/darling/libexec/darling", runtimes, nightly + ".manifest", sha256, &rehashed, cancel);
+-    if (difference.isEmpty() && !programs.isUndefined()) difference = programChanges(runtimes + "/" + nightly, programs.toObject(), cancel);
++    if (sha256.isEmpty() && !programs.isUndefined()) difference = programChanges(runtimes + "/" + nightly, programs.toObject(), cancel);
+     LauncherLog::write("runtime", QString("checked the files of %1 in %2 ms, %3 hashed again").arg(nightly).arg(clock.elapsed()).arg(rehashed)
+                                       + (difference.isEmpty() ? QString() : ": " + difference));
+     if (difference.isEmpty()) return {};

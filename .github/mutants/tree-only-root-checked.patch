@@ -1,0 +1,11 @@
+--- a/src/prefixplan.cpp
++++ b/src/prefixplan.cpp
+@@ -213,7 +213,7 @@
+     bool movable = directoryOnly;
+     for (const Entry &e : entries) {
+         // Only what the old runtime shipped: an import that is forgotten since, or the user, also leaves empty folders.
+-        const auto old = from.constFind(e.path);
++        const auto old = from.constFind(entries.first().path);
+         movable = movable && old != from.cend() && S_ISDIR(old->mode) && e.marker("opaque") != Manifest::Marker::Set
+                   && !below(e.path, imports.apps) && !below(e.path, imports.libraries);
+     }

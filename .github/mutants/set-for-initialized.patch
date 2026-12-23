@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -196,7 +196,7 @@
+     // Only a nightly is sure to run rootless, so only a prefix that nightlies alone have run since its start holds no
+     // trusted.overlay.* marker, which the update plan cannot read.
+     if (id(launcher).isEmpty()) record.remove("never_setuid");
+-    else if (!PrefixState::initialized(prefix)) record.insert("never_setuid", true);
++    else record.insert("never_setuid", true);
+     record.insert("prefix", prefix);
+     record.insert("launcher", launcher);
+     QSaveFile file(path);
