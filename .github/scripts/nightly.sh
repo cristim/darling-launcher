@@ -105,13 +105,14 @@ programs() {
 	proved "compiled C program: ${got//$'\n'/; }"
 }
 
-# What two starts leave in a new prefix that no app was run in, listed with the prefix unmounted: paths and types,
+# What three starts leave in a new prefix that no app was run in, listed with the prefix unmounted: paths and types,
 # never contents. Then the update plan from that nightly to the newest one must find nothing in the way.
 upper() {
-	local launcher=$1 old new prefix=$work/upper-prefix bin before result boot began=$SECONDS
+	local launcher=$1 old new prefix=$work/upper-prefix bin result began=$SECONDS
 	new=$(nightly_id)
-	old=$("$launcher" nightly list --json --limit 20 |
-		jq -er --arg new "$new" '[.data.builds[] | select(.complete and (.tooOld | not) and .id < $new)][0].id')
+	result=$("$launcher" nightly list --json --limit 20) || die "nightly list failed: $result"
+	old=$(jq -r --arg new "$new" '[.data.builds[] | select(.complete and (.tooOld | not) and .id < $new)][0].id // empty' <<< "$result")
+	[[ -n $old ]] || { echo "::warning::no usable nightly older than $new: the update plan was not tried"; return; }
 	result=$("$launcher" nightly install "$old" --json) || die "install of $old failed: $result"
 	echo "installed $old in $((SECONDS - began)) s"
 	du -sh "$data/runtimes/$old" "$data/runtimes/$new" "$data"
@@ -120,30 +121,47 @@ upper() {
 	# Without a terminal darling would fall back to a copy of the system files; fail instead.
 	export DARLING_NOOVERLAYFS=0
 	in_prefix() { DPREFIX=$prefix DARLING_ROOTLESS=1 timeout 120 "$bin" "$@"; }
-	# Loads of the system so far: the importer's last line about cert.pem appears once at every load.
-	loads() {
+	# Finished certificate imports: the line about the root store is the last thing the importer writes; after it
+	# it only looks for the System keychain.
+	imports() {
 		local log=
 		[[ ! -d $prefix ]] || log=$(find "$prefix" -name darling-hostcerts.log -type f)
-		[[ -z $log ]] && echo 0 || grep -c 'etc/ssl/cert\.pem from ' "$log" || :
+		[[ -z $log ]] && echo 0 || grep -c 'SystemRootCertificates\.keychain.*certificates' "$log" || :
 	}
-	for boot in 1 2; do
-		before=$(loads)
-		if ((boot == 1)); then
+	importing() { pgrep -f '[d]arling-hostcerts-import' > /dev/null; }
+	cycle() {
+		local before
+		before=$(imports)
+		if (($1 == 1)); then
 			result=$("$launcher" nightly use "$old" --prefix "$prefix" --json) || die "nightly use: $result"
 		else
-			in_prefix shell /usr/bin/true || die "the second boot failed"
+			in_prefix shell /usr/bin/true || die "boot $1 failed"
 		fi
 		for _ in $(seq 180); do
-			(($(loads) > before)) && break
+			(($(imports) > before)) && ! importing && break
 			sleep 1
 		done
-		(($(loads) > before)) || die "boot $boot: the certificate import did not finish"
-		[[ -f $prefix/private/var/db/org.darlinghq.hostcerts.plist ]] || die "boot $boot: no certificate state file"
-		in_prefix shutdown || die "boot $boot: shutdown failed"
+		(($(imports) > before)) && ! importing || die "boot $1: the certificate import did not finish"
+		[[ -f $prefix/Library/Keychains/System.keychain ]] || die "boot $1: no System keychain"
+		in_prefix shutdown || die "boot $1: shutdown failed"
 		for _ in $(seq 60); do pgrep -f "[d]arlingserver $prefix" > /dev/null || break; sleep 1; done
-		! pgrep -f "[d]arlingserver $prefix" > /dev/null || die "boot $boot: the server is still running"
-		echo "boot $boot done after $((SECONDS - began)) s, $(loads) certificate imports so far"
-	done
+		! pgrep -f "[d]arlingserver $prefix" > /dev/null || die "boot $1: the server is still running"
+		echo "boot $1 done after $((SECONDS - began)) s, $(imports) certificate imports so far"
+	}
+	cycle 1
+	cycle 2
+	# A configured version below 11: the next start rewrites SystemVersion.plist and removes the Compat one.
+	cat > "$prefix/Library/Preferences/org.darlinghq.platform.plist" <<-'END'
+		<?xml version="1.0" encoding="UTF-8"?>
+		<plist version="1.0"><dict>
+		<key>OSProductVersion</key><string>10.15.7</string>
+		<key>OSVersion</key><string>19H2</string>
+		<key>OSRelease</key><string>19.6.0</string>
+		</dict></plist>
+	END
+	cycle 3
+	grep -q '10\.15\.7' "$prefix/System/Library/CoreServices/SystemVersion.plist" || die "the configured version was not applied"
+	[[ -c $prefix/System/Library/CoreServices/SystemVersionCompat.plist ]] || die "the Compat file was not removed"
 	never_setuid "$prefix"
 	echo ".darling-fsmode: $(cat "$prefix/.darling-fsmode" 2> /dev/null || echo absent)"
 	find "$data/runtimes/$old/opt/darling/libexec/darling" -mindepth 1 -printf '%y\t%P\n' > "$work/from.list"
@@ -160,9 +178,9 @@ upper() {
 	result=$("$launcher" prefix plan "$prefix" --to "$new" --json) || die "prefix plan: $result"
 	jq -c '.data | .summary, .blocking[]' <<< "$result" | sed "s/\b$(id -un)\b/<login>/g"
 	jq -e '.data.opaque_markers_known and .data.summary.blocking == 0' <<< "$result" > /dev/null ||
-		die "the plan from $old to $new is blocked after two starts and no app"
+		die "the plan from $old to $new is blocked after three starts and no app"
 	du -sh "$prefix"
-	proved "no blocking entry from $old to $new after two starts and no app, in $((SECONDS - began)) s"
+	proved "no blocking entry from $old to $new after three starts and no app, in $((SECONDS - began)) s"
 }
 
 tamper() {

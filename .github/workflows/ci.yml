@@ -116,7 +116,7 @@ jobs:
       run: bash .github/scripts/nightly.sh boot
     - name: A compiled program that exits 0, exits 3 and crashes
       run: bash .github/scripts/nightly.sh programs
-    - name: What two starts leave in a new prefix, and the update plan for it
+    - name: What three starts leave in a new prefix, and the update plan for it
       run: bash .github/scripts/nightly.sh upper "$PWD/launcher/darling-launcher"
     - name: A changed system file stops the start
       run: bash .github/scripts/nightly.sh tamper "$PWD/launcher/darling-launcher"
