@@ -69,7 +69,8 @@ name guest directories such as `/System/Library/Frameworks`), `expect.rc` (the e
 counts, default 0), `expect_loaded`
 (`[{name, path}]` or `[{name, source: "cache"}]`, per app and per arm), `session` (`shared`, the default, or `per_app`) and
 `display` (`{"mode": "headless" | "none", "size": "1280x720", "screenshots": true}`; headless
-needs `sway`, `swaymsg` and `grim`).
+needs `sway`, `swaymsg` and `grim`). An app may also name its own `display` and a `screenshot_on` text (see [X11 apps](#x11-apps)
+and [Screenshots and windows](#screenshots-and-windows)).
 
 An app may carry `env` and `prepend` of its own, so that apps of one session differ. The variables are those of the
 top level and an arm, checked the same way, and the most specific wins: top level, then arm, then app. `null` as a
@@ -200,7 +201,7 @@ Results:
   `passed` needs the wanted verdict and the wanted exit code; `expectation_met` is `null` for
   any status other than `passed` and `unmet`.
 - Per app: exit code, times, `verdict` and `context`, crash, `child_crashes` and `raises`, missing-symbol
-  counts, `loaded`, windows, screenshots, leftover processes, log path (and `stderr` path with `separate_stderr`) and SHA-256. Per arm:
+  counts, `loaded`, `display`, windows, `windows_late`, screenshots, `screenshot_on_seen`, leftover processes, log path (and `stderr` path with `separate_stderr`) and SHA-256. Per arm:
   effective environment in host and guest form, override and policy hashes. Teardown signals
   only processes this run started (the job is a child subreaper, so they stay below it when
   orphaned); a `DPREFIX` or working directory in the slot proves nothing, and such processes are
@@ -242,3 +243,49 @@ most 200 characters and is stopped after 5 s. `run_apps_status` returns as many 
 (follow `next_offset`) and shortens long strings and lists; the run directory has everything.
 The MCP server is not installed by CMake: register the checkout's `tools/launcher-mcp.py`,
 which needs `tools/darling_run/` beside it.
+
+## X11 apps
+
+An app with `"display": "x11"` runs on Darling's X11 backend; `"wayland"` is the default. It needs `display.mode`
+`headless`, and also `Xvfb`, `xwininfo`, `xprop` and `import` (ImageMagick): a missing one fails the run before any
+guest starts. A private Xvfb of `display.size` is started for a session that has such an app to run, on the first
+free display from `:200`, beside sway, so one session may mix both. The app gets `DARLING_APPKIT_BACKEND=x11`,
+`DISPLAY` and `XAUTHORITY`, and neither `WAYLAND_DISPLAY` nor `XDG_RUNTIME_DIR`. An `env` that sets
+`DARLING_APPKIT_BACKEND` to something else than the app's `display` is refused while the display is headless.
+
+The server accepts only clients that hold its cookie: a fresh one for each server, in a file that only you can read
+and that is removed with the server. A job that is killed outright leaves its Xvfb running; its display number is
+then skipped.
+
+No window manager runs on that server, so `windows` and `first_window` list the viewable children of the root window
+that are larger than 1x1, menus included, with `_NET_WM_NAME`, or without it `WM_NAME`, as `title` and the class of
+`WM_CLASS` as `app_id`. One look at the server has 5 s: over that, or when one query fails (an app that grabs the
+server does that), the look reports nothing and takes no screenshot; the next one tries again. A look asks at most
+256 windows, those not asked before first. X
+gives a later app the window ids of an earlier one; the window list is polled between apps for that reason, but an
+app that opens a window with a reused id between two polls (0.5 s or less) is missed. A window opened while no app
+runs (by a process an earlier app left behind) belongs to no later app; one it opens while another app runs, or so
+shortly before the next app that no poll fell between, is counted as that next app's.
+
+```json
+{"slot": "/home/me/work/prefixes/lane/slot", "install": "/home/me/darling-installs/current",
+ "apps": [{"id": "menus", "exe": "/home/me/mnt/Menus", "bound_s": 60, "display": "x11",
+           "screenshot_on": "menu is open"}]}
+```
+
+## Screenshots and windows
+
+Each app may get three screenshots: `first` when its first window appears, `late` 5 s before its `bound_s` if it is
+still running, and `marker` the first time its log (or its separate stderr) contains the app's `screenshot_on`, a
+text of 1 to 200 characters on one line, which needs `display.screenshots`. The log is looked at once per poll, so
+the screenshot comes up to 0.5 s after the text, and later still when the app buffers its output.
+`windows` and `windows_late` hold at most 64 entries. `failed_looks` counts the looks at the display that failed
+while the app ran (normally 0, `null` with `display.mode` `none`): when it is not 0, a missing window or screenshot
+may be the display's doing and not the app's.
+A screenshot has 5 s; one that failed is tried again at the next poll while the app runs, 3 times in all, so a `null`
+screenshot can also mean that all tries failed, or that the app ended before a try succeeded.
+`screenshot_on_seen` says whether the text is in the log after the app ended: `true` with a `null` `marker` means it
+was said but no screenshot could be taken, or too late for one. At most 64 MiB of each of the two files are read for it;
+when the text is not found by then, `screenshot_on_seen` is `null` (not known). `windows_late` lists all windows open when the `late`
+screenshot was due, those of earlier apps too; it is `null` when the app had ended by then or the query failed. Each
+app's result also names its `display`, `null` with `display.mode` `none`.

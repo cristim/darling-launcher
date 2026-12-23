@@ -153,7 +153,7 @@ def _prepend(value, label, config):
 def _app(value, label, config, dprefix, taken):
     fields.mapping(value, label, ("id", "exe", "args", "bound_s", "expect", "expect_loaded", "separate_stderr",
                            "fail_on_child_crash", "sha256", "env", "prepend",
-                           "files"),
+                           "files", "display", "screenshot_on"),
                    ("id", "exe", "bound_s"))
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
@@ -174,7 +174,10 @@ def _app(value, label, config, dprefix, taken):
             own["invalid_reason"] = invalid
     if "files" in value:
         own["files"] = _files(value["files"], f"{label}.files", file_roots(config, dprefix))
+    if "screenshot_on" in value:
+        own["screenshot_on"] = fields.text(value["screenshot_on"], f"{label}.screenshot_on", high=200)
     return {**own, "id": fields.name(value["id"], f"{label}.id", taken), "exe": exe, "sha256": sha256,
+            "display": fields.choice(value.get("display", "wayland"), f"{label}.display", ("wayland", "x11")),
             "args": [fields.text(a, f"{label}.args", low=0) for a in fields.items(value.get("args", []), f"{label}.args", MAX_ARGS)],
             "bound_s": fields.number(value["bound_s"], f"{label}.bound_s", 10, 3600),
             "separate_stderr": fields.flag(value.get("separate_stderr", False), f"{label}.separate_stderr"),
@@ -210,6 +213,21 @@ def _display(value):
     if screenshots and mode == "none":
         raise RequestError("display.screenshots needs display.mode headless")
     return {"mode": mode, "size": size, "screenshots": screenshots}
+
+
+def _check_displays(apps, arms, display):
+    headless = display["mode"] == "headless"
+    for app in apps:
+        if app["display"] == "x11" and not headless:
+            raise RequestError(f"app {app['id']}: display x11 needs display.mode headless")
+        if "screenshot_on" in app and not display["screenshots"]:
+            raise RequestError(f"app {app['id']}: screenshot_on needs display.screenshots")
+        for arm in arms if headless else ():
+            # The display sets it, so a different value in env would be overridden without a word.
+            backend = {**arm["env"], **app.get("env", {})}.get("DARLING_APPKIT_BACKEND")
+            if backend is not None and backend != app["display"]:
+                raise RequestError(f"app {app['id']} in arm {arm['name']}: env DARLING_APPKIT_BACKEND is {backend!r} "
+                                   f"but its display is {app['display']!r}")
 
 
 def validate(raw, config):
@@ -257,7 +275,9 @@ def validate(raw, config):
     if bounds > config.max_run_s:
         raise RequestError(f"the bounds add up to {bounds} s ({len(arms)} arm(s) x apps), over limits.max_run_s "
                            f"{config.max_run_s}: split the apps or arms into several runs, or lower bound_s")
+    display = _display(raw.get("display", {}))
+    _check_displays(apps, arms, display)
     return {"slot": slot, "dprefix": dprefix, "install": install, "apps": apps, "arms": arms, "mode": mode,
             "max_wait_s": fields.number(raw.get("max_wait_s", 7200), "max_wait_s", 1, 86400),
             "collect_missing": fields.flag(raw.get("collect_missing", False), "collect_missing"),
-            "display": _display(raw.get("display", {}))}
+            "display": display}

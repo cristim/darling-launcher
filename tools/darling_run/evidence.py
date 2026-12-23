@@ -1,4 +1,5 @@
 """Read what a guest run left behind. Everything the guest wrote is untrusted."""
+import errno
 import hashlib
 import os
 import re
@@ -114,9 +115,10 @@ def _raw_lines(path, limit=MAX_LOG):
 def sha256_file(path):
     """For host files (exe, overrides, policy); symlinks are followed."""
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):  # before fdopen, which names a directory by its descriptor only
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
     with os.fdopen(fd, "rb") as f:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(f"not a regular file: {path}")
         digest = hashlib.sha256()
         for chunk in iter(lambda: f.read(1 << 20), b""):
             digest.update(chunk)

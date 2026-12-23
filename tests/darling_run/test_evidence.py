@@ -217,8 +217,10 @@ class EvidenceTest(unittest.TestCase):
             with self.assertRaises(OSError):
                 evidence.read_lines(self.dir / bad)
         self.assertEqual(evidence.sha256_file(self.dir / "link"), hashlib.sha256(path.read_bytes()).hexdigest())
-        with self.assertRaises(OSError):
-            evidence.sha256_file(self.dir / "fifo")
+        for bad in ("fifo", "."):
+            with self.assertRaises(OSError) as raised:
+                evidence.sha256_file(self.dir / bad)
+            self.assertEqual((raised.exception.filename, raised.exception.strerror), (str(self.dir / bad), "not a regular file"))
 
 
 if __name__ == "__main__":

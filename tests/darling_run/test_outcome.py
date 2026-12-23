@@ -3,10 +3,12 @@
 from pathlib import Path
 import sys
 import tempfile
+import types
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from darling_run import outcome, spec  # noqa: E402
+from darling_run import display, outcome, spec  # noqa: E402
 
 CRASH = "=== darling crash report v1 ===\nsignal: SIGSEGV (11)\n=== end darling crash report ===\n"
 
@@ -23,10 +25,26 @@ class OutcomeTest(unittest.TestCase):
                "expect_loaded": {"a": list(loaded)},
                "prepend": {"framework": [], "library": [], "insert": ["/x"] if prepend else []}}
         record = spec.AppRecord(start=1, end=2, rc=rc, noexec=noexec)
-        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False, "sha256": None}, record, str(self.dir), None, False)
+        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False, "sha256": None, "display": "wayland"}, record, str(self.dir), None, False)
 
     def check(self, result, status, met):
         self.assertEqual((result["status"], result["expectation_met"]), (status, met), result)
+
+    def test_the_last_read_of_a_log_goes_on_with_the_watchs_read_limit(self):
+        log = self.dir / "log"
+        log.write_text("x" * 40)
+        with mock.patch.object(display, "MAX_READ", 16):
+            reader = display.LogText(str(log), "now")
+            reader.look()
+            log.write_text("now")  # a fresh reader would find it
+            watch = types.SimpleNamespace(logs=[reader], marker_seen=False, first_window=None, windows=[],
+                                          windows_late=None, screenshots={}, failed_looks=3)
+            app = {"id": "a", "exe": str(log), "separate_stderr": False, "sha256": None, "display": "x11",
+                   "screenshot_on": "now"}
+            arm = {"expect": {}, "expect_loaded": {"a": []}, "prepend": {"framework": [], "library": [], "insert": []}}
+            record = spec.AppRecord(start=1, end=2, rc=0)
+            result = outcome.app_result(arm, app, record, str(self.dir), watch, False)
+        self.assertEqual((result["screenshot_on_seen"], result["failed_looks"]), (None, 3))
 
     def test_a_marker_followed_by_a_bad_exit_is_not_a_pass(self):
         self.check(self.result("RESULT PASS\n"), "passed", True)

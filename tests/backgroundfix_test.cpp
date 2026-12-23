@@ -470,6 +470,8 @@ private slots:
     }
 
     void aSecondSearchDoesNotSwallowTheConfirmedFix() {
+        // The terminal way is offered only where this exists.
+        QVERIFY(put(base + "/bin/xdg-terminal-exec", "#!/bin/sh\n", true));
         QVERIFY(put(base + "/bin/gh", "#!/bin/sh\n[ \"$1\" = search ] && { /usr/bin/sleep 3; echo '[]'; }\nexit 0\n", true));
         TroubleshootingDialog dialog(QJsonObject{{"app", "Fixture"}, {"missingSymbol", "_FixtureSymbol"}});
         QTRY_VERIFY(dialog.property("authenticated").isValid()); // its answer also writes the status line

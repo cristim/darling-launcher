@@ -3,7 +3,7 @@
 import dataclasses
 import os
 
-from . import evidence, paths, request, verdict
+from . import display, evidence, paths, request, verdict
 
 MAX_HASHED_LIBRARIES = 64
 
@@ -87,12 +87,19 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     log = f"{directory}/log"
     stderr = f"{directory}/stderr" if app["separate_stderr"] else None
     expect = arm["expect"].get(app["id"])
-    result = {"sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
+    result = {"display": app["display"], "sha256": evidence.sha256_file(app["exe"]), "rc": record.rc, "timed_out": record.timed_out,
               "start": record.start, "end": record.end, "leftovers": list(record.leftovers), "log": log,
               "first_window": watch and watch.first_window, "windows": watch.windows if watch else [],
-              "screenshots": watch.screenshots if watch else {"first": None, "late": None}}
+              "windows_late": watch and watch.windows_late, "failed_looks": watch.failed_looks if watch else 0,
+              "screenshots": watch.screenshots if watch else {"first": None, "late": None, "marker": None}}
     if stderr:
         result["stderr"] = stderr
+    if "screenshot_on" in app:
+        # Read once more now that the app has ended, so that "not said" differs from "said too late for a screenshot".
+        # The watch's readers go on where they were, so that the read limit counts everything.
+        logs = watch.logs if watch else [display.LogText(path, app["screenshot_on"]) for path in (log, stderr) if path]
+        found = [True] if watch and watch.marker_seen else [reader.search() for reader in logs]
+        result["screenshot_on_seen"] = True if True in found else None if None in found else False
 
     def outcome(status, reason=None):
         # Only a run that reached a verdict can have met or missed an expectation.
