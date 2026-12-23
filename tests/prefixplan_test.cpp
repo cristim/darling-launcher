@@ -162,10 +162,11 @@ private slots:
     }
     void aPrefixThatANightlyInitializedNeedsNoHoldingBack() {
         QVERIFY(QFile::remove(recordFile()));
-        QVERIFY(QDir(prefix + "/private").removeRecursively());
+        QVERIFY(QDir(prefix).removeRecursively());
         QString error;
         QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
         QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        for (const char *name : {"usr/lib/stale.dylib", "top"}) QVERIFY(writeFile(prefix + '/' + name, "old"));
         Plan plan;
         QVERIFY2(make(request(), &plan, &error), qPrintable(error));
         QVERIFY(plan.markersReadable);

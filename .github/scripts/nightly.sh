@@ -27,6 +27,13 @@ install_newest() {
 	proved "installed $build as uid $UID, manifest $(wc -c < "$data/runtimes/$build.manifest") bytes, receipt $(jq -c '{commit, manifest_sha256}' "$dir/nightly-receipt.json")"
 }
 
+# A prefix that was absent or empty when the nightly was recorded for it says so: nothing wrote into it before that.
+never_setuid() {
+	local record
+	record=$data/prefix-records/$(printf %s "$(realpath "$1")" | sha256sum | cut -d' ' -f1).json
+	jq -e '.never_setuid == true' "$record" > /dev/null || die "no never_setuid for $1: $(cat "$record")"
+}
+
 # The run engine starts guests only through a gate; a runner has nothing to wait for. $1: further app_roots.
 configure() {
 	mkdir -p "$HOME/.config/cristim" "$work/slot" "$work/apps"
@@ -66,6 +73,7 @@ boot() {
 	jq -e '.state == "done" and .arms[0].apps[0].status == "passed" and .arms[0].apps[0].rc == 0' <<< "$state" > /dev/null ||
 		die "sw_vers did not pass: $(jq -c '.arms' <<< "$state")"
 	jq -e '.install.runtime_files == "checked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
+	never_setuid "$work/slot/dprefix"
 	proved "first boot in an empty prefix, $(jq -c '{state, app: .arms[0].apps[0] | {id, status, rc}, install: .install | {version, runtime_files}}' <<< "$state")"
 }
 
@@ -105,6 +113,7 @@ tamper() {
 	# first the untouched nightly is accepted, so that the refusal below is about the change
 	result=$(use) || die "nightly use refused the untouched nightly: $result"
 	stop
+	never_setuid "$prefix"
 	[[ -f $path && ! -L $path && -w $path ]] || die "cannot change $file in place"
 	byte=$(tail -c1 "$path" | od -An -tu1 | tr -d ' ')
 	printf '%b' "\\x$(printf %02x $((byte ^ 1)))" | dd of="$path" bs=1 seek=$(($(stat -c %s "$path") - 1)) conv=notrunc status=none

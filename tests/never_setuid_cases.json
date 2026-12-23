@@ -1,23 +1,23 @@
 [
-  {"name": "the first start with a nightly sets it", "starts": [
-    {"runtime": "nightly", "initialized": false, "never_setuid": true}]},
-  {"name": "a later nightly keeps it", "starts": [
-    {"runtime": "nightly", "initialized": false, "never_setuid": true},
-    {"runtime": "newer", "initialized": true, "never_setuid": true}]},
-  {"name": "another runtime removes it and no nightly brings it back", "starts": [
-    {"runtime": "nightly", "initialized": false, "never_setuid": true},
-    {"runtime": "other", "initialized": true, "never_setuid": false},
-    {"runtime": "nightly", "initialized": true, "never_setuid": false}]},
-  {"name": "an initialized prefix without it never gets it", "starts": [
-    {"runtime": "nightly", "initialized": true, "never_setuid": false},
-    {"runtime": "newer", "initialized": true, "never_setuid": false}]},
-  {"name": "recorded by another runtime, then initialized", "starts": [
-    {"runtime": "other", "initialized": false, "never_setuid": false},
-    {"runtime": "nightly", "initialized": true, "never_setuid": false}]},
-  {"name": "a start that did not initialize, then another", "starts": [
-    {"runtime": "nightly", "initialized": false, "never_setuid": true},
-    {"runtime": "nightly", "initialized": false, "never_setuid": true}]},
-  {"name": "another runtime left the folder uninitialized", "starts": [
-    {"runtime": "other", "initialized": false, "never_setuid": false},
-    {"runtime": "nightly", "initialized": false, "never_setuid": true}]}
+  {"name": "the first start with a nightly, no folder yet", "starts": [{"runtime": "nightly", "folder": "absent", "never_setuid": true}]},
+  {"name": "the first start with a nightly, empty folder", "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": true}]},
+  {"name": "a later nightly keeps true", "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": true}, {"runtime": "newer", "folder": "initialized", "never_setuid": true}]},
+  {"name": "a folder with files that is not initialized", "starts": [{"runtime": "nightly", "folder": "files", "never_setuid": "absent"}]},
+  {"name": "an initialized prefix never gets it", "starts": [{"runtime": "nightly", "folder": "initialized", "never_setuid": "absent"}, {"runtime": "newer", "folder": "initialized", "never_setuid": "absent"}]},
+  {"name": "a folder that cannot be listed", "starts": [{"runtime": "nightly", "folder": "unreadable", "never_setuid": "absent"}]},
+  {"name": "a private folder that cannot be listed", "starts": [{"runtime": "nightly", "folder": "private-unreadable", "never_setuid": "absent"}]},
+  {"name": "a link to nowhere", "starts": [{"runtime": "nightly", "folder": "dangling", "never_setuid": "absent"}]},
+  {"name": "false stays false", "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": true}, {"runtime": "other", "folder": "initialized", "never_setuid": false}, {"runtime": "nightly", "folder": "initialized", "never_setuid": false}, {"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "another runtime first, then a nightly", "starts": [{"runtime": "other", "folder": "empty", "never_setuid": false}, {"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "an old record of another runtime", "seed": {"home": {"launcher": "other"}}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "an old record of a nightly", "seed": {"home": {"launcher": "nightly"}}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": true}]},
+  {"name": "a value that is no JSON true", "seed": {"home": {"launcher": "nightly", "never_setuid": "true"}}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "a damaged record", "seed": {"home": "damaged"}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "the other data folder says false", "seed": {"custom": {"launcher": "nightly", "never_setuid": false}}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "the other data folder holds an old record of another runtime", "seed": {"custom": {"launcher": "other"}}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "a damaged record in the other data folder", "seed": {"custom": "damaged"}, "starts": [{"runtime": "nightly", "folder": "empty", "never_setuid": false}]},
+  {"name": "false reaches the home folder", "seed": {"home": {"launcher": "nightly", "never_setuid": true}}, "starts": [{"runtime": "other", "folder": "initialized", "never_setuid": false}]},
+  {"name": "false reaches the custom folder", "seed": {"custom": {"launcher": "nightly", "never_setuid": true}}, "starts": [{"runtime": "other", "folder": "initialized", "never_setuid": false}]},
+  {"name": "a record that cannot be read", "seed": {"custom": "unreadable"}, "starts": [{"runtime": "nightly", "folder": "empty", "refused": true}]},
+  {"name": "a record that cannot be written", "seed": {"custom": {"launcher": "nightly", "never_setuid": true}}, "readonly": "custom", "starts": [{"runtime": "other", "folder": "initialized", "refused": true}]}
 ]

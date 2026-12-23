@@ -200,15 +200,46 @@ def start(dirs, launcher, prefix):
     record(dirs, launcher, prefix)
 
 
-def _record_content(path, data, nightly, prefix, launcher):
-    """The record to write, as the launcher's recordRuntime makes it: what the old one held stays, and
-    runtime_manifest goes with the runtime."""
+def _read_record(path):
+    """What the record at path holds, {} when it is damaged, None when there is none. OSError when it cannot be read."""
     try:
         content = json.loads(path.read_bytes())
-    except (FileNotFoundError, ValueError, RecursionError):
-        content = {}
-    if not isinstance(content, dict):
-        content = {}
+    except FileNotFoundError:
+        return None
+    except (ValueError, RecursionError):
+        return {}
+    return content if isinstance(content, dict) else {}
+
+
+def _write_record(path, content):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
+        json.dump(content, handle)
+    os.replace(handle.name, path)
+
+
+def _allows_never_setuid(dirs, held):
+    """As allowsNeverSetuid."""
+    if "never_setuid" in held:
+        return held["never_setuid"] is True
+    launcher = held.get("launcher")
+    return isinstance(launcher, str) and locate(dirs, launcher)[0] is not None
+
+
+def _absent_or_empty(folder):
+    """Only proof counts, as for absentOrEmpty."""
+    try:
+        with os.scandir(folder) as entries:
+            return next(entries, None) is None
+    except FileNotFoundError:
+        return not os.path.lexists(folder)
+    except OSError:
+        return False
+
+
+def _record_content(content, data, nightly, prefix, launcher):
+    """The record to write, as the launcher's recordRuntime makes it: what the old one held stays, and
+    runtime_manifest goes with the runtime."""
     try:
         digest = manifest_digest(data, nightly) if nightly else ""
     except Refused as error:
@@ -217,11 +248,6 @@ def _record_content(path, data, nightly, prefix, launcher):
         content["runtime_manifest"] = digest
     elif content.get("launcher") != launcher:
         content.pop("runtime_manifest", None)
-    # As recordRuntime: only for a prefix that nightlies alone have run since its start.
-    if not nightly:
-        content.pop("never_setuid", None)
-    elif not os.path.isdir(os.path.join(prefix, "private/etc")):
-        content["never_setuid"] = True
     content.update(prefix=prefix, launcher=launcher)
     return content
 
@@ -241,11 +267,18 @@ def record(dirs, launcher, prefix):
             except BlockingIOError:
                 raise Refused("a nightly is being removed; try again")
             check(dirs, launcher)
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        content = _record_content(path, data, nightly, str(prefix), launcher)
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-            json.dump(content, handle)
-        os.replace(handle.name, path)
+        # As recordRuntime: a record of this prefix in any data folder can rule never_setuid out, and then all say so.
+        held = {at: _read_record(at) for at in [path] + [_record_path(folder, prefix) for folder in dirs]}
+        setuid = not nightly or any(old is not None and not _allows_never_setuid(dirs, old) for old in held.values())
+        content = _record_content(dict(held[path] or {}), data, nightly, str(prefix), launcher)
+        if setuid:
+            content["never_setuid"] = False
+            for other, old in held.items():
+                if other != path and old and old.get("never_setuid") is not False:
+                    _write_record(other, {**old, "never_setuid": False})
+        elif _absent_or_empty(prefix):
+            content["never_setuid"] = True
+        _write_record(path, content)
     except OSError as error:
         raise Refused(f"cannot record which Darling runtime starts this prefix: {error.strerror}")
     finally:

@@ -28,10 +28,46 @@
 namespace {
 const char *const kRoot = "/opt/darling";
 const char *const kLauncher = "/opt/darling/bin/darling";
-QString recordPath(const QString &prefix) {
+QString recordPath(const QString &prefix, const QString &data = LauncherDiscovery::dataRoot()) {
     const QString real = QFileInfo(prefix).canonicalFilePath();
     const QByteArray key = (real.isEmpty() ? QDir::cleanPath(prefix) : real).toUtf8();
-    return LauncherDiscovery::dataRoot() + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
+    return data + "/prefix-records/" + QCryptographicHash::hash(key, QCryptographicHash::Sha256).toHex() + ".json";
+}
+// False with *error when there may be a record at <path> that cannot be read. A damaged one reads as {}.
+bool readRecord(const QString &path, QJsonObject *record, bool *found, QString *error) {
+    QFile file(path);
+    *found = file.open(QIODevice::ReadOnly);
+    if (*found) {
+        *record = QJsonDocument::fromJson(file.readAll()).object();
+        return true;
+    }
+    struct stat st;
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0 && errno == ENOENT) return true;
+    *error = "Cannot read the record " + path;
+    return false;
+}
+bool writeRecord(const QString &path, const QJsonObject &record, QString *error) {
+    QSaveFile file(path);
+    const QByteArray json = QJsonDocument(record).toJson();
+    if (QDir().mkpath(QFileInfo(path).absolutePath()) && file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit()) return true;
+    if (error) *error = "Cannot record which Darling runtime starts this prefix in " + path + ": " + file.errorString();
+    return false;
+}
+// Whether a record leaves it possible that no setuid Darling ran the prefix. An older launcher wrote no never_setuid.
+bool allowsNeverSetuid(const QJsonObject &record) {
+    const QJsonValue held = record.value("never_setuid");
+    return held.isUndefined() ? !NightlyRuntime::id(record.value("launcher").toString()).isEmpty() : held == QJsonValue(true);
+}
+// Only proof counts: a folder that cannot be looked at may hold a prefix.
+bool absentOrEmpty(const QString &folder) {
+    const QByteArray path = QFile::encodeName(folder);
+    const SafeFs::Fd dir(::open(path.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+    if (dir.fd >= 0) {
+        QList<QByteArray> names;
+        return SafeFs::listDir(dir.fd, &names) && names.isEmpty();
+    }
+    struct stat st;
+    return ::lstat(path.constData(), &st) != 0 && errno == ENOENT;
 }
 // Empty *receipt when the nightly has none, or is not installed.
 bool readReceipt(const QString &nightly, QJsonObject *receipt, QString *error) {
@@ -183,8 +219,28 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
         }
     }
     const QString path = recordPath(prefix);
+    // The Python tools may keep a record of this prefix in their own data folder.
+    QStringList paths{path};
+    if (const QString tools = qEnvironmentVariable("DARLING_LAUNCHER_DATA_DIR"); QDir::isAbsolutePath(tools))
+        paths << recordPath(prefix, QDir::cleanPath(tools));
+    paths.removeDuplicates();
+    // Only nightlies are sure to run rootless, so only they leave no trusted.overlay.* marker, which the update plan
+    // cannot read.
+    bool setuid = id(launcher).isEmpty();
+    QList<QJsonObject> held;
+    for (const QString &at : std::as_const(paths)) {
+        QJsonObject found;
+        bool exists = false;
+        QString unreadable;
+        if (!readRecord(at, &found, &exists, &unreadable)) {
+            if (error) *error = unreadable;
+            return false;
+        }
+        if (exists && !allowsNeverSetuid(found)) setuid = true;
+        held << found;
+    }
     // What else the record holds stays; runtime_manifest goes with the runtime.
-    QJsonObject record = NightlyRuntime::record(prefix);
+    QJsonObject record = held.first();
     QByteArray sha256;
     QString why;
     if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
@@ -193,17 +249,17 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     }
     if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
     else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
-    // Only a nightly is sure to run rootless, so only a prefix that nightlies alone have run since its start holds no
-    // trusted.overlay.* marker, which the update plan cannot read.
-    if (id(launcher).isEmpty()) record.remove("never_setuid");
-    else if (!PrefixState::initialized(prefix)) record.insert("never_setuid", true);
+    if (setuid) record.insert("never_setuid", false);
+    else if (absentOrEmpty(prefix)) record.insert("never_setuid", true);
     record.insert("prefix", prefix);
     record.insert("launcher", launcher);
-    QSaveFile file(path);
-    const QByteArray json = QJsonDocument(record).toJson();
-    if (QDir().mkpath(QFileInfo(path).absolutePath()) && file.open(QIODevice::WriteOnly) && file.write(json) == json.size() && file.commit()) return true;
-    if (error) *error = "Cannot record which Darling runtime starts this prefix in " + path + ": " + file.errorString();
-    return false;
+    // false reaches the other records first: when one cannot be written, nothing is started. A damaged one is left as it is.
+    for (int i = 1; setuid && i < paths.size(); ++i) {
+        if (held[i].isEmpty() || held[i].value("never_setuid") == QJsonValue(false)) continue;
+        held[i].insert("never_setuid", false);
+        if (!writeRecord(paths[i], held[i], error)) return false;
+    }
+    return writeRecord(path, record, error);
 }
 
 QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel) {

@@ -430,13 +430,77 @@ class NeverSetuid(Fixture):
                     "other": "/usr/local/bin/darling"}
         for number, case in enumerate(cases):
             with self.subTest(case["name"]), patch.object(nightly, "check"):
-                prefix = f"{self.data}/prefix{number}"
-                for start in case["starts"]:
-                    if start["initialized"]:
-                        os.makedirs(prefix + "/private/etc", exist_ok=True)
-                    nightly.record([self.data], runtimes[start["runtime"]], prefix)
-                    content = json.loads(nightly._record_path(self.data, prefix).read_text())
-                    self.assertEqual(content.get("never_setuid"), True if start["never_setuid"] else None)
+                self.run_case(case, runtimes, f"{self.data}/prefix{number}")
+
+    def run_case(self, case, runtimes, prefix):
+        folders = {"home": self.data, "custom": self.data + "/custom"}
+        dirs = [folders["custom"], folders["home"]]
+        records = {name: nightly._record_path(folder, prefix) for name, folder in folders.items()}
+        for path in records.values():
+            shutil.rmtree(path.parent, ignore_errors=True)
+
+        def tidy():
+            for path in [Path(prefix), Path(prefix, "private")]:
+                if path.is_dir():
+                    path.chmod(0o700)
+            for path in records.values():
+                if path.parent.exists():
+                    path.parent.chmod(0o700)
+                if path.exists():
+                    path.chmod(0o600)
+
+        try:
+            for name, held in case.get("seed", {}).items():
+                records[name].parent.mkdir(parents=True, exist_ok=True)
+                if isinstance(held, dict):
+                    records[name].write_text(json.dumps({**held, "launcher": runtimes[held["launcher"]]}))
+                else:
+                    records[name].write_text("{")
+                    if held == "unreadable":
+                        records[name].chmod(0)
+            if "readonly" in case:
+                records[case["readonly"]].parent.chmod(0o500)
+            for start in case["starts"]:
+                self.make_folder(prefix, start["folder"])
+                if start.get("refused"):
+                    with self.assertRaises(nightly.Refused):
+                        nightly.record(dirs, runtimes[start["runtime"]], prefix)
+                    continue
+                nightly.record(dirs, runtimes[start["runtime"]], prefix)
+                held = []
+                for path in (nightly._record_path(folder, prefix) for folder in dirs):
+                    try:
+                        held.append(json.loads(path.read_text()).get("never_setuid", "absent")) if path.exists() else None
+                    except ValueError:
+                        pass  # a damaged one is left
+                self.assertTrue(held)
+                for value in held:
+                    self.assertIs(type(value), type(start["never_setuid"]))
+                    self.assertEqual(value, start["never_setuid"])
+        finally:
+            tidy()
+
+    def make_folder(self, prefix, state):
+        folder = Path(prefix)
+        if folder.is_symlink():
+            folder.unlink()
+        elif folder.exists():
+            folder.chmod(0o700)
+            if (folder / "private").exists():
+                (folder / "private").chmod(0o700)
+            shutil.rmtree(folder)
+        if state == "dangling":
+            folder.symlink_to(prefix + "-nowhere")
+        elif state != "absent":
+            folder.mkdir()
+        if state == "files":
+            (folder / "mine").write_text("u")
+        if state in ("initialized", "private-unreadable"):
+            (folder / "private/etc").mkdir(parents=True)
+        if state == "unreadable":
+            folder.chmod(0)
+        if state == "private-unreadable":
+            (folder / "private").chmod(0)
 
 
 if __name__ == "__main__":

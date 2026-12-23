@@ -320,29 +320,73 @@ private slots:
         QVERIFY2(error.contains("receipt"), qPrintable(error));
         QCOMPARE(record(), more);
     }
-    // The cases tests/darling_run/test_manifest.py runs too: each start is recorded with the prefix set up or not.
+    // The cases tests/darling_run/test_manifest.py runs too. "custom" is the data folder of the Python tools.
     void theRecordSaysWhetherAPrefixNeverRanSetuid_data() {
-        QTest::addColumn<QJsonArray>("starts");
+        QTest::addColumn<QJsonObject>("how");
         QFile file(QStringLiteral(TEST_SOURCE_DIR) + "/tests/never_setuid_cases.json");
         QVERIFY(file.open(QIODevice::ReadOnly));
         const QJsonArray cases = QJsonDocument::fromJson(file.readAll()).array();
         QVERIFY(!cases.isEmpty());
-        for (const QJsonValue &one : cases) QTest::newRow(qPrintable(one["name"].toString())) << one["starts"].toArray();
+        for (const QJsonValue &one : cases) QTest::newRow(qPrintable(one["name"].toString())) << one.toObject();
     }
     void theRecordSaysWhetherAPrefixNeverRanSetuid() {
-        QFETCH(QJsonArray, starts);
+        QFETCH(QJsonObject, how);
         const QMap<QString, QString> runtimes{{"nightly", makeNightly(fakeDarling("exit 0"))},
                                               {"newer", makeNightly(fakeDarling("exit 0"), "nightly-20261222-abcdefabcd")},
                                               {"other", "/usr/local/bin/darling"}};
-        const QString prefix = QDir::homePath() + "/never-setuid";
-        QDir(prefix).removeRecursively();
-        QDir(LauncherDiscovery::dataRoot() + "/prefix-records").removeRecursively();
-        for (const QJsonValue &start : std::as_const(starts)) {
-            if (start["initialized"].toBool()) QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        const QString prefix = QDir::homePath() + "/never-setuid", custom = QDir::homePath() + "/custom-data";
+        const QMap<QString, QString> folders{{"home", LauncherDiscovery::dataRoot() + "/prefix-records"}, {"custom", custom + "/prefix-records"}};
+        const QString key = QCryptographicHash::hash(prefix.toUtf8(), QCryptographicHash::Sha256).toHex() + ".json";
+        const auto mode = [](const QString &path, mode_t value) { ::chmod(QFile::encodeName(path).constData(), value); };
+        const auto clear = [&] {
+            mode(prefix, 0700);
+            mode(prefix + "/private", 0700);
+            if (QFileInfo(prefix).isSymLink()) QFile::remove(prefix);
+            QDir(prefix).removeRecursively();
+        };
+        const auto tidy = qScopeGuard([&] {
+            qunsetenv("DARLING_LAUNCHER_DATA_DIR");
+            clear();
+            for (const QString &folder : folders) {
+                mode(folder, 0700);
+                mode(folder + '/' + key, 0600);
+            }
+        });
+        for (const QString &folder : folders) QDir(folder).removeRecursively();
+        qputenv("DARLING_LAUNCHER_DATA_DIR", custom.toUtf8());
+        const QJsonObject seed = how["seed"].toObject();
+        for (auto it = seed.begin(); it != seed.end(); ++it) {
+            const QString path = folders.value(it.key()) + '/' + key;
+            QJsonObject record = it.value().toObject();
+            if (record.contains("launcher")) record.insert("launcher", runtimes.value(record.value("launcher").toString()));
+            QVERIFY(writeFile(path, it.value().isString() ? QByteArray("{") : QJsonDocument(record).toJson()));
+            if (it.value().toString() == "unreadable") mode(path, 0);
+        }
+        if (how.contains("readonly")) mode(folders.value(how["readonly"].toString()), 0500);
+        const QJsonArray starts = how["starts"].toArray();
+        for (const QJsonValue &start : starts) {
+            const QString state = start["folder"].toString();
+            clear();
+            if (state == "dangling") QVERIFY(QFile::link(prefix + "-nowhere", prefix));
+            else if (state != "absent") QVERIFY(QDir().mkpath(prefix));
+            if (state == "files") QVERIFY(writeFile(prefix + "/mine", "u"));
+            if (state == "initialized" || state == "private-unreadable") QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+            if (state == "unreadable") mode(prefix, 0);
+            if (state == "private-unreadable") mode(prefix + "/private", 0);
             QString error;
-            QVERIFY2(NightlyRuntime::recordRuntime(runtimes.value(start["runtime"].toString()), prefix, &error), qPrintable(error));
-            const QJsonValue held = NightlyRuntime::record(prefix).value("never_setuid");
-            QCOMPARE(held, start["never_setuid"].toBool() ? QJsonValue(true) : QJsonValue(QJsonValue::Undefined));
+            const bool recorded = NightlyRuntime::recordRuntime(runtimes.value(start["runtime"].toString()), prefix, &error);
+            QVERIFY2(recorded != start["refused"].toBool(), qPrintable(error));
+            if (!recorded) continue;
+            const QJsonValue expected = start["never_setuid"].toString() == "absent" ? QJsonValue(QJsonValue::Undefined) : start["never_setuid"];
+            int records = 0;
+            for (const QString &folder : folders)
+                for (const QString &name : QDir(folder).entryList(QDir::Files)) {
+                    const QJsonDocument record = QJsonDocument::fromJson(contents(folder + '/' + name));
+                    if (!record.isObject()) continue; // a damaged one is left
+                    ++records;
+                    QCOMPARE(record.object().value("never_setuid"), expected);
+                }
+            QVERIFY(records > 0);
         }
     }
     void aNightlyWithoutItsManifestIsToldApartFromOneThatNeverHadOne() {

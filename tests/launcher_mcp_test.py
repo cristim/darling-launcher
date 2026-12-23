@@ -1175,7 +1175,7 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         self.assertIn(f"exec rootless=1 install=~/{root.relative_to(self.fx.data.parent)}", launched["output"])
         self.assertEqual(launched["runtime_files"], "no_manifest")
         [record] = (self.fx.data / "prefix-records").iterdir()
-        self.assertIs(json.loads(record.read_text())["never_setuid"], True)  # recorded before the first start
+        self.assertNotIn("never_setuid", json.loads(record.read_text()))  # the folder held the imported app already
         self.nightly("nightly-20261222-abcdefabcd")
         (self.fx.data / "prefixes/default/private/etc").mkdir(parents=True)
         self.refused("launch_app", launch, "prefix_needs_update")
@@ -1294,9 +1294,9 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         receipt.write_text(json.dumps({"manifest_sha256": "abc"}))
         self.assertEqual(record(launcher)["runtime_manifest"], "abc")
         path.write_text(json.dumps({**json.loads(path.read_text()), "manifest": "k.manifest"}))
-        self.assertEqual(record(launcher), {"prefix": prefix, "launcher": launcher, "manifest": "k.manifest", "runtime_manifest": "abc",
-                                            "never_setuid": True})
-        self.assertEqual(record("/usr/bin/darling"), {"prefix": prefix, "launcher": "/usr/bin/darling", "manifest": "k.manifest"})
+        self.assertEqual(record(launcher), {"prefix": prefix, "launcher": launcher, "manifest": "k.manifest", "runtime_manifest": "abc"})
+        self.assertEqual(record("/usr/bin/darling"), {"prefix": prefix, "launcher": "/usr/bin/darling", "manifest": "k.manifest",
+                                                      "never_setuid": False})
         path.write_text(json.dumps({**json.loads(path.read_text()), "runtime_manifest": "built"}))
         self.assertEqual(record("/usr/bin/darling")["runtime_manifest"], "built")
         receipt.write_text("not json")
