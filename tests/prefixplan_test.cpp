@@ -244,6 +244,9 @@ private slots:
         QFETCH(int, moved);
         QFETCH(int, blocking);
         QFETCH(int, held);
+        QVERIFY(install(kOld, {{"usr/d/a/b/f", "old"}}));
+        QString error;
+        QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
         QVERIFY(install(kNew, {}, {{"usr/d", "lib"}, {"usr/e", "lib"}}));
         QVERIFY(QDir().mkpath(prefix + "/usr/d/a/b"));
         QVERIFY(writeFile(prefix + "/usr/e/mine", "u"));
@@ -476,24 +479,45 @@ private slots:
         QCOMPARE(rows(result.kept), QStringList({"h:13"}));
     }
     void plan_moves_empty_tree() {
-        const Runtime to{{"d", {kLink, "e"}}};
+        const Runtime from{{"d", {kDir, {}}}, {"d/a", {kDir, {}}}, {"d/a/b", {kDir, {}}}}, to{{"d", {kLink, "e"}}};
         const QVector<Entry> entries{entry("d", kDir), entry("d/a", kDir), entry("d/a/b", kDir), entry("z", kDir)};
-        const Result result = run({}, to, entries);
+        const Result result = run(from, to, entries);
         QCOMPARE(rows(result.moves), QStringList({"d:7"}));
         QCOMPARE(result.moves.first().entries, 3);
         QCOMPARE(result.scanned, 4);
         QCOMPARE(result.keptCount, 1);
         // Without proof that no directory is opaque, none is touched.
-        const Result held = run({}, to, entries, {}, false);
+        const Result held = run(from, to, entries, {}, false);
         QCOMPARE(rows(held.moves), QStringList());
         QCOMPARE(rows(held.blocking), QStringList({"d:7"}));
         QVERIFY(held.blocking.first().markersUnknown);
         QVERIFY(!held.blocking.first().move); // what an apply would act on
         // A tree that holds an imported app, or an opaque directory, stays.
-        QCOMPARE(rows(run({}, to, entries, {{"d/a/b"}, {}}).moves), QStringList());
+        QCOMPARE(rows(run(from, to, entries, {{"d/a/b"}, {}}).moves), QStringList());
         QVector<Entry> opaque = entries;
         opaque[1].overlay.insert("opaque", "y");
-        QCOMPARE(rows(run({}, to, opaque).blocking), QStringList({"d:8"}));
+        QCOMPARE(rows(run(from, to, opaque).blocking), QStringList({"d:8"}));
+    }
+    // A folder the old runtime did not ship is nothing of Darling's to move, however empty.
+    void emptyFoldersTheOldRuntimeDidNotShipBlock_data() {
+        QTest::addColumn<QByteArray>("made");
+        QTest::addColumn<quint32>("shippedAs");
+        QTest::newRow("made by the user") << QByteArray("d/mine") << quint32(0);
+        QTest::newRow("left by a removed import") << QByteArray("d/a/X.framework") << quint32(0);
+        QTest::newRow("a file in the old runtime") << QByteArray("d/a") << kFile;
+    }
+    void emptyFoldersTheOldRuntimeDidNotShipBlock() {
+        QFETCH(QByteArray, made);
+        QFETCH(quint32, shippedAs);
+        Runtime from{{"d", {kDir, {}}}};
+        if (made != "d/a") from.insert("d/a", {kDir, {}});
+        if (shippedAs) from.insert(made, {shippedAs, "x"});
+        QVector<Entry> entries{entry("d", kDir)};
+        if (made != "d/a") entries << entry("d/a", kDir);
+        entries << entry(made, kDir);
+        const Result result = run(from, {{"d", {kLink, "e"}}}, entries);
+        QCOMPARE(rows(result.moves), QStringList());
+        QCOMPARE(rows(result.blocking), QStringList({"d:8"}));
     }
     void plan_filled_dir_blocks() {
         const Runtime to{{"d", {kFile, "n"}}};

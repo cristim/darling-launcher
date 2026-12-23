@@ -71,7 +71,8 @@
   such a prefix cannot be refused.
 - No real update has been planned or applied yet: the plan has only run on test fixtures.
 - Removing an app drops its catalog record and with it the list of libraries imported for it, so a plan no longer
-  knows those as imports. A folder of theirs that holds only directories could then be listed to move.
+  knows those as imports. Where the new nightly has a link or file, such a folder that the old nightly did not ship
+  then blocks the update.
 
 ## Installed nightlies (src/nightlyruntime.cpp, src/manifest.cpp)
 

@@ -211,9 +211,12 @@ void Table::add(Entry e) {
 void Table::closeTree(bool directoryOnly) {
     const QVector<Entry> entries = std::exchange(tree, {});
     bool movable = directoryOnly;
-    for (const Entry &e : entries)
-        movable = movable && e.marker("opaque") != Manifest::Marker::Set && !below(e.path, imports.apps)
-                  && !below(e.path, imports.libraries);
+    for (const Entry &e : entries) {
+        // Only what the old runtime shipped: an import that is forgotten since, or the user, also leaves empty folders.
+        const auto old = from.constFind(e.path);
+        movable = movable && old != from.cend() && S_ISDIR(old->mode) && e.marker("opaque") != Manifest::Marker::Set
+                  && !below(e.path, imports.apps) && !below(e.path, imports.libraries);
+    }
     if (movable) {
         Item item{entries.first().path, Rule::EmptyTree, entries.first().mode};
         item.entries = entries.size();
