@@ -416,6 +416,8 @@ private slots:
             QCOMPARE(cli(bad, &out, &err), 2);
         QCOMPARE(cli({"plan", home("none"), "--to", kNew, "--json"}, &out, &err), 3);
         QVERIFY2(out.contains("\"code\":\"refused\""), qPrintable(out));
+        QCOMPARE(cli({"plan", home("no\x1b[31mne"), "--to", kNew}, &out, &err), 3);
+        QVERIFY2(err.contains("no?[31mne") && !err.contains(QChar(27)), qPrintable(err));
         // The launcher hands `prefix` to this command.
         QProcess process;
         process.start(LAUNCHER_BIN, {"--headless", "prefix", "plan"});
