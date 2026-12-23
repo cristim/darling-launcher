@@ -4,6 +4,7 @@
 import contextlib
 import fcntl
 import hashlib
+import http.server
 import importlib.util
 import io
 import json
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
 from unittest import mock
@@ -172,6 +174,7 @@ class ComponentTree(unittest.TestCase):
             self.git(work, "init", "-q", "--template=")
         for path, text in files.items():
             self.put(work / path, text)
+            os.chmod(work / path, 0o755 if path.endswith(".bin") else 0o644)
         for path, target in (symlinks or {}).items():
             (work / path).parent.mkdir(parents=True, exist_ok=True)
             os.symlink(target, work / path)
@@ -235,6 +238,7 @@ class ComponentTree(unittest.TestCase):
             self.assertEqual(list((source / "src/external" / left_out).iterdir()), [])
             self.assertIn(f"not fetched: src/external/{left_out}", output)
         self.assertEqual((source / "data.bin").read_text(), CONTENT)
+        self.assertTrue(os.access(source / "data.bin", os.X_OK))
         self.assertEqual((source / "src/external/x/a dir/b#.bin").read_text(), CONTENT + "x")
         self.assertFalse((self.tree / "lfs").exists())
         self.assertFalse(self.ran.exists())
@@ -300,10 +304,11 @@ class ComponentTree(unittest.TestCase):
         self.assertEqual((status, len(self.calls())), (0, calls))
 
     def test_refuses_lfs_content_that_the_pointer_does_not_name(self):
-        for content in (CONTENT[:-1], CONTENT + "x", CONTENT.upper()):
+        for content, message in ((CONTENT[:-1], "ended 1 bytes early"), (CONTENT + "x", "refused the content of 'data.bin'"),
+                                 (CONTENT.upper(), "refused the content of 'data.bin'")):
             with self.subTest(content):
                 self.media.write_text(content)
-                self.refused("refused the content of 'data.bin'")
+                self.refused(message)
         self.media.unlink()
         self.refused("cannot fetch the content of 'data.bin'")
         self.assertEqual(self.calls(), [])
@@ -312,7 +317,7 @@ class ComponentTree(unittest.TestCase):
 
     def test_leaves_the_pointer_of_a_file_that_github_does_not_hold(self):
         def answer(code):
-            return mock.patch.object(tool.urllib.request, "urlopen",
+            return mock.patch.object(tool._OPENER, "open",
                                      side_effect=lambda url, **_: (_ for _ in ()).throw(
                                          urllib.error.HTTPError(url, code, "x", {}, None)))
         with answer(503):
@@ -325,10 +330,48 @@ class ComponentTree(unittest.TestCase):
         patched._unchanged(str(self.tree / "source/src/external/x"),
                            self.git(self.root / "work/darling-x", "ls-tree", "-r", "-z", self.x))
 
-    def test_refuses_an_lfs_pointer_of_an_unknown_form(self):
+    def test_leaves_an_lfs_pointer_of_an_unknown_form(self):
         commit = self.repository("darling", {"odd.bin": pointer(CONTENT).replace("oid", "ext-0-a sha256:0\noid")})
         self.put(self.host / "media/darlinghq/darling" / commit / "data.bin", CONTENT)
-        self.refused("'odd.bin' is a Git LFS pointer of an unknown form", nightly=self.install(commit[:10]))
+        status, output = self.run_tool(nightly=self.install(commit[:10]))
+        self.assertEqual(status, 0, output)
+        self.assertIn("Git LFS pointer of an unknown form, stays as it is: 'odd.bin'", output)
+
+    def test_follows_no_redirect_to_another_server(self):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(handler):
+                if handler.path != "/else":
+                    handler.send_response(302)
+                    handler.send_header("Location", "/else")
+                else:
+                    handler.send_response(200)
+                    handler.send_header("Content-Length", str(len(CONTENT)))
+                handler.end_headers()
+                if handler.path == "/else":
+                    handler.wfile.write(CONTENT.encode())
+
+            def log_message(self, *_):
+                pass
+        with http.server.HTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with mock.patch.object(tool, "MEDIA", f"http://127.0.0.1:{server.server_port}/"):
+                self.refused("HTTP Error 302")
+            server.shutdown()
+
+    def test_checks_stored_lfs_content_and_the_disk_floor_again(self):
+        os.environ["FAKE_FAIL"] = "cmake"
+        self.refused("cmake failed")
+        del os.environ["FAKE_FAIL"]
+        for stored in (self.tree / "lfs").iterdir():
+            stored.write_text("damaged")
+
+        def need(tree, size, name, real=tool.Tree.need):
+            with mock.patch.object(tool.shutil, "disk_usage", lambda path: mock.Mock(free=0 if name == "fetching data.bin" else 1 << 50)):
+                real(tree, size, name)
+        with mock.patch.object(tool.Tree, "need", need):
+            self.refused("stopped before fetching data.bin")
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual((self.tree / "source/data.bin").read_text(), CONTENT)
 
     def test_finishes_removing_the_git_data_on_a_later_run(self):
         with mock.patch.object(tool.shutil, "rmtree", side_effect=OSError("killed")):

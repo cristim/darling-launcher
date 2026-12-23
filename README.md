@@ -172,7 +172,7 @@ is complete its git data is removed, so it is not a git checkout. Run the same c
 repository whose download was cut off is downloaded again.
 
 The nightly's record holds ten digits of its commit, so the script first looks up the full id in the history of
-`darlinghq/darling`. It fetches only from `https://github.com/darlinghq/`, without your git settings, credentials or hooks.
+`darlinghq/darling`. Git fetches only from `https://github.com/darlinghq/`, without your git settings, credentials or hooks.
 **Configuring and building run code from darlinghq at that commit with your user rights**, unconfined; the script says so
 before it starts CMake. Run it only if you would build that nightly yourself.
 
@@ -185,7 +185,7 @@ CoreGraphics, CoreText and Network still re-export their Swift overlays, as in t
 the tree folder does that for the first four. Not rebuildable yet: any library that contains Swift code, such as Speech,
 WidgetKit, SwiftUI or Combine.
 
-Darling does not configure without its Git LFS files (about 50 MB), so their content is downloaded from
+Darling does not configure without its Git LFS files (about 35 MB), so their content is downloaded from
 `https://media.githubusercontent.com/media/darlinghq/` and checked against the hash that the commit records. `git-lfs` is
 not needed, and the servers named in the repositories' `.lfsconfig` are not used. A file that GitHub does not hold, such as
 ICU's data file, stays a pointer and is listed; a target that needs it cannot be built.

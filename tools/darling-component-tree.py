@@ -49,6 +49,19 @@ _SETTINGS = ("core.hooksPath=/dev/null", "core.attributesFile=/dev/null", "crede
              "fetch.recurseSubmodules=false", "gc.auto=0", "maintenance.auto=false")
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *_):
+        return None  # leaves the answer to the handler that raises HTTPError
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def _sha256(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def _environment():
     # the host's compiler flags would end up in the build
     env = {name: value for name, value in os.environ.items()
@@ -285,15 +298,16 @@ class Tree:
             with open(path, "rb") as stream:
                 found = _POINTER.fullmatch(stream.read())
             if not found:
-                raise FixError(f"{shown!r} is a Git LFS pointer of an unknown form")
+                print(f"Git LFS pointer of an unknown form, stays as it is: {shown!r}")
+                continue
             digest, size = found[1].decode(), int(found[2])
             top = os.path.dirname(path)
             while top not in self.checkouts:
                 top = os.path.dirname(top)
             repository, commit = self.checkouts[top]
             kept = os.path.join(store, digest)
-            if not os.path.exists(kept):
-                self.need(2 * size / (1 << 30), f"fetching {shown}")
+            self.need(2 * size / (1 << 30), f"fetching {shown}")
+            if not os.path.exists(kept) or _sha256(kept) != digest:
                 print(f"fetching the content of {shown!r} ({size} bytes)", flush=True)
                 url = f"{MEDIA}{repository}/{commit}/{urllib.parse.quote(os.fsencode(os.path.relpath(path, top)))}"
                 try:
@@ -306,18 +320,19 @@ class Tree:
             shutil.copyfile(kept, path)
 
     def download(self, url, target, digest, size, shown):
-        got, left = hashlib.sha256(), size + 1  # one more, to notice a file that is too long
+        left = size + 1  # one more, to notice a file that is too long
         try:
-            with urllib.request.urlopen(url, timeout=120) as answer, open(target + ".new", "wb") as out:
+            with _OPENER.open(url, timeout=120) as answer, open(target + ".new", "wb") as out:
                 while left and (part := answer.read(min(left, 1 << 20))):
                     left -= len(part)
-                    got.update(part)
                     out.write(part)
         except urllib.error.HTTPError:
             raise
         except (OSError, http.client.HTTPException) as error:
             raise FixError(f"cannot fetch the content of {shown!r}: {error}")
-        if left != 1 or got.hexdigest() != digest:
+        if left > 1:
+            raise FixError(f"the download of {shown!r} ended {left - 1} bytes early. Run again to resume.")
+        if _sha256(target + ".new") != digest:
             raise FixError(f"refused the content of {shown!r}: it is not the file that its Git LFS pointer names")
         os.replace(target + ".new", target)
 

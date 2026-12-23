@@ -75,7 +75,7 @@ def _unchanged(checkout, listing):
                 data = None
         except OSError as error:
             raise FixError(f"refused: the component tree lacks {name}: {error.strerror}")
-        if data is None or blob not in (_blob_id(data), _blob_id(_lfs_pointer(data))):
+        if data is None or _blob_id(data) != blob and _blob_id(_lfs_pointer(data)) != blob:
             raise FixError(f"refused: {name} in the component tree differs from the commit it was made from")
 
 
