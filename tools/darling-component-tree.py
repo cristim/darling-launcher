@@ -347,7 +347,9 @@ class Tree:
         fixed = ["CMAKE_BUILD_TYPE=Release", "ENABLE_TESTS=OFF", "CMAKE_C_COMPILER=clang",
                  "CMAKE_CXX_COMPILER=clang++", "CMAKE_ASM_COMPILER=clang", f"COMPONENTS={_COMPONENTS}",
                  f"DARLING_ARCHS={arch}", "DARLING_SKIP_UNITS=openjdk", "ENABLE_METAL=ON", "SWIFT_TOOLCHAIN=OFF",
-                 "DARLING_REEXPORT_SWIFT_OVERLAYS=ON"]
+                 "DARLING_REEXPORT_SWIFT_OVERLAYS=ON",
+                 # Darling sets it too, but a first configure loses that; the nightly's libraries have no rpath
+                 "CMAKE_SKIP_RPATH=ON"]
         given = [d.split("=", 1)[1] for d in definitions if d.startswith(("SWIFT_TOOLCHAIN=", "SWIFT_TOOLCHAIN:"))]
         if not given or given[-1] in ("OFF", "NO", "FALSE", "0", "N"):
             fixed += self.reexport_definitions()

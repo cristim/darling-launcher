@@ -253,6 +253,7 @@ class ComponentTree(unittest.TestCase):
         configure, ninja = self.calls()
         self.assertIn("-DSWIFT_TOOLCHAIN=OFF", configure[1])
         self.assertIn("-DENABLE_METAL=ON", configure[1])
+        self.assertIn("-DCMAKE_SKIP_RPATH=ON", configure[1])
         self.assertIn("-DDARLING_REEXPORT_SWIFT_OVERLAYS=ON", configure[1])
         self.assertEqual(configure[1][:7], ["--fresh", "-G", "Ninja", "-S", str(source), "-B", build])
         self.assertIn("-DCMAKE_C_COMPILER=clang", configure[1])
