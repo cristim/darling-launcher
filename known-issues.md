@@ -39,6 +39,9 @@
 
 ## Run engine (tools/darling_run)
 
+- On a darlinghq nightly (seen on nightly-20261221-a187a99405) a program that segfaults is reported as `exited` with
+  rc 139, not `crashed`: the nightly writes no `darling crash report`, which is all the engine reads. The CI nightly
+  job (.github/scripts/nightly.sh) expects `crashed` by itself once a nightly has it.
 - A job killed with SIGKILL (or by the OOM killer) cannot tear down: its darling processes and
   `darlingserver` stay on the slot. The supervisor keeps the finished arms, reports the run as
   partial or failed and does not tear down outside the gate, and the next run refuses that dprefix until `darling shutdown` has been

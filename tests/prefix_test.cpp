@@ -333,7 +333,7 @@ private slots:
         QCOMPARE(installAttested(good, sha256File(good), runtimes, first, gh, repository, roomyUnpackedSize, [&] { if (settledPoll(first)) ++settled; return false; }), QString());
         // Settled polls: the one that saw tar finish, one per regular file, one per entry, and the final one before the rename.
         qint64 files = 0, entries = 0;
-        for (QDirIterator it(runtimes + '/' + first, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories); it.hasNext(); it.next()) { ++entries; files += it.fileInfo().isFile() && !it.fileInfo().isSymLink(); }
+        for (QDirIterator it(runtimes + '/' + first, QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories); it.hasNext();) { it.next(); ++entries; files += it.fileInfo().isFile() && !it.fileInfo().isSymLink(); }
         QCOMPARE(qint64(settled), files + entries + 2);
         int polls = 0;
         const QString error = installAttested(good, sha256File(good), runtimes, second, gh, repository, roomyUnpackedSize, [&] { return settledPoll(second) && ++polls == settled; });
