@@ -1,0 +1,60 @@
+name: component-proof
+on:
+  push:
+    branches: [ 'ci/component-proof*' ]
+permissions:
+  contents: read
+concurrency:
+  group: component-proof-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  proof:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Install what the launcher and Darling's configure step need
+      run: |
+        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        sudo apt-get update -q
+        sudo apt-get install -yq --no-install-recommends cmake ninja-build g++ clang lld llvm llvm-dev pkg-config jq xz-utils \
+          qt6-base-dev libplist-dev bubblewrap git bison flex gperf unifdef ruby perl python3 python3-fonttools \
+          libfuse-dev libudev-dev linux-libc-dev gcc-multilib libcairo2-dev librsvg2-dev libgl1-mesa-dev libtiff-dev \
+          libfreetype-dev libelf-dev libxml2-dev libegl1-mesa-dev libglu1-mesa-dev libfontconfig-dev libwayland-dev \
+          libwayland-bin wayland-protocols libxkbcommon-dev libbsd-dev libxrandr-dev libxi-dev libxcursor-dev libgif-dev \
+          libavcodec-dev libavformat-dev libswresample-dev libswscale-dev libavutil-dev libpulse-dev libdbus-1-dev \
+          libxkbfile-dev libssl-dev libedit-dev libcurl4-openssl-dev libcap-dev libcap2-bin libvulkan-dev \
+          libjpeg-dev libpng-dev > /dev/null
+        clang --version | head -1; cmake --version | head -1; df -h --output=avail /
+    - name: Build the launcher
+      run: |
+        cmake -S . -B build -G Ninja > configure.log 2>&1 || { cat configure.log; exit 1; }
+        cmake --build build --target darling-launcher > build.log 2>&1 || { grep -v '^\[' build.log; exit 1; }
+    - name: Install the newest nightly
+      run: bash .github/scripts/nightly.sh install "$PWD/build/darling-launcher"
+    - name: Make its component tree
+      run: |
+        time python3 -I tools/darling-component-tree.py "$(cat ~/nightly-ci/id)" --jobs 4
+        tree=~/.darling-launcher/component-trees/$(cat ~/nightly-ci/id)
+        echo "link lines with -rpath: $(grep -c -- '-Wl,-rpath,' "$tree/build/build.ninja" || true)"
+        jq '{commit, repos: (.repos | length)}' "$tree/component-tree.json"
+        time python3 -I tools/darling-component-tree.py "$(cat ~/nightly-ci/id)" | tee again.log
+        grep -q 'already complete' again.log
+    - name: Rebuild OpenDirectory, CoreText and Foundation
+      run: |
+        out=$PWD/proof tree=$(realpath ~/.darling-launcher/component-trees/"$(cat ~/nightly-ci/id)") bad=0
+        mkdir "$out" && cp -r tools "$out/tools" && touch "$out/marker"
+        for pair in OpenDirectory:A CoreText:A Foundation:C; do
+          name=${pair%:*}
+          PYTHONDONTWRITEBYTECODE=1 python3 -I .github/scripts/component-proof.py "$out" "$name" \
+            "/System/Library/Frameworks/$name.framework/Versions/${pair#*:}/$name" ~/.darling-launcher "$(cat ~/nightly-ci/id)" ||
+            { echo "::error::$name failed"; bad=1; }
+        done
+        [[ -z $(find "$tree/build/" -name '*_placeholder.dylib') ]] || { echo "::error::placeholders in the build tree"; bad=1; }
+        [[ -z $(find "$tree/source/" -cnewer "$out/marker") ]] || { echo "::error::the source tree was changed"; bad=1; }
+        df -h --output=avail /; exit $bad
