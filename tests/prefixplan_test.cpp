@@ -29,8 +29,8 @@ Entry entry(const QByteArray &path, quint32 mode, const QByteArray &content = {}
     return e;
 }
 Result run(const Runtime &from, const Runtime &to, const QVector<Entry> &entries, const Imports &imports = {},
-           bool markersReadable = true, qint64 limit = 1000) {
-    Table table(from, to, imports, markersReadable, limit);
+           bool markersReadable = true, qint64 limit = 1000, std::function<bool(const Entry &)> generated = {}) {
+    Table table(from, to, imports, markersReadable, limit, std::move(generated));
     for (const Entry &e : entries) table.add(e);
     return table.finish();
 }
@@ -482,58 +482,129 @@ private slots:
         QCOMPARE(result.kept.size(), 4);
         QCOMPARE(rows(result.blocking), QStringList());
     }
-    // What a measured start leaves over shipped paths: never moved and never in the way.
+    // What a measured start leaves over shipped paths: never in the way.
     void plan_start_written_not_blocking() {
         const QByteArray anchors = "System/Library/Security/Certificates.bundle/Contents/Resources/";
+        const QByteArray version = "System/Library/CoreServices/SystemVersion";
         const Runtime from{{"private/etc/ssl/cert.pem", {kFile, "old"}}, {anchors + "certsIndex.data", {kFile, "old"}},
-                           {anchors + "certsTable.data", {kFile, "old"}}, {"private/var/run/syslog", {kLink, "t"}},
+                           {anchors + "certsTable.data", {kFile, "old"}}, {version + ".plist", {kFile, "old"}},
+                           {version + "Compat.plist", {kFile, "old"}}, {"private/var/run/syslog", {kLink, "t"}},
                            {"private/var/run/gone", {kLink, "t"}}, {"private/var/run/folder", {kLink, "t"}},
                            {"private/var/run/hidden", {kDir, {}}}};
         Runtime to = from;
         for (auto &shipped : to)
             if (shipped.mode == kFile) shipped.content = "new";
-        const QVector<Entry> entries{entry(anchors + "certsIndex.data", kFile, "written"), entry(anchors + "certsTable.data", kFile, "old"),
+        const QVector<Entry> entries{entry(version + ".plist", kFile, "written"), entry(version + "Compat.plist", kWhiteout),
+                                     entry(anchors + "certsIndex.data", kFile, "written"),
+                                     entry(anchors + "certsTable.data", kFile, "written"),
                                      entry("private/etc/ssl/cert.pem", kFile, "written"), entry("private/var/run/folder", kDir),
                                      entry("private/var/run/folder/in", kFile, "u"), entry("private/var/run/gone", kWhiteout),
                                      entry("private/var/run/hidden", kFile, "u"), entry("private/var/run/syslog", S_IFSOCK)};
-        const Result result = run(from, to, entries);
+        const auto marked = [](const Entry &e) { return e.path == "private/etc/ssl/cert.pem"; };
+        const Result result = run(from, to, entries, {}, true, 1000, marked);
         QCOMPARE(rows(result.blocking) + rows(result.moves), QStringList());
-        QCOMPARE(result.counts[int(Rule::LauncherFile)], 8);
+        QCOMPARE(result.counts[int(Rule::LauncherFile)], 10);
         // Without proof about opaque markers as well.
-        QCOMPARE(rows(run(from, to, entries, {}, false).blocking), QStringList());
+        QCOMPARE(rows(run(from, to, entries, {}, false, 1000, marked).blocking), QStringList());
+    }
+    // A copy of the old runtime's file is stale there as anywhere, so that the new one's shows.
+    void oldCopiesAtRewrittenPathsAreStale() {
+        const QByteArray anchors = "System/Library/Security/Certificates.bundle/Contents/Resources/";
+        const QByteArray version = "System/Library/CoreServices/SystemVersion";
+        Runtime from, to;
+        QVector<Entry> entries;
+        for (const QByteArray &path : {version + ".plist", version + "Compat.plist", anchors + "certsIndex.data",
+                                       anchors + "certsTable.data", QByteArray("private/etc/ssl/cert.pem")}) {
+            from.insert(path, {kFile, "old"});
+            to.insert(path, {kFile, "new"});
+            entries << entry(path, kFile, "old");
+        }
+        const Result result = run(from, to, entries, {}, true, 1000, [](const Entry &) { return true; });
+        QCOMPARE(result.counts[int(Rule::Stale)], 5);
+        QCOMPARE(result.moves.size(), 5);
     }
     // Everything next to those paths is judged as before.
     void onlyWhatAStartWritesIsExempt_data() {
         QTest::addColumn<QByteArray>("path");
         QTest::addColumn<quint32>("mode");
+        QTest::addColumn<bool>("marked");
         QTest::addColumn<int>("rule");
         const QByteArray cert = "private/etc/ssl/cert.pem";
         const QByteArray index = "System/Library/Security/Certificates.bundle/Contents/Resources/certsIndex.data";
-        QTest::newRow("below var, not var/run") << QByteArray("private/var/db/f") << kFile << int(Rule::ChangedSystemFile);
-        QTest::newRow("a name that begins alike") << QByteArray("private/var/running") << kFile << int(Rule::ChangedSystemFile);
-        QTest::newRow("the run folder itself") << QByteArray("private/var/run") << kFile << int(Rule::ChangedSystemFile);
-        QTest::newRow("a removal elsewhere") << QByteArray("private/var/db/f") << kWhiteout << int(Rule::Whiteout);
-        QTest::newRow("another cert.pem") << QByteArray("etc/ssl/cert.pem") << kFile << int(Rule::ChangedSystemFile);
-        QTest::newRow("a link for cert.pem") << cert << kLink << int(Rule::ChangedSystemFile);
-        QTest::newRow("a link for the index") << index << kLink << int(Rule::ChangedSystemFile);
-        QTest::newRow("cert.pem removed") << cert << kWhiteout << int(Rule::Whiteout);
-        QTest::newRow("a folder for cert.pem") << cert << kDir << int(Rule::FilledDirectory);
+        const QByteArray version = "System/Library/CoreServices/SystemVersion.plist";
+        const auto row = [](const char *name, const QByteArray &path, quint32 mode, Rule rule, bool marked = true) {
+            QTest::newRow(name) << path << mode << marked << int(rule);
+        };
+        row("below var, not var/run", "private/var/db/f", kFile, Rule::ChangedSystemFile);
+        row("a name that begins alike", "private/var/running", kFile, Rule::ChangedSystemFile);
+        row("the run folder itself", "private/var/run", kFile, Rule::ChangedSystemFile);
+        row("a removal elsewhere", "private/var/db/f", kWhiteout, Rule::Whiteout);
+        row("another cert.pem", "etc/ssl/cert.pem", kFile, Rule::ChangedSystemFile);
+        row("cert.pem edited by hand", cert, kFile, Rule::ChangedSystemFile, false);
+        row("a link for cert.pem", cert, kLink, Rule::ChangedSystemFile);
+        row("a link for the index", index, kLink, Rule::ChangedSystemFile);
+        row("a link for SystemVersion.plist", version, kLink, Rule::ChangedSystemFile);
+        row("cert.pem removed", cert, kWhiteout, Rule::Whiteout);
+        row("SystemVersion.plist removed", version, kWhiteout, Rule::Whiteout);
+        row("a folder for cert.pem", cert, kDir, Rule::FilledDirectory);
     }
     void onlyWhatAStartWritesIsExempt() {
         QFETCH(QByteArray, path);
         QFETCH(quint32, mode);
+        QFETCH(bool, marked);
         QFETCH(int, rule);
         const Runtime runtime{{path, {kFile, "shipped"}}};
         QVector<Entry> entries{entry(path, mode, "mine")};
         if (mode == kDir) entries << entry(path + "/mine", kFile, "u");
-        QCOMPARE(rows(run(runtime, runtime, entries).blocking), QStringList({QString::fromUtf8(path) + ':' + QString::number(rule)}));
+        const Result result = run(runtime, runtime, entries, {}, true, 1000, [marked](const Entry &) { return marked; });
+        QCOMPARE(rows(result.blocking), QStringList({QString::fromUtf8(path) + ':' + QString::number(rule)}));
     }
     // A removal can also be a plain file with a mark.
     void aMarkedRemovalOfACertificateFileBlocks() {
         const Runtime runtime{{"private/etc/ssl/cert.pem", {kFile, "shipped"}}};
         Entry marked = entry("private/etc/ssl/cert.pem", kFile);
         marked.overlay.insert("whiteout", "y");
-        QCOMPARE(rows(run(runtime, runtime, {marked}).blocking), QStringList({"private/etc/ssl/cert.pem:6"}));
+        const Result result = run(runtime, runtime, {marked}, {}, true, 1000, [](const Entry &) { return true; });
+        QCOMPARE(rows(result.blocking), QStringList({"private/etc/ssl/cert.pem:6"}));
+    }
+    // The plan reads the marker from the prefix itself.
+    void aCertPemIsExemptOnlyWithTheImportsMarker() {
+        const QByteArray marker = "# Generated by darling-hostcerts-import from the host's certificate bundle.\n";
+        const QString name = "private/etc/ssl/cert.pem", path = prefix + '/' + name;
+        QVERIFY(QDir(home(".darling-launcher")).removeRecursively());
+        QVERIFY(install(kOld, {{name, "old"}}) && install(kNew, {{name, "new"}}));
+        QString error;
+        QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
+        const auto blocked = [&](const QByteArray &content) {
+            Plan plan;
+            if (!writeFile(path, content) || !make(request(), &plan, &error)) return QStringList({error});
+            return rows(plan.result.blocking);
+        };
+        QCOMPARE(blocked(marker + "host"), QStringList());
+        QCOMPARE(blocked("mine\n" + marker), QStringList({name + ":12"}));
+        QCOMPARE(blocked("#"), QStringList({name + ":12"}));
+
+        QVERIFY(writeFile(path, marker));
+        struct stat st;
+        QCOMPARE(::lstat(QFile::encodeName(path).constData(), &st), 0);
+        Entry e = entry(name.toUtf8(), st.st_mode);
+        e.inode = st.st_ino;
+        e.size = st.st_size;
+        e.mtimeNs = qint64(st.st_mtim.tv_sec) * 1000000000 + st.st_mtim.tv_nsec;
+        e.ctimeNs = qint64(st.st_ctim.tv_sec) * 1000000000 + st.st_ctim.tv_nsec;
+        QVERIFY(generatedCertPem(prefix, e));
+        // Changed since the scan.
+        for (qint64 Entry::*field : {&Entry::size, &Entry::mtimeNs, &Entry::ctimeNs}) {
+            Entry other = e;
+            other.*field += 1;
+            QVERIFY(!generatedCertPem(prefix, other));
+        }
+        Entry other = e;
+        other.inode += 1;
+        QVERIFY(!generatedCertPem(prefix, other));
+        // No link is followed, also not to a marked file.
+        QVERIFY(QFile::rename(path, path + ".real") && QFile::link("cert.pem.real", path));
+        QVERIFY(!generatedCertPem(prefix, e));
     }
     void plan_whiteout_blocks() {
         const Runtime runtime{{"f", {kFile, "x"}}};

@@ -74,9 +74,11 @@
 - Once another runtime was recorded for a path, a prefix made again there stays held back.
 - The window knows the records in a data folder of the Python tools only when it has their
   `DARLING_LAUNCHER_DATA_DIR` in its own environment.
-- What a start writes over shipped files is kept and never reported: everything below `private/var/run`, and
-  `cert.pem`, `certsIndex.data` and `certsTable.data` as regular files. With the guest's `ImportHostCertificates`
-  preference off the import writes none of the three, so a changed one stays and hides the new nightly's file.
+- What a start writes over shipped files is listed as kept and never blocking: everything below `private/var/run`,
+  `certsIndex.data`, `certsTable.data`, `SystemVersion.plist` and `SystemVersionCompat.plist` (also removed) when they
+  differ from the old nightly's, and a `cert.pem` that begins with the certificate import's marker line. An edit by
+  hand to any of them but `cert.pem` is therefore not told apart, and with the guest's `ImportHostCertificates`
+  preference off a changed certificate file stays and hides the new nightly's.
 - A plan has only run on test fixtures and, in CI, on a new prefix after two starts with no app. No real update has
   been applied.
 - Removing an app drops its catalog record and with it the list of libraries imported for it, so a plan no longer

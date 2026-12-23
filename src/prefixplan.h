@@ -39,11 +39,16 @@ struct Result {
 // Whether the content of this file is needed to decide about it.
 bool needsHash(const Manifest::Entry &e, const Runtime &from, const Runtime &to);
 
+// Whether the file of this entry of <prefix> is still the scanned one and begins as the certificate import's cert.pem.
+bool generatedCertPem(const QString &prefix, const Manifest::Entry &e);
+
 // Takes the entries of a prefix in manifest order.
 class Table {
 public:
     // markersReadable: the prefix is proven never to have had a trusted.overlay.* marker, which cannot be read here.
-    Table(const Runtime &from, const Runtime &to, const Imports &imports, bool markersReadable, qint64 listLimit);
+    // generated: asked about a cert.pem only; unset counts as no.
+    Table(const Runtime &from, const Runtime &to, const Imports &imports, bool markersReadable, qint64 listLimit,
+          std::function<bool(const Manifest::Entry &)> generated = {});
     void add(Manifest::Entry e);
     Result finish();
 private:
@@ -55,6 +60,7 @@ private:
     const Imports &imports;
     const bool markersReadable;
     const qint64 listLimit;
+    const std::function<bool(const Manifest::Entry &)> generated;
     Result result;
     QList<QByteArray> opaque; // opaque directories above the current entry
     QVector<Manifest::Entry> tree; // a directory where the new runtime has a non-directory, and what follows below it
