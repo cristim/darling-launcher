@@ -1,128 +1,38 @@
 name: ci
-
+# Only on the throwaway mutants branch: each job plants one error and passes when the tests catch it.
 on:
   push:
-    branches: [ main, 'ci/**' ]
-  workflow_dispatch:
-
+    branches: [ 'ci/update-checks-mutants*' ]
 permissions:
   contents: read
-
-concurrency:
-  # A run by hand and a push do not end each other, and every push to main is tested.
-  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: true
-
-defaults:
-  run:
-    shell: bash
-
 jobs:
-  test:
-    # The plain runner, not a container: 26.04 has Qt 6 and the libraries the nightly needs, and its user is
-    # unprivileged (no root-only skips) with a systemd user manager for the memory limit tests.
+  mutant:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - { mutant: error-counts-as-empty, test: launcher-nightlyruntime-tests }
+        - { mutant: false-overwritten, test: launcher-nightlyruntime-tests }
+        - { mutant: second-folder-not-updated, test: launcher-nightlyruntime-tests }
+        - { mutant: other-folder-not-read, test: launcher-nightlyruntime-tests }
+        - { mutant: bin-link-accepted, test: launcher-nightly-install-tests }
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
-    - name: Install the build and test tools
-      run: |
+    - run: |
         sudo apt-get update -q
         sudo apt-get install -yq --no-install-recommends cmake ninja-build g++ clang pkg-config qt6-base-dev \
           qt6-image-formats-plugins libplist-dev libwayland-client0 bubblewrap xvfb xauth x11-utils imagemagick pkexec > /dev/null
-    - name: Allow user namespaces and start a user session
-      run: |
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        sudo loginctl enable-linger "$USER"
-        export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-        for _ in $(seq 30); do [[ -S $XDG_RUNTIME_DIR/bus ]] && break; sleep 1; done
-        systemd-run --user --scope --quiet -p MemoryMax=64M true
-        echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
-        echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
-    - name: Build
+    - name: Plant the error, build and expect the test to fail
       run: |
+        patch -p1 < .github/mutants/${{ matrix.mutant }}.patch
         cmake -S . -B build -G Ninja > configure.log 2>&1 || { cat configure.log; exit 1; }
-        cmake --build build > build.log 2>&1 || { grep -v '^\[' build.log; exit 1; }
-    - name: C++ and Python tests (ctest)
-      run: ctest --test-dir build --output-on-failure --output-junit junit.xml
-    # not a CMake test
-    - name: Python tests of the handoff checker
-      run: |
-        PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests/handoff-oracle -v > oracle.log 2>&1 ||
-          { cat oracle.log; exit 1; }
-        tail -4 oracle.log
-    - name: What ran and what was skipped
-      if: always()
-      run: |
-        log=build/Testing/Temporary/LastTest.log
-        [[ -f $log ]] || exit 0
-        echo "ctest entries: $(grep -c '<testcase ' build/junit.xml)"
-        echo "C++ (QtTest) totals: $(awk '/^Totals:/ { p += $2; f += $4; s += $6 } END { print p+0 " passed, " f+0 " failed, " s+0 " skipped" }' "$log")"
-        grep -E '^Ran [0-9]+ tests?|^OK|^FAILED' "$log" oracle.log || true
-        grep -hE -A1 '^SKIP ' "$log" || true
-        grep -h ' \.\.\. skipped ' "$log" oracle.log || true
-        # The only skips this runner may have: the first runs as launcher-safefs-owner-tests, the runner's disk is
-        # ext4, and the five Python ones are the real X server tests, which their suite runs again in namespaces.
-        other=$(grep -h '^SKIP ' "$log" | grep -vE '(SafeFsTest::openWriteResumeRefusesAFileOwnedByAnotherUser|DiskFloorTest::btrfsIsIdentifiedAndItsMetadataChecked)\(' || true)
-        other+=$(grep -h 'skipped=' "$log" oracle.log | grep -vx 'OK (skipped=5)' || true)
-        [[ -z $other ]] || { echo "::error::unexpected skips: $other"; exit 1; }
-        # Also red when the Python suites were not registered at all.
-        grep -q 'real tools: a client without the cookie was refused' "$log" || { echo "::error::the real Xvfb tests did not run"; exit 1; }
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: failure()
-      with:
-        name: test-logs
-        path: |
-          configure.log
-          build.log
-          oracle.log
-          build/Testing/Temporary/LastTest.log
-        retention-days: 14
-    - run: tar -cf launcher.tar -C build darling-launcher
-      if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
-      with:
-        name: launcher
-        path: launcher.tar
-        retention-days: 1
-
-  nightly:
-    needs: test
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
-    runs-on: ubuntu-26.04
-    timeout-minutes: 45
-    steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-      with:
-        name: launcher
-    - name: Install the launcher's and the nightly's host libraries
-      run: |
-        sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        sudo apt-get update -q
-        sudo apt-get install -yq --no-install-recommends jq clang lld xz-utils xdg-user-dirs libqt6widgets6 libqt6network6 \
-          libqt6concurrent6 libplist-2.0-4 libstdc++6 libegl1 libgl1 libglu1-mesa libx11-6 libxcursor1 libxext6 libxi6 \
-          libxrandr2 libxkbfile1 libxkbcommon0 libwayland-client0 libwayland-cursor0 libcairo2 libfontconfig1 libfreetype6 \
-          libgif7 libjpeg-turbo8 libpng16-16t64 libtiff6 libpulse0 libavcodec62 libavformat62 libavutil60 libswresample6 \
-          libswscale9 libdbus-1-3 libfuse2t64 fuse3 libvulkan1 libllvm21 libgbm1 ocl-icd-libopencl1 > /dev/null
-        mkdir launcher && tar -xf launcher.tar -C launcher
-    - run: bash .github/scripts/nightly.sh install "$PWD/launcher/darling-launcher"
-    - name: First boot and a program of the nightly, through the run engine
-      run: bash .github/scripts/nightly.sh boot
-    - name: A compiled program that exits 0, exits 3 and crashes
-      run: bash .github/scripts/nightly.sh programs
-    - name: A changed system file stops the start
-      run: bash .github/scripts/nightly.sh tamper "$PWD/launcher/darling-launcher"
-    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-      if: failure()
-      with:
-        name: nightly-logs
-        path: |
-          ~/.darling-launcher/runs/
-          ~/.darling-launcher/logs/
-        retention-days: 14
+        cmake --build build --target darling-launcher ${{ matrix.test }} > build.log 2>&1 || { grep -v '^\[' build.log; exit 1; }
+        rc=0; ctest --test-dir build -R '^${{ matrix.test }}$' --no-tests=error --output-on-failure > test.log 2>&1 || rc=$?
+        grep -E '^(FAIL!|Totals:)|tests passed' test.log || tail -30 test.log
+        if ((rc == 0)); then echo "::error::${{ matrix.mutant }} survived"; exit 1; fi
+        grep -q '^FAIL!' test.log || { echo "::error::${{ matrix.mutant }}: the tests did not run to a failure"; exit 1; }

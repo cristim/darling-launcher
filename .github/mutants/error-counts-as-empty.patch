@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -67,7 +67,7 @@
+         return SafeFs::listDir(dir.fd, &names) && names.isEmpty();
+     }
+     struct stat st;
+-    return ::lstat(path.constData(), &st) != 0 && errno == ENOENT;
++    return ::lstat(path.constData(), &st) == 0 || true;
+ }
+ // Empty *receipt when the nightly has none, or is not installed.
+ bool readReceipt(const QString &nightly, QJsonObject *receipt, QString *error) {

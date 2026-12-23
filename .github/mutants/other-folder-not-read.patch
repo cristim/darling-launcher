@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -222,7 +222,7 @@
+     // The Python tools may keep a record of this prefix in their own data folder.
+     QStringList paths{path};
+     if (const QString tools = qEnvironmentVariable("DARLING_LAUNCHER_DATA_DIR"); QDir::isAbsolutePath(tools))
+-        paths << recordPath(prefix, QDir::cleanPath(tools));
++        paths.reserve(2);
+     paths.removeDuplicates();
+     // Only nightlies are sure to run rootless, so only they leave no trusted.overlay.* marker, which the update plan
+     // cannot read.

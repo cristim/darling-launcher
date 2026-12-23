@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -249,7 +249,7 @@
+     }
+     if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
+     else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
+-    if (setuid) record.insert("never_setuid", false);
++    if (setuid && !(!id(launcher).isEmpty() && absentOrEmpty(prefix))) record.insert("never_setuid", false);
+     else if (absentOrEmpty(prefix)) record.insert("never_setuid", true);
+     record.insert("prefix", prefix);
+     record.insert("launcher", launcher);

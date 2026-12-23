@@ -1,0 +1,11 @@
+--- a/src/nightlyruntime.cpp
++++ b/src/nightlyruntime.cpp
+@@ -254,7 +254,7 @@
+     record.insert("prefix", prefix);
+     record.insert("launcher", launcher);
+     // false reaches the other records first: when one cannot be written, nothing is started. A damaged one is left as it is.
+-    for (int i = 1; setuid && i < paths.size(); ++i) {
++    for (int i = paths.size(); setuid && i < paths.size(); ++i) {
+         if (held[i].isEmpty() || held[i].value("never_setuid") == QJsonValue(false)) continue;
+         held[i].insert("never_setuid", false);
+         if (!writeRecord(paths[i], held[i], error)) return false;
