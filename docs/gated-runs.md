@@ -193,8 +193,9 @@ none counts as its own). Crashes of other processes, forked children included, l
 `child_crashes` (`count`, `first`); `"fail_on_child_crash": true` on an app makes any of them `crashed`, which an `exe`
 that only wraps the program under test needs. Darling reports a crash only when the signal kills the process: a
 program that handles it and exits is judged by its exit code and output.
-A nightly may write no crash reports at all. An app without `expect` whose exit code is that of a fatal signal (139 is
-SIGSEGV, 134 SIGABRT) is then `crashed` with `crash` `null` and the exit code in `reason`; with `expect` it is `unmet`.
+A nightly may write no crash reports at all. An app that would be `exited` but has the exit code of a fatal signal (139 is
+SIGSEGV, 134 SIGABRT) is then `crashed`, with `crash` `null` and the exit code in `reason`. A wrapper that passes on the
+exit code of its crashed child cannot be told apart in that case. With `expect`, the exit code is compared as usual.
 
 Results:
 

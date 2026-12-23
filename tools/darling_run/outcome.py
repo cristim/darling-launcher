@@ -140,9 +140,10 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     if own and not any(_holder(e["path"], _resolved(arm["prepend"])) in own for e in expected_loaded if "path" in e):
         return outcome("unverified", "the app's own prepend: no loaded expect_loaded path lies in it")
     if not expect:
-        # Not every Darling writes crash reports; then the exit code is all there is.
+        # Not every Darling writes crash reports; then the exit code is all there is. A report about a child shows that
+        # this one does, and a wrapper passes its child's exit code on.
         signal = FATAL_SIGNALS.get(record.rc - 128)
-        if signal and not record.timed_out:
+        if signal and not record.timed_out and not found.child_crashes:
             return outcome("crashed", f"exit code {record.rc}, as after {signal}; there is no crash report")
         return outcome("exited")
     if found.verdict.get("require_undecided"):
