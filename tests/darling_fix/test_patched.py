@@ -79,6 +79,12 @@ class Arms(unittest.TestCase):
             fcntl.flock(other, fcntl.LOCK_EX)
             self.refused("darling-component-tree is working on")
         shutil.rmtree(self.out)
+        marker.unlink()
+        marker.symlink_to("elsewhere")
+        self.refused("cannot lock .*component-tree-n: ")
+        shutil.rmtree(self.out)
+        marker.unlink()
+        marker.touch()
         build = self.build
 
         def locked(*args, **kwargs):

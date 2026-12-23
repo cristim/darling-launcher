@@ -116,11 +116,15 @@ def _kept(source):
     locks = []
     try:
         for marker in markers:
-            locks.append(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW))
-            fcntl.flock(locks[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+            try:
+                locks.append(os.open(marker, os.O_RDONLY | os.O_NOFOLLOW))
+                fcntl.flock(locks[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise FixError(f"darling-component-tree is working on {os.path.dirname(source)}. "
+                               "Try again when it has ended.")
+            except OSError as error:
+                raise FixError(f"cannot lock {marker}: {error.strerror}")
         yield
-    except BlockingIOError:
-        raise FixError(f"darling-component-tree is working on {os.path.dirname(source)}. Try again when it has ended.")
     finally:
         for lock in locks:
             os.close(lock)
