@@ -315,6 +315,13 @@ class ComponentTree(unittest.TestCase):
         os.environ["FAKE_FAIL"] = "ninja"
         self.assertEqual(self.run_tool("-D", "X=1")[0], 1)
         del os.environ["FAKE_FAIL"]
+        self.assertEqual(json.loads(record.read_text()), {**made, "settings": None})
+        calls = len(self.calls())
+        self.assertNotIn("already complete", self.run_tool()[1])  # the failed run had left X=1 in the build
+        self.assertEqual(len(self.calls()), calls + 2)
+        self.assertEqual(json.loads(record.read_text()), made)
+        with mock.patch.object(tool, "check_tools", side_effect=tool.FixError("cmake is needed")):
+            self.assertIn("cmake is needed", self.run_tool("-D", "X=1")[1])
         self.assertEqual(json.loads(record.read_text()), made)
         status, output = self.run_tool("-D", "X=1")
         self.assertEqual(status, 0, output)
@@ -327,6 +334,20 @@ class ComponentTree(unittest.TestCase):
         calls = len(self.calls())
         self.assertEqual(self.run_tool()[0], 0)
         self.assertEqual(len(self.calls()), calls + 2)
+
+    def test_a_complete_tree_is_left_as_it_is(self):
+        self.assertEqual(self.run_tool()[0], 0)
+        include = self.tree / "swift-reexports.cmake"
+        os.utime(include, (1, 1))
+        self.assertIn("already complete", self.run_tool()[1])
+        self.assertEqual(include.stat().st_mtime, 1)
+        record = self.tree / "component-tree.json"
+        for damaged in ("", "[]", "{}", '{"commit": "a"}'):
+            with self.subTest(damaged):
+                record.write_text(damaged)
+                status, output = self.run_tool()
+                self.assertEqual((status, record.read_text()), (1, damaged))
+                self.assertIn("component-tree.json is damaged", output)
 
     def test_refuses_lfs_content_that_the_pointer_does_not_name(self):
         for content, message in ((CONTENT[:-1], "ended 1 bytes early"), (CONTENT + "x", "refused the content of 'data.bin'"),

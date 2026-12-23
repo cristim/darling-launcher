@@ -40,7 +40,7 @@ _ARCHS = {"x86_64": "x86_64", "aarch64": "arm64"}
 _REEXPORTERS = ("foundation", "AppKit", "CoreGraphics", "CoreText")
 _PLACEHOLDERS = ("Foundation", "AppKit", "CoreGraphics", "CoreText", "Network")
 # sizes in GiB of what each step adds, measured with nightly-20261221-a187a99405 (0.01, 0.2, 3.0, 0.3, 0.01) and rounded up
-HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.1, 0.3, 3.2, 0.4, 0.1
+HISTORY, SUPERPROJECT, SUBMODULES, CONFIGURE, TOOLS = 0.1, 0.3, 3.1, 0.4, 0.1
 _ID = re.compile(r"nightly-(\d{8})-([0-9a-f]{10})")
 _LFS = b"version https://git-lfs.github.com/spec/"
 _POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (\d{1,12})\n")
@@ -163,8 +163,11 @@ class Tree:
         """The -D settings that make the _REEXPORTERS link their Swift placeholders without a toolchain."""
         # included by project(), so the value holds in those directories only; CMake reruns read it again
         include = os.path.join(self.root, "swift-reexports.cmake")
-        with open(include, "w", encoding="utf-8") as stream:
-            stream.write("set(SWIFT_TOOLCHAIN_FOUND TRUE)\n")
+        # written once: a newer file would make ninja configure again
+        if not os.path.exists(include):
+            with open(include + ".new", "w", encoding="utf-8") as stream:
+                stream.write("set(SWIFT_TOOLCHAIN_FOUND TRUE)\n")
+            os.replace(include + ".new", include)
         return [f"CMAKE_PROJECT_{project}_INCLUDE={include}" for project in _REEXPORTERS]
 
     def run(self, argv, env, capture=False):
@@ -398,14 +401,19 @@ def record(tree, commit, repos, settings):
 
 def configure_again(tree, jobs, settings):
     """For a complete tree. False when it already has these settings."""
-    with open(tree.done, encoding="utf-8") as stream:
-        done = json.load(stream)
-    if done.get("settings") == settings:
+    try:
+        with open(tree.done, encoding="utf-8") as stream:
+            done = json.load(stream)
+        commit, repos, before = done["commit"], done["repos"], done.get("settings")
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise FixError(f"{tree.done} is damaged. Move it aside to have the tree made again.")
+    if before == settings:
         return False
     check_tools()
-    # recorded last, so that a run that fails here is repeated
-    tree.configure_and_build(done["commit"], jobs, settings)
-    record(tree, done["commit"], done["repos"], settings)
+    # after a failure the build has neither the old settings nor these, so the next run configures whatever it asks for
+    record(tree, commit, repos, None)
+    tree.configure_and_build(commit, jobs, settings)
+    record(tree, commit, repos, settings)
     return True
 
 
