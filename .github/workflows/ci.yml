@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A run by hand and a push do not end each other, and every push to main is tested.
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -67,7 +68,7 @@ jobs:
         other=$(grep -h '^SKIP ' "$log" | grep -vE '(SafeFsTest::openWriteResumeRefusesAFileOwnedByAnotherUser|DiskFloorTest::btrfsIsIdentifiedAndItsMetadataChecked)\(' || true)
         other+=$(grep -h 'skipped=' "$log" oracle.log | grep -vx 'OK (skipped=5)' || true)
         [[ -z $other ]] || { echo "::error::unexpected skips: $other"; exit 1; }
-        # The engine's test with a real Xvfb skips itself quietly where it cannot run.
+        # Also red when the Python suites were not registered at all.
         grep -q 'real tools: a client without the cookie was refused' "$log" || { echo "::error::the real Xvfb tests did not run"; exit 1; }
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: failure()
@@ -80,7 +81,9 @@ jobs:
           build/Testing/Temporary/LastTest.log
         retention-days: 14
     - run: tar -cf launcher.tar -C build darling-launcher
+      if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/heads/ci/nightly')
       with:
         name: launcher
         path: launcher.tar

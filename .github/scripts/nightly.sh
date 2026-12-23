@@ -11,10 +11,12 @@ nightly_id() { cat "$work/id"; }
 root() { echo "$data/runtimes/$(nightly_id)/opt/darling"; }
 
 install_newest() {
-	local launcher=$1 build result dir
+	local launcher=$1 builds build result dir
 	mkdir -p "$work"
-	build=$("$launcher" nightly list --json --limit 20 |
-		jq -er '[.data.builds[] | select(.complete and (.tooOld | not))] | max_by(.date).id')
+	builds=$("$launcher" nightly list --json --limit 20)  # newest first
+	build=$(jq -er '[.data.builds[] | select(.complete and (.tooOld | not))][0].id' <<< "$builds")
+	jq -e --arg build "$build" '.data.builds[0].id == $build' <<< "$builds" > /dev/null ||
+		echo "::warning::testing $build: the newest nightly is incomplete, $(jq -c '.data.builds[0]' <<< "$builds")"
 	echo "$build" > "$work/id"
 	result=$("$launcher" nightly install "$build" --json) || die "install failed: $result"
 	dir=$data/runtimes/$build
@@ -93,8 +95,10 @@ programs() {
 	while read -r log; do echo "--- $log"; tail -20 "$log"; done < <(jq -r '.arms[0].apps[].log' <<< "$state")
 	# A segfault is "crashed" only where Darling writes a crash report for it. Where the nightly has no such
 	# report, the engine can only say it exited with 139; this turns strict by itself once one has it.
-	local crash=crashed
-	if ! grep -rqaF '=== darling crash report' "$(root)"; then
+	local crash=crashed searched=0
+	grep -rqaF '=== darling crash report' "$(root)" || searched=$?
+	((searched < 2)) || die "cannot search the nightly for its crash report"
+	if ((searched == 1)); then
 		crash=exited
 		echo "::warning::this nightly writes no crash report: that a crash is reported as \"crashed\" is NOT covered"
 	fi
