@@ -149,8 +149,8 @@ static QString run(const Request &request, const DiskCheck &diskFloor, const Can
     if (!Manifest::save(runtimes, pending, scan, &error)) return abandon(cancelled() ? "Cancelled" : "cannot write the file manifest: " + error);
     QJsonObject programs;
     if (!NightlyRuntime::hashPrograms(staging, &programs, &error)) return abandon("cannot hash the programs: " + error);
-    // A start refuses what is no regular file, listed or not.
-    for (auto it = programs.begin(); it != programs.end();) it = it.value().toString().isEmpty() ? programs.erase(it) : it + 1;
+    for (auto it = programs.constBegin(); it != programs.constEnd(); ++it)
+        if (it.value().toString().isEmpty()) return abandon("opt/darling/bin/" + it.key() + " is not a regular file, so no start would accept it");
     LauncherLog::write("runtime", QString("hashed the files of %1 in %2 ms").arg(id).arg(hashing.elapsed()));
     const QJsonObject receipt{{"schema", 1}, {"date", build.section('-', 0, 0)}, {"commit", build.section('-', 1)}, {"arch", request.arch}, {"signed", false},
                               {"manifest_sha256", QString::fromLatin1(digest.result().toHex())}, {"programs", programs},

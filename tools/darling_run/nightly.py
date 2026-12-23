@@ -111,10 +111,11 @@ def _hashes_by_name(programs):
 def program_changes(folder, recorded, stop=lambda: False):
     """The first difference, by name, between the programs the receipt lists and those in folder, or why that cannot be
     told, else empty. As programChanges does."""
-    walk = manifest._Walk(lambda entry: True, stop)
+    # What lies deeper is left alone, as by hashPrograms: its folder already differs.
+    walk = manifest._Walk(lambda entry: True, stop, skip=lambda path: b"/" in path)
     try:
-        # A sha256 only for a regular file. What lies deeper is left alone: its folder already differs.
-        found = {os.fsdecode(entry.path): entry.sha256 for entry in walk.tree(folder) if b"/" not in entry.path}
+        # A sha256 only for a regular file.
+        found = {os.fsdecode(entry.path): entry.sha256 for entry in walk.tree(folder)}
     except (manifest.Damaged, OSError) as error:
         return f"the files cannot be checked: {error}"
     if stop():

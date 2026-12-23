@@ -64,6 +64,14 @@ class Fixture(unittest.TestCase):
     def check(self, stop=lambda: False):
         return nightly.check_files([self.data], self.root + "/opt/darling/bin/darling", stop)
 
+    def differs(self, expected, **check):
+        with self.assertRaises(nightly.Refused) as caught:
+            self.check(**check)
+        message = str(caught.exception)
+        self.assertTrue(message.startswith(f"Nothing was started: the files of the Darling nightly {NAME} "), message)
+        self.assertIn(expected, message)
+        self.assertIn(f"install {NAME} again. Your prefix and its record stay valid.", message)
+
 
 class CppManifestTest(Fixture):
     def test_the_same_files_installed_again_pass_against_the_manifest_cpp_wrote(self):
@@ -89,14 +97,6 @@ class ChangesTest(Fixture):
         with patch.object(manifest._Walk, "hash", count):
             self.assertEqual(self.check(), "checked")
         return len(opened)
-
-    def differs(self, expected):
-        with self.assertRaises(nightly.Refused) as caught:
-            self.check()
-        message = str(caught.exception)
-        self.assertTrue(message.startswith(f"Nothing was started: the files of the Darling nightly {NAME} "), message)
-        self.assertIn(expected, message)
-        self.assertIn(f"install {NAME} again. Your prefix and its record stay valid.", message)
 
     def test_an_unchanged_tree_is_not_hashed_again(self):
         self.assertEqual(self.hashed(), 0)
@@ -367,6 +367,32 @@ class ChangesTest(Fixture):
 
 class Programs(Fixture):
     """The cases tests/nightlyinstall_test.cpp runs too."""
+
+    def programs(self):
+        """bin/ with one program that the receipt lists, and no file manifest."""
+        folder = Path(self.root, "opt/darling/bin")
+        folder.mkdir()
+        (folder / "darling").write_text("darling")
+        self.receipt.write_text(json.dumps({"programs": {"darling": hashlib.sha256(b"darling").hexdigest()}}))
+        self.assertEqual(self.check(), "no_manifest")
+        return folder
+
+    def test_a_program_that_cannot_be_read_refuses(self):
+        added = self.programs() / "added"
+        added.write_text("new")
+        added.chmod(0)
+        self.differs("the files cannot be checked: added: Cannot open")
+
+    def test_a_stop_ends_the_comparison_of_the_programs(self):
+        self.programs()
+        self.differs("the files cannot be checked: Cancelled", stop=lambda: True)
+
+    def test_what_is_inside_an_added_folder_is_not_read(self):
+        sub = self.programs() / "sub"
+        sub.mkdir()
+        (sub / "inside").write_text("new")
+        (sub / "inside").chmod(0)
+        self.differs("opt/darling/bin/sub was added")
 
     def test_a_changed_program_is_not_started(self):
         cases = json.loads((HERE.parent / "nightly_program_cases.json").read_text())

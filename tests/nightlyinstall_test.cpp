@@ -425,6 +425,11 @@ private slots:
           QVERIFY(f.refused().contains("listed twice: opt/darling/alias")); }
         { Fixture f; write(f.machoTree + "/opt/darling/bin/darling", "twice"); f.pack(); QVERIFY(f.refused().contains("listed twice")); }
         { Fixture f; write(f.hostTree + "/opt/darling/bin/other", "x", 04755); f.pack(); QVERIFY(f.refused().contains("unexpected setuid")); }
+        // Every start would refuse these.
+        { Fixture f; QVERIFY(QFile::link("darling", f.hostTree + "/opt/darling/bin/alias")); f.pack();
+          QVERIFY2(f.refused().contains("bin/alias is not a regular file"), "a link in bin"); }
+        { Fixture f; write(f.hostTree + "/opt/darling/bin/sub/x", "x"); f.pack();
+          QVERIFY2(f.refused().contains("bin/sub is not a regular file"), "a folder in bin"); }
         // Passes the listing but not the check of what was extracted.
         { Fixture f; QFile::remove(f.hostTree + "/opt/darling/bin/darling"); write(f.hostTree + "/opt/darling/bin/darling", "host", 0644); f.pack();
           QVERIFY(f.refused().contains("executable")); }

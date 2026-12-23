@@ -208,8 +208,8 @@ class _Walk:
     """The entries of a tree in manifest order, without following links or leaving its mount. What cannot be read
     completely and unchanged goes to problems, and the walk goes on."""
 
-    def __init__(self, want_hash, stop):
-        self.want_hash, self.stop, self.problems, self.mount = want_hash, stop, [], None
+    def __init__(self, want_hash, stop, skip=lambda path: False):
+        self.want_hash, self.stop, self.skip, self.problems, self.mount = want_hash, stop, skip, [], None
 
     def problem(self, path, reason, error=None):
         self.problems.append((path, f"{reason}: {error.strerror}" if error else reason))
@@ -241,6 +241,8 @@ class _Walk:
             self.problem(prefix[:-1], "Changed during the scan")
 
     def entry(self, folder, name, path, depth):
+        if self.skip(path):
+            return
         try:
             info = os.stat(name, dir_fd=folder, follow_symlinks=False)
         except OSError as error:
