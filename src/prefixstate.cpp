@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "prefixstate.h"
 #include "core.h"
+#include "prefixgate.h"
 #include "safefs.h"
 #include <QDir>
 #include <QFile>
@@ -107,6 +108,12 @@ int lockStopped(const QString &prefix, const QString &what, QString *error, cons
         // Only starts share the lock, so a shared hold getting through means one of those is in the way.
         if (busy && SafeFs::Fd(SafeFs::lockFileShared(prefix, ".darling-launcher/lock", 0755, nullptr)).fd >= 0)
             LauncherCore::fail(error, "An app is being started in this prefix. Try again once it is up or has ended.");
+        return -1;
+    }
+    // Under the lock, so no update can add one meanwhile.
+    if (const QString journal = PrefixGate::openJournal(prefix); !journal.isEmpty()) {
+        LauncherCore::fail(error, "Refusing to change " + what + ": " + prefix + "/" + journal
+                                      + " shows an update of this prefix that did not finish, or cannot be read.");
         return -1;
     }
     QString why;

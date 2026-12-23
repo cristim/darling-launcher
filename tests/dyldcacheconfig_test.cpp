@@ -48,6 +48,14 @@ private slots:
             DyldCacheConfig back; QVERIFY(load(fx.prefix.path(), &back, &err)); QCOMPARE(back.served, c.served); // the selection is kept
         }
     }
+    void anUnfinishedUpdateRefusesTheSettings() {
+        Fx fx; QString err;
+        const QString journal = fx.prefix.path() + "/.darling-launcher/updates/1/journal.json";
+        put(journal, R"({"state":"applying"})");
+        QVERIFY(!fx.save(Fx::on(), &err));
+        QVERIFY2(err.contains(journal), qPrintable(err));
+        QVERIFY(!QFileInfo::exists(configPath(fx.prefix.path())) && !QFileInfo::exists(policyPath(fx.prefix.path())));
+    }
     void onlyValidatedLibrariesAreSelectable() {
         QCOMPARE(validatedLibraries(), QStringList({kLibz}));
         Fx fx; QString err; DyldCacheConfig c = Fx::on();

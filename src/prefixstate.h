@@ -36,7 +36,8 @@ bool runningOrStarting(const QString &prefix, const ProcFs &procFs = systemProcF
 bool prefixRunning(const QString &prefix, const ProcFs &procFs = systemProcFs(), QString *why = nullptr);
 
 // The one gate for writing into a prefix: takes <prefix>/.darling-launcher/lock and refuses a prefix that may be
-// running. `what` completes "Refusing to change ...". Returns the descriptor (close it to unlock) or -1.
+// running or has an update journal that is unfinished or cannot be read. `what` completes "Refusing to change ...".
+// Returns the descriptor (close it to unlock) or -1.
 int lockStopped(const QString &prefix, const QString &what, QString *error, const ProcFs &procFs = systemProcFs());
 
 // For a writer that holds the lock, asked again before each file: nothing stops a guest from starting meanwhile.

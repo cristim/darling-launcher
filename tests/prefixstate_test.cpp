@@ -172,6 +172,27 @@ private slots:
         QCOMPARE(PrefixState::lockStopped(f.prefix.path(), "libraries", &error, f.fs()), -1);
         QVERIFY2(error.contains("being started in this prefix"), qPrintable(error));
     }
+    void anUnfinishedUpdateRefusesAWriter_data() {
+        QTest::addColumn<QByteArray>("journal");
+        QTest::addColumn<bool>("refused");
+        QTest::newRow("applying") << QByteArray(R"({"state":"applying"})") << true;
+        QTest::newRow("not JSON") << QByteArray("{") << true;
+        QTest::newRow("a link") << QByteArray() << true;
+        QTest::newRow("committed") << QByteArray(R"({"state":"committed"})") << false;
+        QTest::newRow("rolled back") << QByteArray(R"({"state":"rolled-back"})") << false;
+    }
+    void anUnfinishedUpdateRefusesAWriter() {
+        QFETCH(QByteArray, journal);
+        QFETCH(bool, refused);
+        Fixture f; QString error;
+        const QString path = f.prefix.path() + "/.darling-launcher/updates/1/journal.json";
+        write(path, journal);
+        if (journal.isEmpty()) QVERIFY(QFile::remove(path) && QFile::link("/dev/null", path));
+        const SafeFs::Fd lock(PrefixState::lockStopped(f.prefix.path(), "libraries", &error, f.fs()));
+        QCOMPARE(lock.fd < 0, refused);
+        if (refused)
+            QVERIFY2(error.startsWith("Refusing to change libraries: " + path) && error.contains("did not finish"), qPrintable(error));
+    }
     void realSocketProbe() {
         QTemporaryDir dir; const QString path = dir.path() + "/s.sock";
         QVERIFY(!PrefixState::socketMayBeLive(path)); // absent

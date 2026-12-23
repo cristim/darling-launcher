@@ -5,7 +5,6 @@
 #include "launchenv.h"
 #include "log.h"
 #include "nightlyruntime.h"
-#include "prefixgate.h"
 #include "prefixstate.h"
 #include "safefs.h"
 #include <QDir>
@@ -296,8 +295,6 @@ Result Verification::run() {
     // Exclusive until the end: every start by the launcher takes it shared, so none happens in between.
     SafeFs::Fd lock(PrefixState::lockStopped(options.prefix, "the prefix", &error));
     if (lock.fd < 0) return refuse(error);
-    if (const QString journal = PrefixGate::openJournal(options.prefix); !journal.isEmpty())
-        return refuse("An update of this prefix did not finish: " + options.prefix + "/" + journal);
     if (PrefixState::runningOrStarting(options.prefix, PrefixState::systemProcFs(), &error)) return refuse("The prefix is in use: " + error);
     if (const auto update = NightlyRuntime::prefixUpdate(options.launcher, options.prefix); update.needed())
         return refuse(update.message(options.prefix));

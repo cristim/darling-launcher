@@ -8,7 +8,6 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
-#include <unistd.h>
 
 namespace {
 using LauncherCore::fail;
@@ -88,11 +87,8 @@ QByteArray renderPolicy(const QStringList &served) {
 bool save(const QString &prefix, const DyldCacheConfig &config, QString *error, const PrefixState::ProcFs &procFs) {
     QByteArray json;
     if (!serialize(config, &json, error)) return false;
-    const int lock = SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, error);
-    if (lock < 0) return false;
-    struct Closer { int fd; ~Closer() { ::close(fd); } } closer{lock};
-    QString why;
-    if (PrefixState::prefixRunning(prefix, procFs, &why)) return fail(error, "Refusing to change the dyld cache settings while the prefix may be running: " + why);
+    const SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the dyld cache settings", error, procFs));
+    if (lock.fd < 0) return false;
     // policy first: a crash between the two leaves a config that load() accepts and a policy the launcher checks at launch
     const bool ok = wantsCache(config) ? SafeFs::writeFile(prefix, kPolicyRel, renderPolicy(config.served), 0644, 0755, true, error)
                                        : SafeFs::removeFile(prefix, kPolicyRel, error);
