@@ -58,8 +58,11 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def _sha256(path):
+    digest = hashlib.sha256()
     with open(path, "rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while part := stream.read(1 << 20):
+            digest.update(part)
+    return digest.hexdigest()
 
 
 def _environment():
