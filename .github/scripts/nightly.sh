@@ -65,8 +65,7 @@ boot() {
 	[[ -d $work/slot/dprefix/private/etc ]] || die "the prefix was not initialized"
 	jq -e '.state == "done" and .arms[0].apps[0].status == "passed" and .arms[0].apps[0].rc == 0' <<< "$state" > /dev/null ||
 		die "sw_vers did not pass: $(jq -c '.arms' <<< "$state")"
-	# "checked" once the run engine compares the files with the manifest (branch feat/runtime-files-check).
-	jq -e '.install.runtime_files == "unchecked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
+	jq -e '.install.runtime_files == "checked"' <<< "$state" > /dev/null || die "runtime_files: $(jq -c .install <<< "$state")"
 	proved "first boot in an empty prefix, $(jq -c '{state, app: .arms[0].apps[0] | {id, status, rc}, install: .install | {version, runtime_files}}' <<< "$state")"
 }
 
@@ -93,22 +92,13 @@ programs() {
 	while read -r log; do grep -qx 'probe ran' "$log" || { cat "$log"; die "the program did not run: $log"; }; done \
 		< <(jq -r '.arms[0].apps[].log' <<< "$state")
 	while read -r log; do echo "--- $log"; tail -20 "$log"; done < <(jq -r '.arms[0].apps[].log' <<< "$state")
-	# A segfault is "crashed" only where Darling writes a crash report for it. Where the nightly has no such
-	# report, the engine can only say it exited with 139; this turns strict by itself once one has it.
-	local crash=crashed searched=0
-	grep -rqaF '=== darling crash report' "$(root)" || searched=$?
-	((searched < 2)) || die "cannot search the nightly for its crash report"
-	if ((searched == 1)); then
-		crash=exited
-		echo "::warning::this nightly writes no crash report: that a crash is reported as \"crashed\" is NOT covered"
-	fi
-	jq -e --arg crash "$crash" '[.arms[0].apps[] | [.status, .rc]] == [["exited", 0], ["exited", 3], [$crash, 139]]' <<< "$state" > /dev/null ||
+	jq -e '[.arms[0].apps[] | [.status, .rc]] == [["exited", 0], ["exited", 3], ["crashed", 139]]' <<< "$state" > /dev/null ||
 		die "wrong results: $got"
 	proved "compiled C program: ${got//$'\n'/; }"
 }
 
 tamper() {
-	local launcher=$1 prefix=$work/use-prefix file=usr/bin/sw_vers path result rc=0 byte
+	local launcher=$1 prefix=$work/use-prefix file=usr/bin/sw_vers path result rc=0 byte id state
 	path=$(root)/libexec/darling/$file
 	use() { "$launcher" nightly use "$(nightly_id)" --prefix "$prefix" --json; }
 	stop() { DPREFIX=$prefix DARLING_ROOTLESS=1 timeout 60 "$(root)/bin/darling" shutdown; }
@@ -124,6 +114,14 @@ tamper() {
 	jq -e --arg file "$file was changed" '.error.code == "refused" and (.error.message | contains($file))' <<< "$result" > /dev/null ||
 		die "the refusal does not name $file"
 	proved "one byte of $file changed: $(jq -c .error <<< "$result")"
+	# the run engine has a check of its own; its run ends as invalid, which run() would take for a failure
+	id=$(DARLING_LAUNCHER_MCP_ALLOW_ACTIONS=1 python3 -I tools/darling-run.py start - --confirm --wait \
+		<<< "$(request "$(jq -n --arg exe "$path" '[{id: "changed", exe: $exe, bound_s: 60}]')")" | head -1) || :
+	state=$(python3 -I tools/darling-run.py status "$id" --json)
+	jq -e --arg file "$file was changed" '.state == "invalid" and .install.runtime_files == "changed" and
+		(.arms[0].apps[0] | .status == "INVALID" and (.invalid_reason | contains($file)))' <<< "$state" > /dev/null ||
+		die "the run engine did not refuse the changed nightly: $state"
+	proved "the run engine refused it too: $(jq -c '{state, runtime_files: .install.runtime_files, app: .arms[0].apps[0].status}' <<< "$state")"
 }
 
 case ${1:-} in
