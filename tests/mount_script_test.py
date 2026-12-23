@@ -195,6 +195,12 @@ class MountScriptTest(unittest.TestCase):
                 mount.open_mount_parent(UID, fixture.parent)
             self.assertFalse(Path(fixture.parent).exists())
 
+    def test_only_root_may_own_or_write_the_mount_parent(self):
+        # Below /tmp the test above is refused because of /tmp itself, so the rule is checked on its own too.
+        for uid, mode, want in ((0, 0o755, True), (1000, 0o755, False), (0, 0o775, False), (0, 0o777, False), (0, 0o1777, False)):
+            with self.subTest(uid=uid, mode=oct(mode)):
+                self.assertEqual(mount.root_owned(SimpleNamespace(st_uid=uid, st_mode=stat.S_IFDIR | mode)), want)
+
     def test_symlink_in_the_mount_parent_is_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
