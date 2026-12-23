@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index e9c8f86..953665f 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -217,7 +217,7 @@ void Table::add(Entry e) {
+     while (!opaque.isEmpty() && !e.path.startsWith(opaque.last() + '/')) opaque.removeLast();
+     const auto now = to.constFind(e.path);
+     if (e.type() == Type::Directory && now != to.cend() && !S_ISDIR(now->mode) && e.path != "var" && e.path != "tmp"
+-        && !inRunFolder(e.path) && opaque.isEmpty() && !below(e.path, imports.apps) && !below(e.path, imports.libraries)) {
++        && opaque.isEmpty() && !below(e.path, imports.apps) && !below(e.path, imports.libraries)) {
+         tree.append(std::move(e));
+         return;
+     }

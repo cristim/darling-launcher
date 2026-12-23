@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index e9c8f86..2a50ae5 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -29,7 +29,7 @@ const char *const kCertificateFiles[] = {"private/etc/ssl/cert.pem",
+ using Manifest::Entry;
+ using Manifest::Type;
+ // Every start empties this folder, and the system makes its sockets there, also where the runtime ships a link.
+-bool inRunFolder(const QByteArray &path) { return path.startsWith("private/var/run/"); }
++bool inRunFolder(const QByteArray &path) { return path.startsWith("private/var/run"); }
+ bool fileOrLink(const Entry &e) { return e.type() == Type::File || e.type() == Type::Link; }
+ // Same type, mode and content. A file that was not hashed is the same as nothing.
+ bool same(const Entry &e, const PrefixPlan::Shipped &s) {

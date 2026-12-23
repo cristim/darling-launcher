@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index e9c8f86..cd20c3a 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -40,7 +40,7 @@ bool same(const Entry &e, const PrefixPlan::Shipped &s) {
+ }
+ bool whiteout(const Entry &e) { return (S_ISCHR(e.mode) && e.rdev == 0) || e.overlay.contains("whiteout"); }
+ bool startWritten(const Entry &e) {
+-    if (inRunFolder(e.path)) return true;
++    if (inRunFolder(e.path) || whiteout(e)) return true;
+     for (const char *name : kStartFiles)
+         if (e.path == name) return true;
+     // Only as the import leaves them: a link or a removal there is somebody else's.

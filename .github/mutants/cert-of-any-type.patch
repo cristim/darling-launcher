@@ -1,0 +1,13 @@
+diff --git i/src/prefixplan.cpp w/src/prefixplan.cpp
+index e9c8f86..fdc8b9c 100644
+--- i/src/prefixplan.cpp
++++ w/src/prefixplan.cpp
+@@ -44,7 +44,7 @@ bool startWritten(const Entry &e) {
+     for (const char *name : kStartFiles)
+         if (e.path == name) return true;
+     // Only as the import leaves them: a link or a removal there is somebody else's.
+-    if (e.type() != Type::File || whiteout(e)) return false;
++    if (whiteout(e)) return false;
+     for (const char *name : kCertificateFiles)
+         if (e.path == name) return true;
+     return false;

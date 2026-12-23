@@ -1,0 +1,14 @@
+diff --git i/src/dyldcacheconfig.cpp w/src/dyldcacheconfig.cpp
+index 636247e..826b069 100644
+--- i/src/dyldcacheconfig.cpp
++++ w/src/dyldcacheconfig.cpp
+@@ -87,7 +87,8 @@ QByteArray renderPolicy(const QStringList &served) {
+ bool save(const QString &prefix, const DyldCacheConfig &config, QString *error, const PrefixState::ProcFs &procFs) {
+     QByteArray json;
+     if (!serialize(config, &json, error)) return false;
+-    const SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the dyld cache settings", error, procFs));
++    const SafeFs::Fd lock(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, error));
++    (void)procFs;
+     if (lock.fd < 0) return false;
+     // policy first: a crash between the two leaves a config that load() accepts and a policy the launcher checks at launch
+     const bool ok = wantsCache(config) ? SafeFs::writeFile(prefix, kPolicyRel, renderPolicy(config.served), 0644, 0755, true, error)
