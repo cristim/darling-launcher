@@ -6,6 +6,8 @@ import os
 from . import display, evidence, paths, request, verdict
 
 MAX_HASHED_LIBRARIES = 64
+# Darwin's numbers of the signals a program dies of by its own fault
+FATAL_SIGNALS = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV", 12: "SIGSYS"}
 
 
 def blank_arms(req, reason):
@@ -138,6 +140,10 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
     if own and not any(_holder(e["path"], _resolved(arm["prepend"])) in own for e in expected_loaded if "path" in e):
         return outcome("unverified", "the app's own prepend: no loaded expect_loaded path lies in it")
     if not expect:
+        # Not every Darling writes crash reports; then the exit code is all there is.
+        signal = FATAL_SIGNALS.get(record.rc - 128)
+        if signal and not record.timed_out:
+            return outcome("crashed", f"exit code {record.rc}, as after {signal}; there is no crash report")
         return outcome("exited")
     if found.verdict.get("require_undecided"):
         return outcome("unverified", found.verdict["require_undecided"])
