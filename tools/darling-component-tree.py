@@ -163,10 +163,16 @@ class Tree:
         """The -D settings that make the _REEXPORTERS link their Swift placeholders without a toolchain."""
         # included by project(), so the value holds in those directories only; CMake reruns read it again
         include = os.path.join(self.root, "swift-reexports.cmake")
-        # written once: a newer file would make ninja configure again
-        if not os.path.exists(include):
-            with open(include + ".new", "w", encoding="utf-8") as stream:
-                stream.write("set(SWIFT_TOOLCHAIN_FOUND TRUE)\n")
+        content = b"set(SWIFT_TOOLCHAIN_FOUND TRUE)\n"
+        try:
+            with open(include, "rb") as stream:
+                kept = stream.read() == content
+        except FileNotFoundError:
+            kept = False
+        # only when it differs: a newer file would make ninja configure again
+        if not kept:
+            with open(include + ".new", "wb") as stream:
+                stream.write(content)
             os.replace(include + ".new", include)
         return [f"CMAKE_PROJECT_{project}_INCLUDE={include}" for project in _REEXPORTERS]
 

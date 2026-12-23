@@ -341,6 +341,10 @@ class ComponentTree(unittest.TestCase):
         os.utime(include, (1, 1))
         self.assertIn("already complete", self.run_tool()[1])
         self.assertEqual(include.stat().st_mtime, 1)
+        content = include.read_text()
+        include.write_text("")
+        self.assertEqual(self.run_tool()[0], 0)
+        self.assertEqual(include.read_text(), content)
         record = self.tree / "component-tree.json"
         for damaged in ("", "[]", "{}", '{"commit": "a"}'):
             with self.subTest(damaged):
