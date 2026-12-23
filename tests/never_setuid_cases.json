@@ -1,0 +1,23 @@
+[
+  {"name": "the first start with a nightly sets it", "starts": [
+    {"runtime": "nightly", "initialized": false, "never_setuid": true}]},
+  {"name": "a later nightly keeps it", "starts": [
+    {"runtime": "nightly", "initialized": false, "never_setuid": true},
+    {"runtime": "newer", "initialized": true, "never_setuid": true}]},
+  {"name": "another runtime removes it and no nightly brings it back", "starts": [
+    {"runtime": "nightly", "initialized": false, "never_setuid": true},
+    {"runtime": "other", "initialized": true, "never_setuid": false},
+    {"runtime": "nightly", "initialized": true, "never_setuid": false}]},
+  {"name": "an initialized prefix without it never gets it", "starts": [
+    {"runtime": "nightly", "initialized": true, "never_setuid": false},
+    {"runtime": "newer", "initialized": true, "never_setuid": false}]},
+  {"name": "recorded by another runtime, then initialized", "starts": [
+    {"runtime": "other", "initialized": false, "never_setuid": false},
+    {"runtime": "nightly", "initialized": true, "never_setuid": false}]},
+  {"name": "a start that did not initialize, then another", "starts": [
+    {"runtime": "nightly", "initialized": false, "never_setuid": true},
+    {"runtime": "nightly", "initialized": false, "never_setuid": true}]},
+  {"name": "another runtime left the folder uninitialized", "starts": [
+    {"runtime": "other", "initialized": false, "never_setuid": false},
+    {"runtime": "nightly", "initialized": false, "never_setuid": true}]}
+]

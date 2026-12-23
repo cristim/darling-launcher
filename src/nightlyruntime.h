@@ -44,8 +44,8 @@ bool hashPrograms(const QString &runtimeDir, QJsonObject *programs, QString *err
 QString recordedLauncher(const QString &prefix);
 // Saves the runtime and prefix the launcher uses from now on. False when the settings cannot be written.
 bool saveSelection(const QString &launcher, const QString &installRoot, const QString &prefix);
-// Remembers, in the launcher's own data outside the prefix, the runtime that is about to start it. The store keeps a
-// recorded nightly. Fails for a nightly while one is being removed, or that is gone.
+// Remembers, in the launcher's own data outside the prefix, the runtime that is about to start it; call it before the
+// start, since never_setuid depends on whether the prefix is initialized by then. The store keeps a recorded nightly. Fails for a nightly while one is being removed, or that is gone.
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error);
 
 // Why the files of the nightly behind <launcher> are not those that were installed, with the way out, or empty (also

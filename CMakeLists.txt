@@ -167,6 +167,7 @@ target_link_libraries(launcher-dyldcachesettings-tests PRIVATE launcher_core Qt6
 add_test(NAME launcher-dyldcachesettings-tests COMMAND launcher-dyldcachesettings-tests -nocrashhandler)
 add_executable(launcher-nightlyruntime-tests tests/nightlyruntime_test.cpp)
 target_link_libraries(launcher-nightlyruntime-tests PRIVATE launcher_core Qt6::Test)
+target_compile_definitions(launcher-nightlyruntime-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME launcher-nightlyruntime-tests COMMAND launcher-nightlyruntime-tests -nocrashhandler)
 set_tests_properties(launcher-nightlyruntime-tests PROPERTIES TIMEOUT 120)
 add_executable(launcher-prefixgate-tests tests/prefixgate_test.cpp)

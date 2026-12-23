@@ -217,6 +217,11 @@ def _record_content(path, data, nightly, prefix, launcher):
         content["runtime_manifest"] = digest
     elif content.get("launcher") != launcher:
         content.pop("runtime_manifest", None)
+    # As recordRuntime: only for a prefix that nightlies alone have run since its start.
+    if not nightly:
+        content.pop("never_setuid", None)
+    elif not os.path.isdir(os.path.join(prefix, "private/etc")):
+        content["never_setuid"] = True
     content.update(prefix=prefix, launcher=launcher)
     return content
 

@@ -99,6 +99,7 @@ class NightlyRunTest(Fixture):
         state = self.run_on(install)
         self.assertEqual((state["state"], state["install"]["runtime_files"]), ("done", "no_manifest"))
         self.assertEqual(json.loads(self.records()[0].read_text())["launcher"], install + "/bin/darling")
+        self.assertIs(json.loads(self.records()[0].read_text())["never_setuid"], True)  # recorded before the first start
         # The slot is initialized and recorded: another nightly does not start it.
         os.makedirs(json.loads(self.records()[0].read_text())["prefix"] + "/private/etc", exist_ok=True)
         state = self.run_on(self.nightly("nightly-20261222-abcdefabcd"))

@@ -9,6 +9,7 @@
 #include "prefixgate.h"
 #include "prefixstate.h"
 #include "safefs.h"
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QScopeGuard>
@@ -65,6 +66,7 @@ private slots:
         QCOMPARE(selection(), QStringList({prefix, launcher, QFileInfo(QFileInfo(launcher).absolutePath()).absolutePath()}));
         QVERIFY(QSettings("cristim", "darling-launcher").value("darlingAdopted").toBool());
         QCOMPARE(contents(prefix + ".calls"), QByteArray("status rootless=1 nonroot=unset\nshell rootless=1 nonroot=unset\n"));
+        QVERIFY(NightlyRuntime::record(prefix).value("never_setuid").toBool()); // recorded before the first start
     }
     void useRefusesAndKeepsTheSelection_data() {
         QTest::addColumn<QString>("how"); QTest::addColumn<QString>("expected");
@@ -317,6 +319,31 @@ private slots:
         QVERIFY(!NightlyRuntime::recordRuntime(launcher, prefix, &error));
         QVERIFY2(error.contains("receipt"), qPrintable(error));
         QCOMPARE(record(), more);
+    }
+    // The cases tests/darling_run/test_manifest.py runs too: each start is recorded with the prefix set up or not.
+    void theRecordSaysWhetherAPrefixNeverRanSetuid_data() {
+        QTest::addColumn<QJsonArray>("starts");
+        QFile file(QStringLiteral(TEST_SOURCE_DIR) + "/tests/never_setuid_cases.json");
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QJsonArray cases = QJsonDocument::fromJson(file.readAll()).array();
+        QVERIFY(!cases.isEmpty());
+        for (const QJsonValue &one : cases) QTest::newRow(qPrintable(one["name"].toString())) << one["starts"].toArray();
+    }
+    void theRecordSaysWhetherAPrefixNeverRanSetuid() {
+        QFETCH(QJsonArray, starts);
+        const QMap<QString, QString> runtimes{{"nightly", makeNightly(fakeDarling("exit 0"))},
+                                              {"newer", makeNightly(fakeDarling("exit 0"), "nightly-20261222-abcdefabcd")},
+                                              {"other", "/usr/local/bin/darling"}};
+        const QString prefix = QDir::homePath() + "/never-setuid";
+        QDir(prefix).removeRecursively();
+        QDir(LauncherDiscovery::dataRoot() + "/prefix-records").removeRecursively();
+        for (const QJsonValue &start : std::as_const(starts)) {
+            if (start["initialized"].toBool()) QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+            QString error;
+            QVERIFY2(NightlyRuntime::recordRuntime(runtimes.value(start["runtime"].toString()), prefix, &error), qPrintable(error));
+            const QJsonValue held = NightlyRuntime::record(prefix).value("never_setuid");
+            QCOMPARE(held, start["never_setuid"].toBool() ? QJsonValue(true) : QJsonValue(QJsonValue::Undefined));
+        }
     }
     void aNightlyWithoutItsManifestIsToldApartFromOneThatNeverHadOne() {
         const QString launcher = makeNightly(fakeDarling("exit 0")), data = LauncherDiscovery::dataRoot();

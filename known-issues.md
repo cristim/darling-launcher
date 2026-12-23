@@ -69,6 +69,8 @@
 
 - Copy mode chosen earlier only through the environment (`DARLING_NOOVERLAYFS`) leaves no trace in the prefix, so
   such a prefix cannot be refused.
+- The record of a prefix that never ran a setuid Darling is kept by path and knows only the launcher's starts: a
+  setuid `darling` typed in a terminal, or another folder moved to that path, goes unnoticed.
 - No real update has been planned or applied yet: the plan has only run on test fixtures.
 - Removing an app drops its catalog record and with it the list of libraries imported for it, so a plan no longer
   knows those as imports. Where the new nightly has a link or file, such a folder that the old nightly did not ship

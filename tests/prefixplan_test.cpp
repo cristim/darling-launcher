@@ -160,6 +160,17 @@ private slots:
         QVERIFY(!QFile::exists(home("was-run")));
         QVERIFY(!read("/proc/self/mountinfo").contains(QFile::encodeName(QDir::homePath())));
     }
+    void aPrefixThatANightlyInitializedNeedsNoHoldingBack() {
+        QVERIFY(QFile::remove(recordFile()));
+        QVERIFY(QDir(prefix + "/private").removeRecursively());
+        QString error;
+        QVERIFY2(NightlyRuntime::recordRuntime(NightlyRuntime::launcherPath(runtime(kOld)), prefix, &error), qPrintable(error));
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        Plan plan;
+        QVERIFY2(make(request(), &plan, &error), qPrintable(error));
+        QVERIFY(plan.markersReadable);
+        QCOMPARE(rows(plan.result.moves), QStringList({"top:10", "usr/lib/stale.dylib:10"}));
+    }
     void staleCopiesBelowADirectoryNeedProofAboutMarkers() {
         Plan plan;
         QString error;

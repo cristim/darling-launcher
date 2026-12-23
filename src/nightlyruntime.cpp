@@ -193,6 +193,10 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     }
     if (!sha256.isEmpty()) record.insert("runtime_manifest", QString::fromLatin1(sha256));
     else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
+    // Only a nightly is sure to run rootless, so only a prefix that nightlies alone have run since its start holds no
+    // trusted.overlay.* marker, which the update plan cannot read.
+    if (id(launcher).isEmpty()) record.remove("never_setuid");
+    else if (!PrefixState::initialized(prefix)) record.insert("never_setuid", true);
     record.insert("prefix", prefix);
     record.insert("launcher", launcher);
     QSaveFile file(path);

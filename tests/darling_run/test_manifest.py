@@ -419,5 +419,25 @@ class Programs(Fixture):
             path.symlink_to(Path(self.data, "aside"))
 
 
+class NeverSetuid(Fixture):
+    """The cases tests/nightlyruntime_test.cpp runs too."""
+
+    def test_the_record_says_whether_a_prefix_never_ran_setuid(self):
+        cases = json.loads((HERE.parent / "never_setuid_cases.json").read_text())
+        self.assertTrue(cases)
+        runtimes = {"nightly": self.root + "/opt/darling/bin/darling",
+                    "newer": f"{self.data}/runtimes/nightly-20261221-bbbbbbbbbb/opt/darling/bin/darling",
+                    "other": "/usr/local/bin/darling"}
+        for number, case in enumerate(cases):
+            with self.subTest(case["name"]), patch.object(nightly, "check"):
+                prefix = f"{self.data}/prefix{number}"
+                for start in case["starts"]:
+                    if start["initialized"]:
+                        os.makedirs(prefix + "/private/etc", exist_ok=True)
+                    nightly.record([self.data], runtimes[start["runtime"]], prefix)
+                    content = json.loads(nightly._record_path(self.data, prefix).read_text())
+                    self.assertEqual(content.get("never_setuid"), True if start["never_setuid"] else None)
+
+
 if __name__ == "__main__":
     unittest.main()
