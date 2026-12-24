@@ -73,6 +73,33 @@ bool absentOrEmpty(const QString &folder) {
     struct stat st;
     return ::lstat(path.constData(), &st) != 0 && errno == ENOENT;
 }
+// The launcher's record first; the Python tools may keep one of this prefix in their own data folder.
+QStringList recordPaths(const QString &prefix) {
+    QStringList paths{recordPath(prefix)};
+    if (const QString tools = qEnvironmentVariable("DARLING_LAUNCHER_DATA_DIR"); QDir::isAbsolutePath(tools))
+        paths << recordPath(prefix, QDir::cleanPath(tools));
+    paths.removeDuplicates();
+    return paths;
+}
+// Removing holds this lock exclusively and looks for records under it, so the nightly behind <launcher> is either
+// recorded before that look or seen to be gone here.
+bool lockStore(SafeFs::Fd &lock, const QString &launcher, QString *error) {
+    lock.fd = ::open(QFile::encodeName(LauncherDiscovery::dataRoot() + "/runtimes/.archive.lock").constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    const QString broken = lock.fd < 0 || ::flock(lock.fd, LOCK_SH | LOCK_NB) != 0
+        ? QString("A nightly is being removed, or the runtimes folder cannot be locked. Try again.") : NightlyRuntime::error(launcher);
+    if (!broken.isEmpty() && error) *error = broken;
+    return broken.isEmpty();
+}
+// Held over the reads and writes of records only, so that no writer overwrites what another wrote in between. The
+// Python tools take it too. Always after .archive.lock.
+bool lockRecords(SafeFs::Fd &lock, QString *error) {
+    const QString path = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
+    if (QDir().mkpath(QFileInfo(path).absolutePath()))
+        lock.fd = ::open(QFile::encodeName(path).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (lock.fd >= 0 && ::flock(lock.fd, LOCK_EX) == 0) return true;
+    if (error) *error = "Cannot record which Darling runtime starts this prefix: cannot lock " + path;
+    return false;
+}
 // Empty *receipt when the nightly has none, or is not installed.
 bool readReceipt(const QString &nightly, QJsonObject *receipt, QString *error) {
     QByteArray data;
@@ -226,40 +253,18 @@ bool saveSelection(const QString &launcher, const QString &installRoot, const QS
 }
 
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error) {
-    // Removing holds this lock exclusively and looks for records under it, so the nightly is either recorded before
-    // that look or seen to be gone here.
     SafeFs::Fd lock;
-    if (!id(launcher).isEmpty()) {
-        lock.fd = ::open(QFile::encodeName(LauncherDiscovery::dataRoot() + "/runtimes/.archive.lock").constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-        const QString broken = lock.fd < 0 || ::flock(lock.fd, LOCK_SH | LOCK_NB) != 0
-            ? QString("A nightly is being removed, or the runtimes folder cannot be locked. Try again.") : NightlyRuntime::error(launcher);
-        if (!broken.isEmpty()) {
-            if (error) *error = broken;
-            return false;
-        }
-    }
+    if (!id(launcher).isEmpty() && !lockStore(lock, launcher, error)) return false;
     QByteArray sha256;
     QString why;
     if (const QString nightly = id(launcher); !nightly.isEmpty() && !manifestDigest(nightly, &sha256, &why)) {
         if (error) *error = "Cannot record the file manifest of " + nightly + ": " + why;
         return false;
     }
-    // Held over the reads and writes below only, so that no start overwrites what another wrote in between. The Python
-    // tools take it too. Always after .archive.lock.
-    const QString lockPath = LauncherDiscovery::dataRoot() + "/prefix-records/.lock";
     SafeFs::Fd records;
-    if (QDir().mkpath(QFileInfo(lockPath).absolutePath()))
-        records.fd = ::open(QFile::encodeName(lockPath).constData(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (records.fd < 0 || ::flock(records.fd, LOCK_EX) != 0) {
-        if (error) *error = "Cannot record which Darling runtime starts this prefix: cannot lock " + lockPath;
-        return false;
-    }
+    if (!lockRecords(records, error)) return false;
     const QString path = recordPath(prefix);
-    // The Python tools may keep a record of this prefix in their own data folder.
-    QStringList paths{path};
-    if (const QString tools = qEnvironmentVariable("DARLING_LAUNCHER_DATA_DIR"); QDir::isAbsolutePath(tools))
-        paths << recordPath(prefix, QDir::cleanPath(tools));
-    paths.removeDuplicates();
+    const QStringList paths = recordPaths(prefix);
     // Only nightlies are sure to run rootless, so only they leave no trusted.overlay.* marker, which the update plan
     // cannot read.
     bool setuid = id(launcher).isEmpty();
@@ -281,6 +286,9 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
     else if (record.value("launcher").toString() != launcher) record.remove("runtime_manifest");
     if (setuid) record.insert("never_setuid", false);
     else if (absentOrEmpty(prefix)) record.insert("never_setuid", true);
+    // Left by an update that stopped before its journal, or kept for a prefix that was since made again.
+    if (PrefixGate::openJournal(prefix).isEmpty()) record.remove("update_to");
+    if (absentOrEmpty(prefix)) record.remove("rollback_runtime");
     record.insert("prefix", prefix);
     record.insert("launcher", launcher);
     // false reaches the other records first: when one cannot be written, nothing is started. A damaged one is left as it is.
@@ -290,6 +298,43 @@ bool recordRuntime(const QString &launcher, const QString &prefix, QString *erro
         if (!writeRecord(paths[i], held[i], error)) return false;
     }
     return writeRecord(path, record, error);
+}
+
+bool setPin(const QString &prefix, Pin pin, const QString &nightly, QString *error) {
+    const auto fail = [error](const QString &why) {
+        if (error) *error = why;
+        return false;
+    };
+    const QString launcher = nightly.isEmpty() ? QString() : launcherPath(LauncherDiscovery::dataRoot() + "/runtimes/" + nightly);
+    if (id(launcher) != nightly) return fail("Not a nightly id: " + nightly);
+    SafeFs::Fd lock, records;
+    if (!lockStore(lock, launcher, error) || !lockRecords(records, error)) return false;
+    const QStringList paths = recordPaths(prefix);
+    QList<QPair<QString, QJsonObject>> held;
+    for (const QString &at : paths) {
+        QJsonObject found;
+        bool exists = false;
+        QString unreadable;
+        if (!readRecord(at, &found, &exists, &unreadable)) return fail(unreadable);
+        if (!exists) continue;
+        if (found.value("launcher").toString().isEmpty()) return fail("The record " + at + " is damaged");
+        held << qMakePair(at, found);
+    }
+    if (!nightly.isEmpty()) {
+        if (held.isEmpty() || held.first().first != paths.first()) return fail("There is no record " + paths.first() + " of the prefix " + prefix);
+        const QString first = held.first().second.value("launcher").toString();
+        for (const auto &[at, record] : std::as_const(held))
+            if (record.value("launcher").toString() != first)
+                return fail("The records of " + prefix + " disagree about the runtime that last started it: " + paths.first() + " says " + first
+                            + ", " + at + " says " + record.value("launcher").toString() + ". Delete the one that is wrong, then try again.");
+    }
+    const QString key = pin == Pin::UpdateTo ? "update_to" : "rollback_runtime";
+    for (auto &[at, record] : held) {
+        if (nightly.isEmpty()) record.remove(key);
+        else record.insert(key, nightly);
+        if (!writeRecord(at, record, error)) return false;
+    }
+    return true;
 }
 
 QString changedFiles(const QString &launcher, const std::atomic<bool> *cancel) {

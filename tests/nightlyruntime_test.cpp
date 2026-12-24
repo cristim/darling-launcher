@@ -18,9 +18,13 @@
 #include <QTimer>
 #include <QtTest>
 #include <fcntl.h>
+#include <future>
+#include <memory>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+static const QString kNewer = "nightly-20261222-abcdefabcd";
 
 class NightlyRuntimeTest : public QObject {
     Q_OBJECT
@@ -49,6 +53,19 @@ class NightlyRuntimeTest : public QObject {
     static QByteArray contents(const QString &path) {
         QFile file(path);
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+    }
+    // A clean store with two nightlies and a prefix, not made yet, recorded for the older one: its launcher and path.
+    static std::pair<QString, QString> pinnable() {
+        const QString data = LauncherDiscovery::dataRoot(), prefix = QDir::homePath() + "/pinned";
+        for (const QString &dir : {data + "/runtimes", data + "/prefix-records", prefix}) QDir(dir).removeRecursively();
+        QSettings("cristim", "darling-launcher").clear();
+        writeFile(QDir::homePath() + "/proc/self/mountinfo", "");
+        QDir().mkpath(QDir::homePath() + "/proc/1");
+        const QString old = makeNightly(fakeDarling("exit 0"));
+        makeNightly(fakeDarling("exit 0"), kNewer);
+        QString error;
+        if (!NightlyRuntime::recordRuntime(old, prefix, &error)) qWarning("%s", qPrintable(error));
+        return {old, prefix};
     }
 private slots:
     void useSelectsANightlyAndInitializesItsPrefix_data() {
@@ -297,6 +314,125 @@ private slots:
         QVERIFY(NightlyRuntime::recordRuntime("/a/darling", data + "/p", &error));
         QVERIFY(QDir().mkpath(data + "/p/private/etc"));
         QVERIFY(!NightlyRuntime::prefixUpdate("/b/darling", data + "/p").needed());
+    }
+    void aPinHoldsItsNightlyUntilItIsCleared_data() {
+        QTest::addColumn<int>("pin");
+        QTest::addColumn<QString>("why");
+        QTest::newRow("update_to") << int(NightlyRuntime::Pin::UpdateTo) << "for an update of the prefix %1 that did not finish";
+        QTest::newRow("rollback_runtime") << int(NightlyRuntime::Pin::Rollback) << "kept for a rollback of the prefix %1";
+    }
+    void aPinHoldsItsNightlyUntilItIsCleared() {
+        QFETCH(int, pin);
+        QFETCH(QString, why);
+        const auto [old, prefix] = pinnable();
+        const QString data = LauncherDiscovery::dataRoot(), proc = QDir::homePath() + "/proc";
+        QString error, report;
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin(pin), kNewer, &error), qPrintable(error));
+        QVERIFY(!NightlyStore::remove(data, kNewer, true, &report, &error, proc));
+        QVERIFY2(error.contains(why.arg(prefix)), qPrintable(error));
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin(pin), {}, &error), qPrintable(error));
+        QCOMPARE(NightlyRuntime::recordedLauncher(prefix), old);
+        QVERIFY2(NightlyStore::remove(data, kNewer, true, &report, &error, proc), qPrintable(error));
+    }
+    void noRemovalSlipsBetweenTheCheckAndThePin() {
+        const QString prefix = pinnable().second, data = LauncherDiscovery::dataRoot(), proc = QDir::homePath() + "/proc";
+        QString error, report, refused;
+        const auto tidy = qScopeGuard([] { NightlyRuntime::recordReadHook() = nullptr; });
+        // A removal that starts while the pin is being written.
+        NightlyRuntime::recordReadHook() = [&] { QVERIFY(!NightlyStore::remove(data, kNewer, true, &report, &refused, proc)); };
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error), qPrintable(error));
+        NightlyRuntime::recordReadHook() = nullptr;
+        QVERIFY2(refused.contains("runtimes/.archive.lock"), qPrintable(refused));
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, {}, &error), qPrintable(error));
+        // A pin that starts while the removal is under way.
+        NightlyStore::Hooks hooks;
+        hooks.afterRename = [&](const QString &) { QVERIFY(!NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error)); };
+        QVERIFY2(NightlyStore::remove(data, kNewer, true, &report, &refused, proc, hooks), qPrintable(refused));
+        QVERIFY2(error.contains("being removed"), qPrintable(error));
+        QVERIFY(!NightlyRuntime::record(prefix).contains("update_to"));
+    }
+    void aPinIsRefusedWithoutItsNightlyOrItsRecord() {
+        const QString prefix = pinnable().second;
+        QString error;
+        const auto refused = [&](const QString &of, const QString &nightly) {
+            return !NightlyRuntime::setPin(of, NightlyRuntime::Pin::Rollback, nightly, &error) ? error : QString("set");
+        };
+        QVERIFY2(refused(prefix, "nightly-20261223-fedcbafedc").contains("is not installed"), qPrintable(error));
+        QVERIFY2(refused(prefix, "../elsewhere").contains("Not a nightly id"), qPrintable(error));
+        QVERIFY2(refused(prefix + "-other", kNewer).contains("There is no record"), qPrintable(error));
+        QVERIFY(!NightlyRuntime::record(prefix).contains("rollback_runtime"));
+        const QDir records(LauncherDiscovery::dataRoot() + "/prefix-records");
+        const QString file = records.filePath(records.entryList(QDir::Files).value(0));
+        QVERIFY(writeFile(file, "{"));
+        QVERIFY2(refused(prefix, kNewer).contains("is damaged"), qPrintable(error));
+        QCOMPARE(contents(file), QByteArray("{"));
+    }
+    // .archive.lock comes first and is not waited for, so a removal never leaves a pin waiting with the records lock.
+    void aPinDoesNotWaitForTheRecordsDuringARemoval() {
+        const QString prefix = pinnable().second, data = LauncherDiscovery::dataRoot();
+        QString error;
+        const SafeFs::Fd removal(SafeFs::lockFile(data, "runtimes/.archive.lock", 0700, &error));
+        auto records = std::make_unique<SafeFs::Fd>(SafeFs::lockFile(data, "prefix-records/.lock", 0700, &error));
+        QVERIFY(removal.fd >= 0 && records->fd >= 0);
+        auto pin = std::async(std::launch::async, [&] { return NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error); });
+        const bool prompt = pin.wait_for(std::chrono::seconds(20)) == std::future_status::ready;
+        records.reset();
+        QVERIFY(!pin.get());
+        QVERIFY(prompt);
+    }
+    void aPinIsWrittenToEveryRecordAndOnlyWhenTheyAgree() {
+        const auto [old, prefix] = pinnable();
+        const QString data = LauncherDiscovery::dataRoot(), tools = QDir::homePath() + "/tools-data";
+        const QDir records(data + "/prefix-records");
+        const QString name = records.entryList(QDir::Files).value(0), ours = records.filePath(name), theirs = tools + "/prefix-records/" + name;
+        const auto tidy = qScopeGuard([] { qunsetenv("DARLING_LAUNCHER_DATA_DIR"); });
+        qputenv("DARLING_LAUNCHER_DATA_DIR", QFile::encodeName(tools));
+        const auto field = [](const QString &file, const char *key) { return QJsonDocument::fromJson(contents(file)).object().value(key).toString(); };
+        const QByteArray other = R"({"launcher":"/a/darling","later_field":"kept"})";
+        QString error;
+        QVERIFY(writeFile(theirs, other));
+        QVERIFY(!NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error));
+        for (const QString &part : {ours, theirs, old, QString("/a/darling"), QString("Delete the one that is wrong")})
+            QVERIFY2(error.contains(part), qPrintable(error));
+        QCOMPARE(contents(theirs), other);
+        QVERIFY(!NightlyRuntime::record(prefix).contains("update_to"));
+        QJsonObject agreeing = QJsonDocument::fromJson(other).object();
+        agreeing.insert("launcher", old);
+        QVERIFY(writeFile(theirs, QJsonDocument(agreeing).toJson()));
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error), qPrintable(error));
+        QCOMPARE(field(ours, "update_to"), kNewer);
+        QCOMPARE(field(theirs, "update_to"), kNewer);
+        QCOMPARE(field(theirs, "later_field"), QString("kept"));
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, {}, &error), qPrintable(error));
+        QCOMPARE(field(ours, "update_to") + field(theirs, "update_to"), QString());
+    }
+    void aStartDropsOnlyThePinsNothingNeeds_data() {
+        QTest::addColumn<QString>("folder");
+        QTest::addColumn<QByteArray>("journal");
+        QTest::addColumn<bool>("updateTo");
+        QTest::addColumn<bool>("rollback");
+        QTest::newRow("no journal") << "used" << QByteArray() << false << true;
+        QTest::newRow("open journal") << "used" << QByteArray(R"({"state":"applying"})") << true << true;
+        QTest::newRow("unreadable journal") << "used" << QByteArray("{") << true << true;
+        QTest::newRow("finished journal") << "used" << QByteArray(R"({"state":"committed"})") << false << true;
+        QTest::newRow("empty folder") << "empty" << QByteArray() << false << false;
+        QTest::newRow("absent folder") << "absent" << QByteArray() << false << false;
+    }
+    void aStartDropsOnlyThePinsNothingNeeds() {
+        QFETCH(QString, folder);
+        QFETCH(QByteArray, journal);
+        QFETCH(bool, updateTo);
+        QFETCH(bool, rollback);
+        const auto [old, prefix] = pinnable();
+        QString error;
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::UpdateTo, kNewer, &error), qPrintable(error));
+        QVERIFY2(NightlyRuntime::setPin(prefix, NightlyRuntime::Pin::Rollback, kNewer, &error), qPrintable(error));
+        if (folder != "absent") QVERIFY(QDir().mkpath(prefix));
+        if (folder == "used") QVERIFY(writeFile(prefix + "/doc", "x"));
+        if (!journal.isEmpty()) QVERIFY(writeFile(prefix + "/.darling-launcher/updates/1/journal.json", journal));
+        QVERIFY2(NightlyRuntime::recordRuntime(old, prefix, &error), qPrintable(error));
+        QCOMPARE(NightlyRuntime::record(prefix).contains("update_to"), updateTo);
+        QCOMPARE(NightlyRuntime::record(prefix).contains("rollback_runtime"), rollback);
     }
     void theRecordKeepsWhatItHeldAndNamesTheRuntimeManifest() {
         const QString launcher = makeNightly(fakeDarling("exit 0")), data = LauncherDiscovery::dataRoot(), prefix = QDir::homePath() + "/p";

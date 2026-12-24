@@ -52,6 +52,12 @@ bool saveSelection(const QString &launcher, const QString &installRoot, const QS
 // start, since never_setuid is true only for a folder that is still absent or empty. The store keeps a recorded nightly. Fails for a nightly while one is being removed, or that is gone.
 bool recordRuntime(const QString &launcher, const QString &prefix, QString *error);
 
+// The two fields a prefix update holds a nightly with, in the record of the prefix: `update_to` and `rollback_runtime`.
+enum class Pin { UpdateTo, Rollback };
+// Sets <pin> to the installed nightly <nightly>, or clears it when empty, in every record of <prefix>. Setting needs a
+// record of the launcher's own data folder, and records that agree on the runtime. False while a nightly is being removed.
+bool setPin(const QString &prefix, Pin pin, const QString &nightly, QString *error);
+
 // Why the files of the nightly behind <launcher> are not those that were installed, with the way out, or empty (also
 // for another runtime, and for what a nightly installed by an older launcher cannot be compared with, which the log says). Takes a moment,
 // and much longer when every file has to be hashed again: keep it off a GUI thread.

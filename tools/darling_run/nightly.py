@@ -243,8 +243,8 @@ def _absent_or_empty(folder):
 
 
 def _record_content(content, data, nightly, prefix, launcher):
-    """The record to write, as the launcher's recordRuntime makes it: what the old one held stays, and
-    runtime_manifest goes with the runtime."""
+    """The record to write, as the launcher's recordRuntime makes it: what the old one held stays,
+    runtime_manifest goes with the runtime, and a prefix update's pins go once nothing needs them."""
     try:
         digest = manifest_digest(data, nightly) if nightly else ""
     except Refused as error:
@@ -253,6 +253,11 @@ def _record_content(content, data, nightly, prefix, launcher):
         content["runtime_manifest"] = digest
     elif content.get("launcher") != launcher:
         content.pop("runtime_manifest", None)
+    from . import prefixgate  # which takes Refused from this module
+    if prefixgate.open_journal(prefix) is None:
+        content.pop("update_to", None)
+    if _absent_or_empty(prefix):
+        content.pop("rollback_runtime", None)
     content.update(prefix=prefix, launcher=launcher)
     return content
 
