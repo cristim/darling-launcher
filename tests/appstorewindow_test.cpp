@@ -161,9 +161,15 @@ private slots:
         QVERIFY(l.dialog()->isVisible());
         QVERIFY(!l.dialog()->findChild<QPushButton *>("storeCheck")->isEnabled());
     }
+    void oldDownloadsGoWhenTheLauncherStarts_data() {
+        QTest::addColumn<QString>("name");
+        QTest::newRow("download") << ".store-download-old";
+        QTest::newRow("unpacked") << ".ipaimport-old";
+    }
     void oldDownloadsGoWhenTheLauncherStarts() {
+        QFETCH(QString, name);
         Launcher l;
-        const QString left = l.dir.filePath(".store-download-old");
+        const QString left = l.dir.filePath(name);
         QVERIFY(put(left + "/a.ipa", "x"));
         const timespec old[2] = {{1000, 0}, {1000, 0}};
         QCOMPARE(::utimensat(AT_FDCWD, QFile::encodeName(left).constData(), old, 0), 0);

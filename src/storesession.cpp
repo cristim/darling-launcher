@@ -20,7 +20,9 @@ QString besidePrefix(const QString &prefix) {
 // What a launcher that died left behind: an .ipa holds the e-mail of the account. A folder younger than 24 hours
 // stays, as it may belong to a launcher that is running.
 void removeBeside(const QString &prefix) {
-    if (const QString parent = besidePrefix(prefix); !parent.isEmpty()) SafeFs::removeStale(parent, kDownloads);
+    const QString parent = besidePrefix(prefix);
+    if (parent.isEmpty()) return;
+    for (const char *name : {kDownloads, ".ipaimport-"}) SafeFs::removeStale(parent, name); // the second is IpaImport's
 }
 }
 
