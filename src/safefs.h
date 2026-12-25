@@ -77,6 +77,9 @@ bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error
 // Removes parentFd/name (file, link or whole tree) under the same rules, on parentFd's filesystem only. `last` names an entry
 // of the tree that is deleted after everything else. Already absent is success.
 bool removeTree(int parentFd, const char *name, QString *error, const char *last = nullptr);
+// Removes the folders in dir whose names start with `prefix`, this user's and untouched for a day: what a process that
+// died left behind. A younger one may be that of a second launcher.
+void removeStale(const QString &dir, const char *prefix);
 // flock(LOCK_EX|LOCK_NB) on a regular file; returns the descriptor (close it to unlock) or -1. *busy says the failure
 // is another holder; any other failure names the system's reason.
 int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy = nullptr);

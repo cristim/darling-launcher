@@ -7,6 +7,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -270,6 +271,18 @@ bool removeTree(int parentFd, const char *name, QString *error, const char *last
     return ::unlinkat(parentFd, name, AT_REMOVEDIR) == 0 || fail(error, sysError("Cannot delete " + shown));
 }
 
+void removeStale(const QString &dir, const char *prefix) {
+    const Fd fd(::open(QFile::encodeName(dir).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    QList<QByteArray> names;
+    if (fd.fd < 0 || !listDir(fd.fd, &names)) return;
+    for (const QByteArray &name : names) {
+        struct stat info;
+        if (!name.startsWith(prefix) || ::fstatat(fd.fd, name.constData(), &info, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || ::time(nullptr) - info.st_mtime < 24 * 3600) continue;
+        QString ignored; // the next start tries again
+        removeTree(fd.fd, name.constData(), &ignored);
+    }
+}
 int lockFile(const QString &root, const QString &relPath, mode_t dirMode, QString *error, bool *busy) {
     return openLocked(root, relPath, dirMode, LOCK_EX, error, busy);
 }

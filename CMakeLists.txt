@@ -339,6 +339,12 @@ target_link_libraries(launcher-ipatoolrun-more-tests PRIVATE launcher_core Qt6::
 add_test(NAME launcher-ipatoolrun-more-tests COMMAND launcher-ipatoolrun-more-tests -nocrashhandler)
 set_tests_properties(launcher-ipatoolrun-more-tests PROPERTIES TIMEOUT 60)
 
+target_sources(launcher_core PRIVATE src/ipaimport.cpp)
+qt_add_resources(launcher_core ipa_tools PREFIX "/launcher/ipa" BASE tools FILES tools/ipa-unpack.py)
+add_executable(launcher-ipaimport-tests tests/ipaimport_test.cpp)
+target_link_libraries(launcher-ipaimport-tests PRIVATE launcher_core Qt6::Test)
+add_test(NAME launcher-ipaimport-tests COMMAND launcher-ipaimport-tests -nocrashhandler)
+set_tests_properties(launcher-ipaimport-tests PROPERTIES TIMEOUT 60)
 if(LAUNCHER_TEST_PYTHON)
     add_test(NAME launcher-ipa-unpack-tests COMMAND ${LAUNCHER_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tests/ipa_unpack_test.py)
     set_tests_properties(launcher-ipa-unpack-tests PROPERTIES TIMEOUT 60)
