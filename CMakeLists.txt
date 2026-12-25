@@ -339,6 +339,11 @@ target_link_libraries(launcher-ipatoolrun-more-tests PRIVATE launcher_core Qt6::
 add_test(NAME launcher-ipatoolrun-more-tests COMMAND launcher-ipatoolrun-more-tests -nocrashhandler)
 set_tests_properties(launcher-ipatoolrun-more-tests PROPERTIES TIMEOUT 60)
 
+if(LAUNCHER_TEST_PYTHON)
+    add_test(NAME launcher-ipa-unpack-tests COMMAND ${LAUNCHER_TEST_PYTHON} ${CMAKE_CURRENT_SOURCE_DIR}/tests/ipa_unpack_test.py)
+    set_tests_properties(launcher-ipa-unpack-tests PROPERTIES TIMEOUT 60)
+endif()
+
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
 get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
