@@ -4,7 +4,7 @@ project(darling-launcher VERSION 0.1 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
-find_package(Qt6 REQUIRED COMPONENTS Core Widgets Test Concurrent Network)
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets Test Concurrent Network DBus)
 find_package(PkgConfig REQUIRED)
 include(GNUInstallDirs)
 # Root-owned mount helper run through pkexec; -DLAUNCHER_MOUNT_SCRIPT=... overrides, and install() follows it.
@@ -321,6 +321,13 @@ add_executable(launcher-ipatoolinstall-tests tests/ipatoolinstall_test.cpp)
 target_link_libraries(launcher-ipatoolinstall-tests PRIVATE launcher_core Qt6::Test)
 add_test(NAME launcher-ipatoolinstall-tests COMMAND launcher-ipatoolinstall-tests -nocrashhandler)
 set_tests_properties(launcher-ipatoolinstall-tests PROPERTIES TIMEOUT 60)
+
+target_link_libraries(launcher_core PRIVATE Qt6::DBus)
+target_sources(launcher_core PRIVATE src/ipatoolrun.cpp)
+add_executable(launcher-ipatoolrun-tests tests/ipatoolrun_test.cpp)
+target_link_libraries(launcher-ipatoolrun-tests PRIVATE launcher_core Qt6::Test)
+add_test(NAME launcher-ipatoolrun-tests COMMAND launcher-ipatoolrun-tests -nocrashhandler)
+set_tests_properties(launcher-ipatoolrun-tests PROPERTIES TIMEOUT 60)
 
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
