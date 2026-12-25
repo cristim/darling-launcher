@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "storeaccount.h"
+
+namespace {
+using IpaTool::Command;
+using IpaTool::Platform;
+constexpr int kMaxPages = 200;
+
+StoreOptions filled(StoreOptions options) {
+    if (options.runner.tool.isEmpty()) options.runner.tool = IpaToolInstall::toolPath(options.dataRoot);
+    if (!options.keyring) options.keyring = IpaTool::secretServiceCheck();
+    options.fetch.dataRoot = options.dataRoot;
+    return options;
+}
+}
+
+StoreAccount::StoreAccount(const StoreOptions &o, QObject *parent) : QObject(parent), options(filled(o)), runner(options.runner) {
+    connect(&runner, &IpaTool::Runner::finished, this, &StoreAccount::answered);
+}
+
+StoreAccount::Ownership StoreAccount::ownership(qint64 id) const {
+    if (owned.contains(id)) return Ownership::Owned;
+    return complete ? Ownership::NotOwned : Ownership::Unknown;
+}
+
+QString StoreAccount::whyNot(const StoreSearch::App &app) const {
+    Command ignored;
+    QString why;
+    if (app.kind == StoreSearch::Kind::Mac) { // the reason is that of the tool's rules
+        Command::purchase(app, Platform::MacOS, true, &ignored, &why);
+        return why;
+    }
+    if (current != State::SignedIn) return "Sign in first.";
+    if (ownership(app.id) == Ownership::Owned) return {};
+    if (ownership(app.id) == Ownership::Unknown)
+        return "The list of your apps could not be read completely, so it is not known whether you own this one. Nothing is bought.";
+    Command::purchase(app, Platform::IPad, false, &ignored, &why);
+    return why;
+}
+
+void StoreAccount::fetchTool() {
+    if (busy()) return;
+    operation = Operation::Fetch;
+    note.clear();
+    installer = std::make_unique<IpaToolInstall::Installer>(options.fetch);
+    const auto fetched = [this](const QString &error) {
+        installer.release()->deleteLater(); // this may run inside its signal
+        operation = Operation::None;
+        if (error.isEmpty()) return check();
+        note = error;
+        emit changed();
+    };
+    connect(installer.get(), &IpaToolInstall::Installer::finished, this, fetched);
+    QString error;
+    if (!installer->start(&error)) return fetched(error);
+    emit changed();
+}
+
+void StoreAccount::check() {
+    if (busy()) return;
+    operation = Operation::Check;
+    current = State::Unknown;
+    address.clear();
+    note.clear();
+    owned.clear();
+    complete = false;
+    page = 0;
+    emit changed();
+    run(Command::authInfo());
+}
+
+void StoreAccount::signIn() {
+    if (busy()) return;
+    operation = Operation::SignIn;
+    note.clear();
+    signingIn = new QObject(this);
+    emit changed();
+    if (operation != Operation::SignIn) return; // cancelled by a receiver of changed()
+    const auto noKeyring = std::make_shared<bool>(false);
+    const IpaTool::KeyringCheck keyring = [this, noKeyring](QObject *context, std::function<void(const QString &)> answer) {
+        options.keyring(context, [noKeyring, answer](const QString &error) {
+            *noKeyring = !error.isEmpty();
+            answer(error);
+        });
+    };
+    IpaTool::signIn(tool(), keyring, signingIn, [this, noKeyring](const QString &error) {
+        note = error;
+        if (!error.isEmpty()) current = *noKeyring ? State::NoKeyring : State::Error;
+        else if (current == State::NoKeyring) current = State::NotSignedIn; // there is one now
+        done();
+    }, options.terminal);
+}
+
+void StoreAccount::cancel() {
+    if (operation == Operation::None) return;
+    runner.cancel();
+    installer.reset();
+    delete std::exchange(signingIn, nullptr); // now, so that an answer already queued cannot open the terminal
+    done();
+}
+
+void StoreAccount::hold(bool on) {
+    held = on;
+    emit changed();
+}
+
+void StoreAccount::purchased(qint64 id) { owned.insert(id); }
+void StoreAccount::purchaseUnknown() { complete = false; }
+
+void StoreAccount::failed(const IpaTool::Reply &reply) {
+    using Tool = IpaTool::State;
+    note = reply.message;
+    current = reply.state == Tool::ToolMissing ? State::ToolMissing : reply.state == Tool::NoKeyring ? State::NoKeyring
+              : reply.state == Tool::NotSignedIn || reply.state == Tool::SignInAgain ? State::NotSignedIn : State::Error;
+}
+
+void StoreAccount::done() {
+    if (signingIn) std::exchange(signingIn, nullptr)->deleteLater();
+    operation = Operation::None;
+    emit changed();
+}
+
+void StoreAccount::run(const Command &command) {
+    IpaTool::Reply failure;
+    if (!runner.start(command, &failure)) answered(failure);
+}
+
+void StoreAccount::answered(const IpaTool::Reply &reply) {
+    if (reply.state != IpaTool::State::Ready) {
+        // A list that stops with an unnamed error leaves the account signed in, and the list incomplete.
+        if (page == 0 || reply.state != IpaTool::State::Error) failed(reply);
+        note = reply.message;
+        return done();
+    }
+    if (page == 0) {
+        current = State::SignedIn;
+        address = reply.email;
+    } else {
+        for (const IpaTool::Owned &entry : reply.apps) owned.insert(entry.id);
+        const bool last = page * IpaTool::kPageSize >= reply.totalCount;
+        if (last) complete = reply.totalCount > 0 || reply.apps.isEmpty();
+        if (last || reply.apps.isEmpty() || page >= kMaxPages) return done();
+    }
+    Command next;
+    QString error;
+    if (!Command::listPurchases(Platform::IPad, ++page, &next, &error)) return done();
+    run(next);
+}
