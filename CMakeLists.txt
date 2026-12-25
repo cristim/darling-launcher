@@ -367,6 +367,11 @@ target_link_libraries(launcher-storeaccountbar-tests PRIVATE launcher_core Qt6::
 add_test(NAME launcher-storeaccountbar-tests COMMAND launcher-storeaccountbar-tests -nocrashhandler)
 set_tests_properties(launcher-storeaccountbar-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
 
+add_executable(launcher-appstoredialog-tests tests/appstoredialog_test.cpp src/appstoredialog.cpp src/storeaccountbar.cpp)
+target_link_libraries(launcher-appstoredialog-tests PRIVATE launcher_core Qt6::Widgets Qt6::Test)
+add_test(NAME launcher-appstoredialog-tests COMMAND launcher-appstoredialog-tests -nocrashhandler)
+set_tests_properties(launcher-appstoredialog-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
 get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
