@@ -47,7 +47,7 @@ private slots:
             QVERIFY(error.contains("ipatool would decrypt"));
             error.clear();
             QVERIFY(!Command::download(which, platform, true, dir.path(), &c, &error));
-            QVERIFY(error.contains("decrypted"));
+            QVERIFY(error.contains("ipatool would decrypt"));
         }
         StoreSearch::App flag = app();
         flag.bundleId = "--purchase";
