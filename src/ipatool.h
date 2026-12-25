@@ -7,7 +7,7 @@
 namespace IpaTool {
 constexpr qsizetype kMaxOutputBytes = 4 << 20;
 constexpr int kPageSize = 100; // of list-purchases
-enum class Platform { IPhone, IPad, MacOS };
+enum class Platform { IPad, MacOS };
 // Error is anything else. It may also mean that signing in again is needed: the tool prints Apple's own message when
 // Apple sends one, and those texts cannot be listed.
 enum class State { Ready, ToolMissing, NoKeyring, NotSignedIn, SignInAgain, Error };
@@ -40,17 +40,15 @@ private:
 // An entry of list-purchases. It has no price on purpose: the tool prints 0 for paid apps.
 struct Owned {
     qint64 id = 0;
-    QString bundleId, name, version;
-    QStringList platforms;
+    QString bundleId;
 };
 
 struct Reply {
     State state = State::Error;
     QString message;            // why, when not Ready; from the tool, so not for the log
-    QString email, name;        // auth info; shown, never logged
+    QString email;              // auth info; shown, never logged
     QList<Owned> apps;          // list-purchases
-    int page = 0, totalCount = 0;
-    bool alreadyOwned = false;  // purchase
+    int totalCount = 0;         // of all pages
     QString output;             // download: the file, below Command::outputDir()
 };
 

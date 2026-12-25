@@ -49,11 +49,6 @@ bool lookupUrl(const QUrl &base, qint64 id, const QString &country, QUrl *out, Q
     return serviceUrl(base, "/lookup", {{"id", QString::number(id)}}, country, out, error);
 }
 
-bool lookupUrl(const QUrl &base, const QString &bundleId, const QString &country, QUrl *out, QString *error) {
-    if (!validBundleId(bundleId)) return fail(error, "This is not a valid bundle ID.");
-    return serviceUrl(base, "/lookup", {{"bundleId", bundleId}}, country, out, error);
-}
-
 bool parse(const QByteArray &reply, QList<App> *out, QString *error) {
     if (reply.size() > kMaxReplyBytes) return fail(error, "The store reply is too large");
     const QJsonValue results = QJsonDocument::fromJson(reply).object().value("results");
@@ -102,11 +97,6 @@ bool Client::search(const QString &term, const QString &country, Entity entity, 
 bool Client::lookup(qint64 id, const QString &country, QString *error) {
     QUrl url;
     return lookupUrl(options.baseUrl, id, country, &url, error) && start(url, error);
-}
-
-bool Client::lookup(const QString &bundleId, const QString &country, QString *error) {
-    QUrl url;
-    return lookupUrl(options.baseUrl, bundleId, country, &url, error) && start(url, error);
 }
 
 void Client::cancel() {

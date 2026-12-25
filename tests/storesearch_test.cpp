@@ -66,8 +66,6 @@ private slots:
         QCOMPARE(url.query(), QString("term=x&entity=macSoftware&limit=1&country=us"));
         QVERIFY(lookupUrl(base, qint64(1234567890), "us", &url, &error));
         QCOMPARE(url.toString(), QString("https://itunes.apple.com/lookup?id=1234567890&country=us"));
-        QVERIFY(lookupUrl(base, QString("org.example.notes"), "us", &url, &error));
-        QCOMPARE(url.toString(), QString("https://itunes.apple.com/lookup?bundleId=org.example.notes&country=us"));
     }
     void badInputIsRefused() {
         const QUrl base = Client::Options().baseUrl;
@@ -75,7 +73,6 @@ private slots:
         for (const char *country : {"", "u", "usa", "u1", "u&", "us\n"}) QVERIFY2(!searchUrl(base, "x", country, Entity::IPadSoftware, 1, &url, &error), country);
         for (const QString &term : {QString("  "), QString(201, 'a')}) QVERIFY(!searchUrl(base, term, "us", Entity::IPadSoftware, 1, &url, &error));
         QVERIFY(!lookupUrl(base, qint64(0), "us", &url, &error));
-        for (const char *bundle : {"", "-b", "a b", "a&id=1"}) QVERIFY2(!lookupUrl(base, QString(bundle), "us", &url, &error), bundle);
         QVERIFY(!error.isEmpty() && url.isEmpty());
         Client::Options options; options.baseUrl = QUrl("http://example.invalid");
         Client client(options); Got got(client); error.clear();
@@ -106,7 +103,7 @@ private slots:
         for (const QJsonValue &id : {QJsonValue(), QJsonValue("5"), QJsonValue(0), QJsonValue(1.5), QJsonValue(1e300)}) {
             QJsonObject e = entry(); e["trackId"] = id; entries << e;
         }
-        QJsonObject bad = entry(); bad["bundleId"] = "-x"; entries << bad;
+        for (const char *id : {"", "-x", "a b", "a&id=1"}) { QJsonObject bad = entry(); bad["bundleId"] = id; entries << bad; }
         QList<App> apps; QString error;
         QVERIFY(parse(reply(entries), &apps, &error) && apps.isEmpty());
     }

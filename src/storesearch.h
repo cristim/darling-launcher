@@ -30,7 +30,6 @@ struct App {
 // country is two ASCII letters. Each fails with the reason and leaves *out alone.
 bool searchUrl(const QUrl &base, const QString &term, const QString &country, Entity entity, int limit, QUrl *out, QString *error);
 bool lookupUrl(const QUrl &base, qint64 id, const QString &country, QUrl *out, QString *error);
-bool lookupUrl(const QUrl &base, const QString &bundleId, const QString &country, QUrl *out, QString *error);
 // Results of another kind, or without a valid id or bundle ID, are left out.
 bool parse(const QByteArray &reply, QList<App> *out, QString *error);
 
@@ -47,7 +46,6 @@ public:
     ~Client() override;
     bool search(const QString &term, const QString &country, Entity entity, QString *error, int limit = 50);
     bool lookup(qint64 id, const QString &country, QString *error);
-    bool lookup(const QString &bundleId, const QString &country, QString *error);
     void cancel();
 signals:
     void finished(const QList<StoreSearch::App> &apps, const QString &error); // apps is empty when error is not

@@ -12,7 +12,7 @@ using LauncherCore::fail;
 using IpaTool::Platform;
 
 QString platformName(Platform platform) {
-    return platform == Platform::MacOS ? "macos" : platform == Platform::IPad ? "ipad" : "iphone";
+    return platform == Platform::MacOS ? "macos" : "ipad";
 }
 
 // Why this app may not be bought or downloaded, else empty.
@@ -104,9 +104,6 @@ Reply parse(const Command &command, const QByteArray &output, int exitCode) {
         return reply;
     }
     reply.email = shown(result.value("email").toString());
-    reply.name = shown(result.value("name").toString());
-    reply.alreadyOwned = result.value("alreadyOwned").toBool();
-    reply.page = result.value("page").toInt();
     reply.totalCount = result.value("totalCount").toInt();
     for (const QJsonValue &value : result.value("apps").toArray()) {
         const QJsonObject entry = value.toObject();
@@ -114,9 +111,6 @@ Reply parse(const Command &command, const QByteArray &output, int exitCode) {
         app.id = entry.value("id").toInteger();
         app.bundleId = shown(entry.value("bundleID").toString());
         if (app.id <= 0 || app.bundleId.isEmpty()) continue;
-        app.name = shown(entry.value("name").toString());
-        app.version = shown(entry.value("version").toString());
-        for (const QJsonValue &platform : entry.value("platforms").toArray()) app.platforms << shown(platform.toString());
         reply.apps << app;
     }
     if (command.type() == Command::Type::Download) {
