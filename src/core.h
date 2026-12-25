@@ -36,6 +36,11 @@ bool looksLikeMacVolume(const QString &root);
 bool validateLocations(const QString &volume, const QString &prefix, QString *error);
 // <bundle>/Contents/MacOS/<CFBundleExecutable> when it is a file, else empty.
 QString bundleExecutable(const QString &bundle);
+// CFBundleExecutable of the Info.plist at `plist` when it is one plain file name, else empty.
+QString declaredExecutable(const QString &plist);
+// The install step of importApp, for a bundle in any folder: refused when the runtime ships Applications/<name>, the
+// prefix is not stopped or something is there already. destRelative receives Applications/<name>.
+bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error);
 bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error);
 bool importLibrary(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &expectedIn, QString *error);
 // Copies <volume>/usr/share/langid into the prefix. `copied` lists relative files written (empty when already present and identical).

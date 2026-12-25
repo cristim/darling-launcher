@@ -434,6 +434,25 @@ private slots:
         QCOMPARE(entry.sourceRelative, "System/Applications/Utilities/Test.app");
         QVERIFY(QFileInfo::exists(prefix + "/Applications/Test.app/Contents/MacOS/Test"));
     }
+    void aBundleOfAnotherFolderInstallsUnderTheRulesOfImport() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString folder = temporary.path() + "/staging", prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/runtime";
+        QVERIFY(QDir().mkpath(folder + "/Payload/Flat.app")); QVERIFY(QDir().mkpath(prefix)); QVERIFY(QDir().mkpath(runtime + "/System/Library"));
+        QFile plist(folder + "/Payload/Flat.app/Info.plist"); QVERIFY(plist.open(QIODevice::WriteOnly));
+        plist.write("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleDisplayName</key><string>Flat Name</string><key>CFBundleIconFile</key><string>Icon</string><key>CFBundleExecutable</key><string>../x</string></dict></plist>"); plist.close();
+        QFile icon(folder + "/Payload/Flat.app/Icon.png"); QVERIFY(icon.open(QIODevice::WriteOnly)); icon.close();
+        const auto preview = LauncherCore::appPreview(folder, "Payload/Flat.app");
+        QCOMPARE(preview.name, "Flat Name"); QCOMPARE(preview.iconPath, icon.fileName());
+        QVERIFY(LauncherCore::declaredExecutable(plist.fileName()).isEmpty()); // leaves the bundle
+        QString installed, error;
+        QVERIFY2(LauncherCore::installBundle(folder, prefix, runtime, "Payload/Flat.app", &installed, &error), qPrintable(error));
+        QCOMPARE(installed, "Applications/Flat.app"); QVERIFY(QFileInfo::exists(prefix + "/Applications/Flat.app/Info.plist"));
+        QVERIFY(!LauncherCore::installBundle(folder, prefix, runtime, "Payload/Flat.app", &installed, &error));
+        QVERIFY2(error.contains("already exists"), qPrintable(error));
+        QVERIFY(QDir(prefix + "/Applications").removeRecursively()); QVERIFY(QDir().mkpath(runtime + "/Applications/Flat.app"));
+        QVERIFY(!LauncherCore::installBundle(folder, prefix, runtime, "Payload/Flat.app", &installed, &error));
+        QVERIFY2(error.contains("already ships"), qPrintable(error)); QVERIFY(!QFileInfo::exists(prefix + "/Applications"));
+    }
     void checkedAppDiscovery() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         const QString volume = temporary.path() + "/volume";

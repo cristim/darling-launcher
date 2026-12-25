@@ -289,7 +289,9 @@ AppPreview appPreview(const QString &volume, const QString &relativeBundle) {
     const QString root = QFileInfo(source).canonicalFilePath();
     if (root.isEmpty() || !within(root, QFileInfo(volume).canonicalFilePath())) return {};
     AppPreview preview{relativeBundle, QFileInfo(source).completeBaseName(), {}, 0};
-    const QString plist = root + "/Contents/Info.plist";
+    const bool flat = !QFileInfo::exists(root + "/Contents") && QFileInfo(root + "/Info.plist").isFile(); // an iOS bundle
+    const QString contents = flat ? root : root + "/Contents";
+    const QString plist = contents + "/Info.plist";
     if (within(QFileInfo(plist).canonicalFilePath(), root)) {
         QString name = plistString(plist, "CFBundleDisplayName");
         if (name.isEmpty()) name = plistString(plist, "CFBundleName");
@@ -297,8 +299,8 @@ AppPreview appPreview(const QString &volume, const QString &relativeBundle) {
         QString icon = plistString(plist, "CFBundleIconFile");
         if (icon.isEmpty()) icon = plistString(plist, "CFBundleIconName");
         if (confinedRelative(icon)) {
-            QString candidate = root + "/Contents/Resources/" + icon;
-            if (!QFileInfo::exists(candidate)) candidate += ".icns";
+            QString candidate = contents + (flat ? "/" : "/Resources/") + icon;
+            if (!QFileInfo::exists(candidate)) candidate += flat ? ".png" : ".icns";
             QString resolved = QFileInfo(candidate).canonicalFilePath();
             if (!resolved.isEmpty() && within(resolved, root)) preview.iconPath = resolved;
         }
@@ -320,11 +322,29 @@ bool validateLocations(const QString &volume, const QString &prefix, QString *er
     return true;
 }
 
-QString bundleExecutable(const QString &bundle) {
-    const QString plist = bundle + "/Contents/Info.plist"; // the bundle may be guest-writable: never open a pipe
+QString declaredExecutable(const QString &plist) {
     const QString name = QFileInfo(plist).isFile() ? plistString(plist, "CFBundleExecutable") : QString();
+    return !name.contains('/') && confinedRelative(name) ? name : QString();
+}
+
+QString bundleExecutable(const QString &bundle) {
+    const QString name = declaredExecutable(bundle + "/Contents/Info.plist"); // the bundle may be guest-writable
     const QString path = bundle + "/Contents/MacOS/" + name;
-    return !name.contains('/') && confinedRelative(name) && QFileInfo(path).isFile() ? path : QString();
+    return !name.isEmpty() && QFileInfo(path).isFile() ? path : QString();
+}
+
+bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error) {
+    const QString source = folder + '/' + relativeBundle;
+    const QString destination = "Applications/" + QFileInfo(source).fileName();
+    const QString tree = LauncherCore::runtimeTree(runtimeTree);
+    if (tree.isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); nothing was copied.");
+    if (runtimeShips(tree, destination))
+        return fail(error, "The Darling runtime already ships /" + destination + "; nothing was copied." + shadowNote(tree, prefix, destination));
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
+    if (!safeCopy(source, prefix + '/' + destination, folder, prefix, error)) return false;
+    if (destRelative) *destRelative = destination;
+    return true;
 }
 
 bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error) {
@@ -332,19 +352,12 @@ bool importApp(const QString &volume, const QString &prefix, const QString &runt
     if (!confinedRelative(relativeBundle) || !relativeBundle.endsWith(".app") || !discoverApps(volume).contains(relativeBundle))
         return fail(error, "Select an app discovered on the volume");
     const QString source = volume + '/' + relativeBundle;
-    QString executable = plistString(source + "/Contents/Info.plist", "CFBundleExecutable");
-    if (executable.isEmpty() || !confinedRelative(executable) || executable.contains('/'))
-        return fail(error, "Bundle has no valid CFBundleExecutable");
+    const QString executable = declaredExecutable(source + "/Contents/Info.plist");
+    if (executable.isEmpty()) return fail(error, "Bundle has no valid CFBundleExecutable");
     if (!QFileInfo::exists(source + "/Contents/MacOS/" + executable))
         return fail(error, "Bundle executable is missing");
-    const QString destRelative = "Applications/" + QFileInfo(source).fileName();
-    const QString tree = LauncherCore::runtimeTree(runtimeTree);
-    if (tree.isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); nothing was copied.");
-    if (runtimeShips(tree, destRelative))
-        return fail(error, "The Darling runtime already ships /" + destRelative + "; nothing was copied." + shadowNote(tree, prefix, destRelative));
-    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
-    if (lock.fd < 0) return false;
-    if (!safeCopy(source, prefix + '/' + destRelative, volume, prefix, error)) return false;
+    QString destRelative;
+    if (!installBundle(volume, prefix, runtimeTree, relativeBundle, &destRelative, error)) return false;
     QString displayName = plistString(source + "/Contents/Info.plist", "CFBundleDisplayName");
     if (displayName.isEmpty()) displayName = plistString(source + "/Contents/Info.plist", "CFBundleName");
     if (displayName.isEmpty()) displayName = QFileInfo(source).completeBaseName();
