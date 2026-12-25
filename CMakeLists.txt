@@ -59,7 +59,8 @@ set(LAUNCHER_FIX_SOURCES src/troubleshooting.cpp src/pipeline.cpp src/agentrun.c
 add_library(launcher_cli src/cli.cpp src/displayprobe.cpp)
 target_include_directories(launcher_cli PUBLIC src)
 target_link_libraries(launcher_cli PUBLIC launcher_core Qt6::Core)
-add_executable(darling-launcher src/main.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp)
+set(LAUNCHER_STORE_SOURCES src/appstoredialog.cpp src/storeaccountbar.cpp)
+add_executable(darling-launcher src/main.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp ${LAUNCHER_STORE_SOURCES})
 target_link_libraries(darling-launcher PRIVATE launcher_cli Qt6::Widgets Qt6::Concurrent)
 target_compile_definitions(darling-launcher PRIVATE LAUNCHER_MOUNT_SCRIPT="${LAUNCHER_MOUNT_SCRIPT}" LAUNCHER_MOUNT_CRYPTEX_SCRIPT="${LAUNCHER_MOUNT_CRYPTEX_SCRIPT}")
 install(PROGRAMS tools/mount-macos.py DESTINATION "${LAUNCHER_MOUNT_SCRIPT_DIR}" RENAME "${LAUNCHER_MOUNT_SCRIPT_NAME}")
@@ -197,7 +198,7 @@ add_executable(launcher-nightly-install-tests tests/nightlyinstall_test.cpp)
 target_link_libraries(launcher-nightly-install-tests PRIVATE launcher_core Qt6::Test)
 target_compile_definitions(launcher-nightly-install-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 add_test(NAME launcher-nightly-install-tests COMMAND launcher-nightly-install-tests -nocrashhandler)
-add_executable(launcher-gui-tests tests/gui_test.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp)
+add_executable(launcher-gui-tests tests/gui_test.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp ${LAUNCHER_STORE_SOURCES})
 target_link_libraries(launcher-gui-tests PRIVATE launcher_core Qt6::Widgets Qt6::Concurrent Qt6::Test)
 target_compile_definitions(launcher-gui-tests PRIVATE TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}" LAUNCHER_MOUNT_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tools/mount-macos.py" LAUNCHER_MOUNT_CRYPTEX_SCRIPT="${CMAKE_CURRENT_SOURCE_DIR}/tools/mount-cryptex.py"
     LAUNCHER_PYTHON="${CMAKE_CURRENT_BINARY_DIR}/gui-test-helpers/python3" LAUNCHER_TEST_USER_OWNED_HELPERS)
@@ -371,6 +372,14 @@ add_executable(launcher-appstoredialog-tests tests/appstoredialog_test.cpp src/a
 target_link_libraries(launcher-appstoredialog-tests PRIVATE launcher_core Qt6::Widgets Qt6::Test)
 add_test(NAME launcher-appstoredialog-tests COMMAND launcher-appstoredialog-tests -nocrashhandler)
 set_tests_properties(launcher-appstoredialog-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
+add_executable(launcher-appstorewindow-tests tests/appstorewindow_test.cpp src/window.cpp src/mountdialog.cpp src/appbrowser.cpp
+    src/prefixdialog.cpp ${LAUNCHER_FIX_SOURCES} src/dyldcachedialog.cpp ${LAUNCHER_STORE_SOURCES})
+target_link_libraries(launcher-appstorewindow-tests PRIVATE launcher_core Qt6::Widgets Qt6::Concurrent Qt6::Test)
+target_compile_definitions(launcher-appstorewindow-tests PRIVATE LAUNCHER_MOUNT_SCRIPT="${LAUNCHER_MOUNT_SCRIPT}"
+    LAUNCHER_MOUNT_CRYPTEX_SCRIPT="${LAUNCHER_MOUNT_CRYPTEX_SCRIPT}" LAUNCHER_PYTHON="${LAUNCHER_PYTHON_EXECUTABLE}")
+add_test(NAME launcher-appstorewindow-tests COMMAND launcher-appstorewindow-tests -nocrashhandler)
+set_tests_properties(launcher-appstorewindow-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 180)
 
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.

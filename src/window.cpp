@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "window.h"
+#include "appstoredialog.h"
 #include "prefixstate.h"
 #include "prefixgate.h"
 #include "log.h"
@@ -289,7 +290,8 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     };
     auto *availableHeader = new SortHeader; availableHeader->setObjectName("availableSortHeader");
     available = new AppBrowser; available->setObjectName("availableApps");
-    { auto *row = new QHBoxLayout; row->addWidget(sourceSearch, 1); row->addWidget(sourceFilter); row->addWidget(viewButtons(available, "", "gridView")); scanButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload)); row->addWidget(scanButton); scanButton->show(); sourceLayout->addLayout(row); }
+    { auto *row = new QHBoxLayout; row->addWidget(sourceSearch, 1); row->addWidget(sourceFilter); row->addWidget(viewButtons(available, "", "gridView")); scanButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload)); row->addWidget(scanButton); scanButton->show(); appStore = new QPushButton; appStore->setObjectName("openAppStore"); row->addWidget(appStore); sourceLayout->addLayout(row); }
+    connect(appStore, &QPushButton::clicked, this, &Window::openAppStore);
     sourceLayout->addWidget(availableHeader); sourceLayout->addWidget(available);
     connect(available, &AppBrowser::visibleAppsChanged, this, [this, chooseSource](int count) { sourceEmpty->setVisible(count == 0); chooseSource->setVisible(count == 0 && volume->text().isEmpty()); sourceEmpty->setText(count > 0 ? QString() : available->count() > 0 ? "No apps to show. Everything may already be imported; choose All apps to see the full list." : volume->text().isEmpty() ? "No macOS source selected. Choose an existing readable mount in Settings, or explicitly mount a volume." : "No apps found on this source. Check the selected volume in Settings."); });
     connect(sourceSearch, &QLineEdit::textChanged, available, &AppBrowser::setSearch);
@@ -368,6 +370,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     progress = new QProgressBar; progress->setRange(0, 1); progress->setValue(0); progress->hide(); layout->addWidget(progress);
     setCentralWidget(central);
     discoverMacPartitions(); updateSourceChoices(); load();
+    StoreSession::removeLeftovers(settings.value("knownPrefixes").toStringList()); // load() has added the current one
     statusBar()->showMessage(sourceSummary->text());
     connect(prefix, &QLineEdit::textChanged, this, [this] { pending.clear(); failedApps.clear(); outputs.clear(); diagnosed.clear(); recoveryOutcomes.clear(); launchChoices.clear(); recoveryActions.clear(); failurePreferencesShown.clear(); recoveryReady.clear(); for (auto dialog : recoveryDialogs) if (dialog) dialog->close(); recoveryDialogs.clear(); updatePrefixChoices(); updateContribution(); });
     auto *mountRefresh = new QTimer(this); mountRefresh->setInterval(3000);
@@ -514,6 +517,7 @@ void Window::updatePrefixChoices() {
     }
     prefixChoices->setCurrentIndex(prefixChoices->findData(prefix->text())); prefixChoices->setToolTip(prefix->text());
     settings.setValue("knownPrefixes", valid);
+    updateAppStoreButton();
 }
 
 void Window::updateSourceChoices() {
@@ -543,7 +547,48 @@ void Window::updateContribution() {
     updateRecovery(key);
 }
 
-void Window::setBusy(bool busy, const QString &message) { busy = busy || importRunning; progress->setRange(0, busy ? 0 : 1); if (!busy) progress->setValue(1); progress->setVisible(busy); statusBar()->showMessage(message); }
+void Window::setBusy(bool busy, const QString &message) { busy = busy || importRunning; progress->setRange(0, busy ? 0 : 1); if (!busy) progress->setValue(1); progress->setVisible(busy); statusBar()->showMessage(message); updateAppStoreButton(); }
+void Window::updateAppStoreButton() {
+    if (!appStore) return;
+    const QString path = prefix->text();
+    const bool ready = QDir::isAbsolutePath(path) && path != "/" && QFileInfo(path).isDir();
+    appStore->setEnabled(ready);
+    appStore->setText(ready ? "App Store…" : "App Store… (no prefix yet)");
+    appStore->setToolTip(ready ? "Get apps from the App Store and install them into this prefix"
+                               : "Create or select a prefix first: apps from the App Store are installed into it.");
+}
+void Window::openAppStore() {
+    if (appStoreDialog && appStoreDialog->isVisible()) { appStoreDialog->raise(); appStoreDialog->activateWindow(); return; }
+    delete appStoreDialog; // a closed one is kept until now, so that no close deletes it under a question of its own
+    StoreOptions options;
+    options.dataRoot = LauncherDiscovery::dataRoot();
+    options.prefix = prefix->text();
+    options.runtimeTree = LauncherCore::runtimeTree(runtimeRoot->text(), darling->text());
+    if (appStoreOptions) appStoreOptions(options);
+    const auto gate = [this, path = options.prefix](std::function<void()> go, std::function<void(const QString &)> refused) {
+        passAppStoreInstall(path, go, refused);
+    };
+    appStoreDialog = new AppStoreDialog(options, gate, this);
+    connect(appStoreDialog, &AppStoreDialog::installing, this, [this](bool running) {
+        importRunning = running; // imports, launches, trash, restore and prefix changes wait
+        setBusy(running || activeProcesses > 0, running ? "Installing from the App Store…" : "The App Store install ended.");
+        if (!running) load();
+    });
+    appStoreDialog->show();
+}
+void Window::passAppStoreInstall(const QString &path, std::function<void()> go, std::function<void(const QString &)> refused) {
+    if (importRunning) return refused("An import is already in progress.");
+    if (maintenanceRunning) return refused("Wait for the prefix check to finish.");
+    if (prefix->text() != path) return refused("The selected prefix changed. Open the App Store again.");
+    // Asked here, so that nothing is bought that then cannot be installed.
+    if (LauncherCore::runtimeTree(runtimeRoot->text(), darling->text()).isEmpty()) return refused("Select a Darling runtime first.");
+    const auto retry = [this, path, go, refused] {
+        setBusy(activeProcesses > 0, "The prefix was stopped."); // stays when nothing follows: cancelled, or refused
+        passAppStoreInstall(path, go, refused);
+    };
+    if (stopFirst(path, retry, refused)) return;
+    go();
+}
 void Window::refresh() {
     const QString source = volume->text(); const int generation = ++scanGeneration;
     available->showPreviews({});
@@ -616,7 +661,7 @@ bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, s
     if (!PrefixState::prefixRunning(prefixPath, PrefixState::systemProcFs(), &why)) return false;
     const auto refuse = [this, refused](const QString &reason) {
         importRunning = false;
-        const QString message = "Nothing was imported: " + reason;
+        const QString message = "Nothing was imported or installed: " + reason;
         setBusy(activeProcesses > 0, message);
         if (refused) refused(message);
     };
@@ -625,10 +670,10 @@ bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, s
         QString list = running.isEmpty() ? QString("The processes in it could not be listed.") : "Running in it:\n" + running.mid(0, 20).join('\n');
         if (running.size() > 20) list += QString("\n... and %1 more").arg(running.size() - 20);
         QMessageBox box(QMessageBox::Question, "Stop the prefix?",
-            "Importing needs a stopped prefix, and this one may be running (" + why + ").\n\n" + list +
+            "Importing or installing needs a stopped prefix, and this one may be running (" + why + ").\n\n" + list +
             "\n\nStopping ends everything running in this prefix, including apps started from a terminal or another tool. "
-            "An older Darling launcher may also stop other prefixes.\n\nStop it and import?",
-            QMessageBox::Yes | QMessageBox::No, this);
+            "An older Darling launcher may also stop other prefixes.\n\nStop it and continue?",
+            QMessageBox::Yes | QMessageBox::No, appStoreDialog && appStoreDialog->isVisible() ? static_cast<QWidget *>(appStoreDialog.data()) : this);
         box.setTextFormat(Qt::PlainText);
         box.setDefaultButton(QMessageBox::No);
         if (box.exec() != QMessageBox::Yes) { refuse("the prefix was left running."); return true; }
@@ -1246,6 +1291,7 @@ void Window::closeEvent(QCloseEvent *event) {
     for (auto *panel : findChildren<FixVerifyPanel *>()) if (panel->isRunning()) { statusBar()->showMessage("A fix is being verified. Finish or stop it before closing."); event->ignore(); return; }
     for (auto *pr : findChildren<DraftPrDialog *>()) if (pr->isBusy()) { statusBar()->showMessage("A draft PR is being prepared or sent. Wait until it is finished."); event->ignore(); return; }
     if (prefixInit && prefixInit->isRunning()) { prefixInit->cancel(); statusBar()->showMessage("Cancelling the prefix initialization; close again once it has finished."); event->ignore(); return; }
+    if (appStoreDialog && !appStoreDialog->close()) { event->ignore(); return; } // asks to cancel what it runs
     if (importRunning) { statusBar()->showMessage("Finish the current import and catalog update before closing the launcher."); event->ignore(); return; }
     if (mountDialog && mountDialog->isMounting()) {
         statusBar()->showMessage("Complete or dismiss the authentication prompt before closing the launcher.");

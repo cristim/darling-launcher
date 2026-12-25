@@ -23,6 +23,8 @@ class QTextEdit;
 class QProgressBar;
 class MountDialog;
 class AppBrowser;
+class AppStoreDialog;
+struct StoreOptions;
 class ImportedBrowser;
 class QDialog;
 class QSplitter;
@@ -36,6 +38,7 @@ public:
     ~Window() override;
     void offerRuntimeSetup();
     std::function<void()> detectRuntime;
+    std::function<void(StoreOptions &)> appStoreOptions; // for tests: a fake tool and store
 protected:
     void closeEvent(QCloseEvent *event) override;
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -122,6 +125,12 @@ private:
     void updateContribution();
     void refresh();
     void importBundles(const QStringList &names);
+    QPushButton *appStore = nullptr;
+    QPointer<AppStoreDialog> appStoreDialog;
+    void updateAppStoreButton();
+    void openAppStore();
+    // Calls go() once an install may write into the prefix at path, which is then stopped.
+    void passAppStoreInstall(const QString &path, std::function<void()> go, std::function<void(const QString &)> refused);
     void importLangid();
     void importFrameworkResources();
     void importSystemResources();
