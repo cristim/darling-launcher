@@ -44,7 +44,7 @@ private slots:
         mac.kind = StoreSearch::Kind::Mac;
         for (const auto &[which, platform] : {std::pair{app(), Platform::MacOS}, std::pair{mac, Platform::IPad}}) {
             QVERIFY(!Command::purchase(which, platform, false, &c, &error));
-            QVERIFY(error.contains("decrypted"));
+            QVERIFY(error.contains("ipatool would decrypt"));
             error.clear();
             QVERIFY(!Command::download(which, platform, true, dir.path(), &c, &error));
             QVERIFY(error.contains("decrypted"));
