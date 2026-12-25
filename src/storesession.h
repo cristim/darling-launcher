@@ -27,7 +27,8 @@ public:
     // acquire: the user confirmed that the app may be added to the account. false: nothing starts, *error says why.
     bool install(const StoreSearch::App &app, const QString &country, bool acquire, QString *error);
     void cancel(); // whatever runs; an import ends a little later, with finished()
-    // For the start of the launcher: removes, on a worker thread, the download folders a crash left beside these prefixes.
+    // For the start of the launcher: removes, on a worker thread, the download and unpack folders a crash left beside
+    // these prefixes.
     static void removeLeftovers(const QStringList &prefixes);
 
 signals:

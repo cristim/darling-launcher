@@ -25,7 +25,7 @@ To sign out, run `ipatool auth revoke` with the ipatool in `tools/` of the launc
 2. Search, and select an app.
 3. **Get and install** is offered for free apps, **Install** for apps the account already owns. Otherwise the window says why not.
 
-Each **Get** asks first, because it adds the app to your account, accepts any new App Store terms, and declares the age check done. Right before that the launcher looks the app up again. It gets nothing when:
+Each **Get** asks first, because it adds the app to your account, accepts any new App Store terms, and declares the age check done. After you confirm, and right before the app is added, the launcher looks it up again. It gets nothing when:
 
 - the app is not free, or its price is unknown or has changed;
 - your list of apps could not be read completely, so it is not known whether you own it;
@@ -37,7 +37,7 @@ Paid apps are never bought here. If you cancel while an app is being added to yo
 
 The launcher asks before it stops a running prefix, which ends everything in it. Until the install ends, imports, launches and prefix changes are refused.
 
-The download goes to a private folder beside the prefix and is deleted afterwards, because the `.ipa` contains your e-mail address. After a crash the folder is removed the next time the launcher starts, once it is 24 hours old. The unpacked files of an interrupted install go the same way. The installed app keeps the licence file that ipatool adds; whether that identifies your account has not been checked.
+The download goes to a private folder beside the prefix and is deleted afterwards, because the `.ipa` contains your e-mail address. After a crash the folder is removed the next time the launcher starts, once it is 24 hours old, if the launcher still knows a prefix beside it. The unpacked files of an interrupted install go the same way. The installed app keeps the licence file that ipatool adds; whether that identifies your account has not been checked.
 
 The log holds the kind and result of each ipatool call and the stage an install ended at, never your account. Double-clicking a blocked app logs its name.
 

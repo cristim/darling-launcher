@@ -158,7 +158,7 @@
 - The owned apps are listed for iPad only, so an iPhone app may show as not owned.
 - When the size of an app is unknown, free space is checked while it downloads; only the 6 GB
   reserve is checked before.
-- The download and unpack folders of a crashed launcher are removed at a later start, only once it is 24 hours old, and only beside
+- The download and unpack folders of a crashed launcher are removed at a later start, only once they are 24 hours old, and only beside
   the prefixes the launcher knows. Until then they may hold an `.ipa` with the account's e-mail address.
 - Whether the question about stopping a running prefix shows in front of the App Store window depends on the window
   manager and has not been seen on a real desktop.
