@@ -214,6 +214,14 @@ bool removeDirectory(const QString &root, const QString &relPath, QString *error
     return true;
 }
 
+bool removeBelow(const QString &root, const QString &relPath, QString *error) {
+    QStringList dirs; QString leaf; bool missing = false;
+    if (!split(relPath, &dirs, &leaf, error)) return false;
+    Fd dir(openDirs(root, dirs, false, 0, &missing, error));
+    if (dir.fd < 0) return missing;
+    return removeTree(dir.fd, leaf.toUtf8().constData(), error);
+}
+
 bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error, const char *keep) {
     // a duplicate would share the read position, so a second walk would see nothing
     DIR *stream = ::fdopendir(::openat(dirFd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC));

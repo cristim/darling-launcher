@@ -69,6 +69,8 @@ bool checkPrivateDir(const QString &root, const QString &relPath, QString *error
 bool removeFile(const QString &root, const QString &relPath, QString *error);
 // Removes an empty directory (never through a symlinked parent). Already absent is success.
 bool removeDirectory(const QString &root, const QString &relPath, QString *error);
+// removeTree of root/relPath, the folders on the way opened without following links.
+bool removeBelow(const QString &root, const QString &relPath, QString *error);
 // Adds up the disk usage below the folder dirFd, never following a symlink or leaving `device`; with erase it also deletes.
 // `keep` names an entry directly in dirFd to leave alone.
 bool walkTree(int dirFd, dev_t device, bool erase, qint64 *bytes, QString *error, const char *keep = nullptr);

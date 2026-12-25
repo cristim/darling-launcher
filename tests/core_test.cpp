@@ -453,6 +453,116 @@ private slots:
         QVERIFY(!LauncherCore::installBundle(folder, prefix, runtime, "Payload/Flat.app", &installed, &error));
         QVERIFY2(error.contains("already ships"), qPrintable(error)); QVERIFY(!QFileInfo::exists(prefix + "/Applications"));
     }
+    void aBundleIsRecordedUnderTheLockBeforeItGetsItsName() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString folder = temporary.path() + "/staging", prefix = temporary.path() + "/prefix";
+        const QString applications = prefix + "/Applications", outside = temporary.path() + "/outside";
+        QVERIFY(QDir().mkpath(folder + "/Payload/A.app"));
+        QVERIFY(QDir().mkpath(prefix));
+        QString error;
+        const auto install = [&](const std::function<bool(QString *)> &record) {
+            return LauncherCore::installBundle(folder, prefix, bareRuntime(), "Payload/A.app", nullptr, &error, {}, record);
+        };
+        const auto entries = [&] { return QDir(applications).entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot); };
+        bool locked = false, early = false;
+        QVERIFY(!install([&](QString *why) {
+            const SafeFs::Fd second(SafeFs::lockFile(prefix, ".darling-launcher/lock", 0755, why));
+            locked = second.fd < 0;
+            early = !QFileInfo::exists(applications + "/A.app");
+            return LauncherCore::fail(why, "no record");
+        }));
+        QVERIFY(locked);
+        QVERIFY(early);
+        QCOMPARE(error, QString("no record"));
+        QCOMPARE(entries(), QStringList());
+        // The folder is swapped for a link: the copy is not deleted by path, and the message says that it is there.
+        QString victim;
+        QVERIFY(!install([&](QString *why) {
+            victim = outside + '/' + entries().value(0) + "/keep";
+            QDir().mkpath(QFileInfo(victim).path());
+            QFile file(victim);
+            [[maybe_unused]] const bool made = file.open(QIODevice::WriteOnly);
+            QDir().rename(applications, applications + ".moved");
+            QFile::link(outside, applications);
+            return LauncherCore::fail(why, "no record");
+        }));
+        QVERIFY(QFileInfo::exists(victim));
+        QVERIFY2(error.contains("is left at"), qPrintable(error));
+    }
+    void aCancelledCopyLeavesNothing() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString folder = temporary.path() + "/staging", prefix = temporary.path() + "/prefix";
+        QVERIFY(QDir().mkpath(folder + "/Payload/A.app"));
+        QVERIFY(QDir().mkpath(prefix));
+        QFile file(folder + "/Payload/A.app/x");
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        QString error;
+        QVERIFY(!LauncherCore::installBundle(folder, prefix, bareRuntime(), "Payload/A.app", nullptr, &error, [] { return true; }));
+        QCOMPARE(QDir(prefix + "/Applications").entryList(QDir::AllEntries | QDir::Hidden | QDir::NoDotAndDotDot), QStringList());
+    }
+    void aCatalogThatCannotBeReadIsNeverReplaced() {
+        QTemporaryDir prefix; QVERIFY(prefix.isValid());
+        const QString path = LauncherCore::catalogPath(prefix.path());
+        QString error;
+        const auto record = [](const QString &name) { return QJsonObject{{"bundle", "Applications/A.app"}, {"name", name}}; };
+        QVERIFY(LauncherCore::recordApps(prefix.path(), {record("old")}, &error));
+        QVERIFY(LauncherCore::recordApps(prefix.path(), {record("new")}, &error));
+        QCOMPARE(LauncherCore::loadCatalog(prefix.path()).value("apps").toArray(), QJsonArray{record("new")});
+        for (const QByteArray &text : {QByteArray("{broken"), QByteArray("[]"), QByteArray("{\"apps\": {}}")}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write(text);
+            file.close();
+            QVERIFY(!LauncherCore::recordApps(prefix.path(), {record("x")}, &error));
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            QCOMPARE(file.readAll(), text);
+        }
+    }
+    void trashDropsTheRecordOfAnAppThatIsNotThere() {
+        QTemporaryDir prefix; QVERIFY(prefix.isValid());
+        QVERIFY(QDir().mkpath(prefix.path() + "/Applications"));
+        QVERIFY(QFile::link(prefix.path() + "/nowhere", prefix.path() + "/Applications/Dangling.app"));
+        const auto record = [](const QString &name) { return QJsonObject{{"bundle", "Applications/" + name + ".app"}}; };
+        const QJsonArray kept{record("Dangling")};
+        const QJsonObject catalog{{"apps", QJsonArray{record("Gone"), record("Dangling"), record("Gone")}}};
+        QString error;
+        QVERIFY(LauncherCore::saveCatalog(prefix.path(), catalog, &error));
+        LauncherCore::TrashReceipt receipt;
+        {
+            const SafeFs::Fd held(SafeFs::lockFile(prefix.path(), ".darling-launcher/lock", 0755, &error));
+            QVERIFY(!LauncherCore::trashApp(prefix.path(), "Applications/Gone.app", &error, &receipt));
+        }
+        QVERIFY(!LauncherCore::trashApp(prefix.path(), "Applications/Dangling.app", &error, &receipt));
+        QCOMPARE(LauncherCore::loadCatalog(prefix.path()), catalog);
+        QVERIFY2(LauncherCore::trashApp(prefix.path(), "Applications/Gone.app", &error, &receipt), qPrintable(error));
+        QCOMPARE(LauncherCore::loadCatalog(prefix.path()).value("apps").toArray(), kept);
+        QVERIFY(receipt.trashedPath.isEmpty());
+        QVERIFY(!LauncherCore::restoreApp(receipt, &error));
+        QVERIFY(!QFileInfo::exists(prefix.path() + "/.darling-launcher/trash"));
+    }
+    void aDamagedCatalogStopsAnImportBeforeTheCopy() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid());
+        const QString volume = temporary.path() + "/volume", prefix = temporary.path() + "/prefix";
+        const QString app = volume + "/Applications/Test.app";
+        QVERIFY(QDir().mkpath(volume + "/System/Library"));
+        QVERIFY(QDir().mkpath(app + "/Contents/MacOS"));
+        QVERIFY(QDir().mkpath(prefix + "/.darling-launcher"));
+        QFile plist(app + "/Contents/Info.plist");
+        QVERIFY(plist.open(QIODevice::WriteOnly));
+        plist.write("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>Test</string></dict></plist>");
+        plist.close();
+        QFile binary(app + "/Contents/MacOS/Test");
+        QVERIFY(binary.open(QIODevice::WriteOnly));
+        QFile catalog(LauncherCore::catalogPath(prefix));
+        QVERIFY(catalog.open(QIODevice::WriteOnly));
+        catalog.write("{broken");
+        catalog.close();
+        AppEntry entry;
+        QString error;
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/Test.app", &entry, &error));
+        QVERIFY2(error.contains("catalog cannot be read"), qPrintable(error));
+        QVERIFY(!QFileInfo::exists(prefix + "/Applications"));
+    }
     void checkedAppDiscovery() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         const QString volume = temporary.path() + "/volume";

@@ -73,8 +73,9 @@ QString shadowNote(const QString &tree, const QString &prefix, const QString &re
     return " The prefix also holds " + copy.filePath() + ", left unchanged. If an earlier import put it there, it hides the runtime's own; in a prefix made by copying the runtime it is Darling's own, so keep it.";
 }
 
-bool copyTree(const QString &source, const QString &destination, const QString &sourceRoot, const QString &prefix, QString *error) {
+bool copyTree(const QString &source, const QString &destination, const QString &sourceRoot, const QString &prefix, QString *error, const std::function<bool()> &cancelled) {
     QFileInfo info(source);
+    if (cancelled && cancelled()) return fail(error, "The import was cancelled.");
     if (!info.isDir() && !PrefixState::stillStopped(prefix, error)) return false;
     if (info.isSymLink()) {
         const QString target = info.symLinkTarget();
@@ -88,7 +89,7 @@ bool copyTree(const QString &source, const QString &destination, const QString &
         if (!QDir().mkpath(destination)) return fail(error, "Cannot create: " + destination);
         QDir dir(source);
         for (const QFileInfo &child : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System))
-            if (!copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), sourceRoot, prefix, error)) return false;
+            if (!copyTree(child.absoluteFilePath(), destination + '/' + child.fileName(), sourceRoot, prefix, error, cancelled)) return false;
         return true;
     }
     if (!info.isFile() || !QFile::copy(source, destination)) return fail(error, "Cannot copy: " + source);
@@ -96,7 +97,8 @@ bool copyTree(const QString &source, const QString &destination, const QString &
     return true;
 }
 
-bool safeCopy(const QString &source, const QString &destination, const QString &volume, const QString &prefix, QString *error) {
+bool safeCopy(const QString &source, const QString &destination, const QString &volume, const QString &prefix, QString *error,
+              const std::function<bool()> &cancelled = {}, const std::function<bool(QString *)> &record = {}) {
     const QString sourceRoot = QFileInfo(source).canonicalFilePath();
     const QString mounted = QFileInfo(volume).canonicalFilePath();
     if (sourceRoot.isEmpty() || !within(sourceRoot, mounted) || sourceRoot == mounted)
@@ -116,14 +118,17 @@ bool safeCopy(const QString &source, const QString &destination, const QString &
         return fail(error, "Destination already exists: " + destination);
     // Copied under a name nothing looks at, then renamed: the destination is never partial and never replaced.
     const QString part = ".dlpart-" + QUuid::createUuid().toString(QUuid::Id128), partPath = parent + '/' + part;
-    if (copyTree(source, partPath, sourceRoot, prefix, error) && PrefixState::stillStopped(prefix, error)
+    // `record` comes before the rename: at no moment is the destination there without what it wrote.
+    if (copyTree(source, partPath, sourceRoot, prefix, error, cancelled) && PrefixState::stillStopped(prefix, error)
+        && (!record || record(error))
         && SafeFs::renameInDir(prefix, relativeParent, part, QFileInfo(destination).fileName(), error, true))
         return true;
     const QFileInfo left(partPath);
     if (!left.exists() && !left.isSymLink()) return false;
-    if (!PrefixState::prefixRunning(prefix)) { // only what this run made, and never under a guest
-        if (left.isDir() && !left.isSymLink() ? QDir(partPath).removeRecursively() : QFile::remove(partPath)) return false;
-    }
+    QString kept; // the message below says that it is still there
+    if (!PrefixState::prefixRunning(prefix) // only what this run made, and never under a guest
+        && SafeFs::removeBelow(prefix, relativeParent + '/' + part, &kept))
+        return false;
     if (error) *error += " An incomplete copy is left at " + partPath + "; it can be deleted once Darling is stopped.";
     return false;
 }
@@ -333,16 +338,33 @@ QString bundleExecutable(const QString &bundle) {
     return !name.isEmpty() && QFileInfo(path).isFile() ? path : QString();
 }
 
-bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error) {
-    const QString source = folder + '/' + relativeBundle;
-    const QString destination = "Applications/" + QFileInfo(source).fileName();
+static bool runtimeAllowsApp(const QString &prefix, const QString &runtimeTree, const QString &destination, QString *error) {
     const QString tree = LauncherCore::runtimeTree(runtimeTree);
     if (tree.isEmpty()) return fail(error, "Cannot tell which Darling runtime this prefix runs on (no System/Library below the runtime root or its libexec/darling); nothing was copied.");
     if (runtimeShips(tree, destination))
         return fail(error, "The Darling runtime already ships /" + destination + "; nothing was copied." + shadowNote(tree, prefix, destination));
+    return true;
+}
+
+bool checkInstall(const QString &prefix, const QString &runtimeTree, const QString &appFolder, QString *error) {
+    const QString destination = "Applications/" + appFolder;
+    if (!runtimeAllowsApp(prefix, runtimeTree, destination, error)) return false;
     SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
     if (lock.fd < 0) return false;
-    if (!safeCopy(source, prefix + '/' + destination, folder, prefix, error)) return false;
+    const QFileInfo present(prefix + '/' + destination);
+    if (present.exists() || present.isSymLink()) return fail(error, "Destination already exists: " + present.filePath());
+    QJsonObject catalog;
+    return readCatalog(prefix, &catalog, error);
+}
+
+bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error,
+                   const std::function<bool()> &cancelled, const std::function<bool(QString *)> &record) {
+    const QString source = folder + '/' + relativeBundle;
+    const QString destination = "Applications/" + QFileInfo(source).fileName();
+    if (!runtimeAllowsApp(prefix, runtimeTree, destination, error)) return false;
+    SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
+    if (lock.fd < 0) return false;
+    if (!safeCopy(source, prefix + '/' + destination, folder, prefix, error, cancelled, record)) return false;
     if (destRelative) *destRelative = destination;
     return true;
 }
@@ -356,6 +378,9 @@ bool importApp(const QString &volume, const QString &prefix, const QString &runt
     if (executable.isEmpty()) return fail(error, "Bundle has no valid CFBundleExecutable");
     if (!QFileInfo::exists(source + "/Contents/MacOS/" + executable))
         return fail(error, "Bundle executable is missing");
+    // Asked before the copy: an app that cannot be recorded afterwards would be there unlisted.
+    QJsonObject catalog;
+    if (!readCatalog(prefix, &catalog, error)) return false;
     QString destRelative;
     if (!installBundle(volume, prefix, runtimeTree, relativeBundle, &destRelative, error)) return false;
     QString displayName = plistString(source + "/Contents/Info.plist", "CFBundleDisplayName");
@@ -368,12 +393,26 @@ bool importApp(const QString &volume, const QString &prefix, const QString &runt
 bool trashApp(const QString &prefix, const QString &bundle, QString *error, TrashReceipt *receipt) {
     const QString root = QFileInfo(prefix).canonicalFilePath();
     if (root.isEmpty() || root == "/" || !confinedRelative(bundle) || !bundle.startsWith("Applications/") || !bundle.endsWith(".app")) return fail(error, "Select a catalogued imported app in a private prefix");
-    auto catalog = loadCatalog(prefix); auto records = catalog.value("apps").toArray(); int selected = -1;
-    for (int index = 0; index < records.size(); ++index) if (records[index].toObject().value("bundle").toString() == bundle) { selected = index; break; }
-    if (selected < 0) return fail(error, "App is not in this prefix's import catalog");
     SafeFs::Fd lock(PrefixState::lockStopped(prefix, "the prefix", error));
     if (lock.fd < 0) return false;
+    QJsonObject catalog;
+    if (!readCatalog(prefix, &catalog, error)) return false;
+    auto records = catalog.value("apps").toArray();
+    int selected = -1;
+    for (int index = 0; index < records.size(); ++index) if (records[index].toObject().value("bundle").toString() == bundle) { selected = index; break; }
+    if (selected < 0) return fail(error, "App is not in this prefix's import catalog");
     const QString source = prefix + '/' + bundle;
+    struct stat present;
+    // A record whose app never got there (or is gone): only the records go. A dangling link is something.
+    if (::lstat(QFile::encodeName(source).constData(), &present) != 0 && errno == ENOENT) {
+        QJsonArray others;
+        for (const auto &record : records)
+            if (record.toObject().value("bundle").toString() != bundle) others.append(record);
+        catalog.insert("apps", others);
+        if (!saveCatalog(prefix, catalog, error)) return false;
+        if (receipt) *receipt = {root, bundle, {}, {}}; // nothing was moved, so there is nothing to restore
+        return true;
+    }
     QFileInfo info(source);
     if (!info.isDir() || info.isSymLink() || !within(info.canonicalFilePath(), root)) return fail(error, "Imported app path is unsafe");
     QString parent = prefix;
@@ -417,7 +456,9 @@ bool restoreApp(const TrashReceipt &receipt, QString *error) {
         path += '/' + part;
         if (QFileInfo(path).isSymLink() || !QFileInfo(path).isDir() || !within(QFileInfo(path).canonicalFilePath(), root)) return fail(error, "Restore destination parent is unsafe");
     }
-    auto catalog = loadCatalog(root); auto records = catalog.value("apps").toArray();
+    QJsonObject catalog;
+    if (!readCatalog(root, &catalog, error)) return false;
+    auto records = catalog.value("apps").toArray();
     for (const auto &record : records) if (record.toObject().value("bundle").toString() == receipt.bundle) return fail(error, "An app with this bundle is already catalogued");
     if (QFileInfo::exists(destination) || QFileInfo(destination).isSymLink()) return fail(error, "Restore would overwrite an existing app");
     if (!QDir().rename(receipt.trashedPath, destination)) return fail(error, "Cannot restore app");
@@ -531,6 +572,33 @@ QJsonObject loadCatalog(const QString &prefix) {
 }
 bool saveCatalog(const QString &prefix, const QJsonObject &catalog, QString *error) {
     return writeJsonAtomic(catalogPath(prefix), catalog, error);
+}
+bool readCatalog(const QString &prefix, QJsonObject *catalog, QString *error) {
+    *catalog = {};
+    const QFileInfo info(catalogPath(prefix));
+    if (!info.exists() && !info.isSymLink()) return true;
+    QFile file(info.filePath());
+    if (info.isFile() && file.open(QIODevice::ReadOnly)) {
+        const QJsonDocument document = QJsonDocument::fromJson(file.readAll());
+        const QJsonValue apps = document.object().value("apps");
+        if (document.isObject() && (apps.isUndefined() || apps.isArray())) {
+            *catalog = document.object();
+            return true;
+        }
+    }
+    return fail(error, "The prefix catalog cannot be read, so it was left as it is: " + info.filePath());
+}
+bool recordApps(const QString &prefix, const QJsonArray &added, QString *error) {
+    QJsonObject catalog;
+    if (!readCatalog(prefix, &catalog, error)) return false;
+    QStringList bundles;
+    for (const auto &record : added) bundles << record.toObject().value("bundle").toString();
+    QJsonArray apps;
+    for (const auto &record : catalog.value("apps").toArray())
+        if (!bundles.contains(record.toObject().value("bundle").toString())) apps.append(record);
+    for (const auto &record : added) apps.append(record);
+    catalog.insert("apps", apps);
+    return saveCatalog(prefix, catalog, error);
 }
 bool stageBrewfile(const QString &prefix, const QString &source, QString *guestPath, QString *sha256, QString *error) {
     if (!QFileInfo(prefix).isDir()) return fail(error, "Prefix does not exist");

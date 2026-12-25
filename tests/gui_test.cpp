@@ -294,6 +294,22 @@ private slots:
         QMessageBox *box = nullptr; QTRY_VERIFY_WITH_TIMEOUT((box = window.findChild<QMessageBox *>("maintenanceResult")), 10000);
         box->accept();
     }
+    void theEntryOfAMissingAppCanBeRemoved() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString prefix = temporary.path() + "/prefix";
+        QVERIFY(QDir().mkpath(prefix));
+        QString error;
+        const QJsonObject record{{"name", "Gone"}, {"bundle", "Applications/Gone.app"}, {"executable", "Gone"}};
+        QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{record}}}, &error));
+        QSettings("cristim", "darling-launcher").setValue("prefix", prefix);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps");
+        QCOMPARE(apps->count(), 1);
+        emit window.findChild<TrashTarget *>("appTrash")->bundlesDropped({"Applications/Gone.app"});
+        QCOMPARE(apps->count(), 0);
+        QVERIFY(!window.findChild<QPushButton *>("undoTrash")->isVisible());
+        QVERIFY(LauncherCore::loadCatalog(prefix).value("apps").toArray().isEmpty());
+    }
     void anAppStartHoldsThePrefixLockUntilItEnds() {
         QTemporaryDir temporary; isolateSettings(temporary);
         LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});

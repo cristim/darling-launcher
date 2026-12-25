@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
+#include <functional>
 
 struct AppEntry {
     QString name;
@@ -39,12 +40,18 @@ QString bundleExecutable(const QString &bundle);
 // CFBundleExecutable of the Info.plist at `plist` when it is one plain file name, else empty.
 QString declaredExecutable(const QString &plist);
 // The install step of importApp, for a bundle in any folder: refused when the runtime ships Applications/<name>, the
-// prefix is not stopped or something is there already. destRelative receives Applications/<name>.
-bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error);
+// prefix is not stopped or something is there already. destRelative receives Applications/<name>. `cancelled` is asked
+// before each file. `record` runs under the prefix lock once the copy is complete and before it gets its name; when it
+// fails, nothing is installed.
+bool installBundle(const QString &folder, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, QString *destRelative, QString *error,
+                   const std::function<bool()> &cancelled = {}, const std::function<bool(QString *)> &record = {});
+// What installBundle of a bundle named appFolder would refuse, as far as it can be told before there is one.
+bool checkInstall(const QString &prefix, const QString &runtimeTree, const QString &appFolder, QString *error);
 bool importApp(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &relativeBundle, AppEntry *result, QString *error);
 bool importLibrary(const QString &volume, const QString &prefix, const QString &runtimeTree, const QString &expectedIn, QString *error);
 // Copies <volume>/usr/share/langid into the prefix. `copied` lists relative files written (empty when already present and identical).
 bool importLangidData(const QString &volume, const QString &prefix, const QString &runtimeTree, QStringList *copied, QString *error);
+// trashedPath is empty when there was no app at the bundle and trashApp only dropped its record.
 struct TrashReceipt { QString prefix, bundle, trashedPath; QJsonObject record; };
 bool trashApp(const QString &prefix, const QString &bundle, QString *error, TrashReceipt *receipt = nullptr);
 bool restoreApp(const TrashReceipt &receipt, QString *error);
@@ -71,6 +78,10 @@ bool writeJsonAtomic(const QString &path, const QJsonObject &object, QString *er
 QString catalogPath(const QString &prefix);
 QJsonObject loadCatalog(const QString &prefix);
 bool saveCatalog(const QString &prefix, const QJsonObject &catalog, QString *error);
+// loadCatalog for a caller that writes: a missing catalog is empty, one that cannot be read is an error.
+bool readCatalog(const QString &prefix, QJsonObject *catalog, QString *error);
+// Adds records to the catalog, in place of older ones of the same bundles.
+bool recordApps(const QString &prefix, const QJsonArray &added, QString *error);
 // Copies the Brewfile into the prefix; sha256 receives the hash of the staged bytes, which are what brew runs.
 bool stageBrewfile(const QString &prefix, const QString &source, QString *guestPath, QString *sha256, QString *error);
 QString issueDraft(const AppEntry &app, const QJsonArray &chain, const QString &output,

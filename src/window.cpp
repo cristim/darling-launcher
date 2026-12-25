@@ -351,7 +351,13 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
         for (const auto &key : bundles) {
             if (runningApps.contains(key)) { QMessageBox::warning(this, "App still running", "Stop the selected prefix before removing a running app."); continue; }
             QString error; LauncherCore::TrashReceipt receipt; if (!LauncherCore::trashApp(prefix->text(), key, &error, &receipt)) QMessageBox::warning(this, "App trash", error);
-            else { trashedApps << receipt; undoTrash->show(); trashNotice->setText("Moved to private trash — recoverable"); pending.remove(key); failedApps.remove(key); setBusy(false, "Moved app to this prefix’s trash: " + key); }
+            else {
+                const bool moved = !receipt.trashedPath.isEmpty();
+                if (moved) { trashedApps << receipt; undoTrash->show(); }
+                trashNotice->setText(moved ? "Moved to private trash — recoverable" : "Removed from the list: the app was not there");
+                pending.remove(key); failedApps.remove(key);
+                setBusy(false, (moved ? "Moved app to this prefix’s trash: " : "Removed the entry of a missing app: ") + key);
+            }
         } load();
     });
     split->addWidget(sourcePane); split->addWidget(importPane); split->setStretchFactor(1, 2);
@@ -580,7 +586,9 @@ void Window::importDependency(const QString &key, const QString &source, const Q
             setBusy(activeProcesses > 0, "Library import failed: see the dependency popup.");
             updateRecovery(key, error); return;
         }
-        auto catalog = LauncherCore::loadCatalog(destination); auto records = catalog.value("apps").toArray();
+        QJsonObject catalog;
+        LauncherCore::readCatalog(destination, &catalog, &error); // unreadable: no records, and nothing is saved
+        auto records = catalog.value("apps").toArray();
         QJsonArray recordedChain; bool found = false;
         for (int index = 0; index < records.size(); ++index) {
             auto record = records[index].toObject();
@@ -806,11 +814,11 @@ void Window::importBundles(const QStringList &names) {
     connect(watcher, &QFutureWatcher<QPair<QList<AppEntry>, QString>>::finished, this, [this, watcher, p, names] {
         for (const auto &name : names) available->setActivity(name, AppBrowser::State::Ready);
         auto result = watcher->result(); watcher->deleteLater(); importRunning = false;
-        auto catalog = LauncherCore::loadCatalog(p); auto array = catalog.value("apps").toArray();
+        QJsonArray added;
         for (const auto &entry : result.first)
-            array.append(QJsonObject{{"name", entry.name}, {"bundle", entry.relativeBundle}, {"executable", entry.executable}, {"source", entry.sourceRelative}, {"chain", QJsonArray{}}});
-        catalog.insert("apps", array); QString error;
-        if (!LauncherCore::saveCatalog(p, catalog, &error)) result.second += "\n" + error;
+            added.append(QJsonObject{{"name", entry.name}, {"bundle", entry.relativeBundle}, {"executable", entry.executable}, {"source", entry.sourceRelative}, {"chain", QJsonArray{}}});
+        QString error;
+        if (!added.isEmpty() && !LauncherCore::recordApps(p, added, &error)) result.second += "\n" + error;
         if (prefix->text() == p) load();
         setBusy(activeProcesses > 0, result.second.isEmpty() ? "Import complete" : result.second);
         if (!result.second.isEmpty()) QMessageBox::warning(this, "Import", result.second);
