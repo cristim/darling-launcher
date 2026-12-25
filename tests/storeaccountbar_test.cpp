@@ -40,6 +40,8 @@ private slots:
         else if (!auth.isEmpty()) f.on("auth", auth);
         Bar b(options);
         QVERIFY2(b.line()->text().contains(expected), qPrintable(b.line()->text()));
+        if (auth == "missing") QCOMPARE(b.line()->text(), QString("ipatool, which signs in and downloads, is not installed or cannot be started."));
+        if (expected == "Not signed in.") QCOMPARE(b.line()->text(), expected); // nothing of the tool's own text
         QCOMPARE(b.line()->textFormat(), Qt::PlainText);
         QCOMPARE(!b.button("storeSignIn")->isHidden(), signIn);
         QCOMPARE(!b.button("storeFetch")->isHidden(), auth == "missing");

@@ -109,7 +109,8 @@ void StoreAccount::purchaseUnknown() { complete = false; }
 
 void StoreAccount::failed(const IpaTool::Reply &reply) {
     using Tool = IpaTool::State;
-    note = reply.message;
+    // The state says these two in full; what the tool adds is about its keyring.
+    note = reply.state == Tool::ToolMissing || reply.state == Tool::NotSignedIn ? QString() : reply.message;
     current = reply.state == Tool::ToolMissing ? State::ToolMissing : reply.state == Tool::NoKeyring ? State::NoKeyring
               : reply.state == Tool::NotSignedIn || reply.state == Tool::SignInAgain ? State::NotSignedIn : State::Error;
 }
@@ -129,7 +130,7 @@ void StoreAccount::answered(const IpaTool::Reply &reply) {
     if (reply.state != IpaTool::State::Ready) {
         // A list that stops with an unnamed error leaves the account signed in, and the list incomplete.
         if (page == 0 || reply.state != IpaTool::State::Error) failed(reply);
-        note = reply.message;
+        else note = reply.message;
         return done();
     }
     if (page == 0) {

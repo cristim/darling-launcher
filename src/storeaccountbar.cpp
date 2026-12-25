@@ -52,7 +52,7 @@ void StoreAccountBar::setBlocked(bool on) {
 void StoreAccountBar::refresh() {
     using State = StoreAccount::State;
     const State state = account->state();
-    QString text = state == State::ToolMissing ? "ipatool, which signs in and downloads, is not installed."
+    QString text = state == State::ToolMissing ? "ipatool, which signs in and downloads, is not installed or cannot be started."
                    : state == State::NoKeyring ? "No desktop keyring."
                    : state == State::NotSignedIn ? "Not signed in."
                    : state == State::Error ? "ipatool reported an error."
