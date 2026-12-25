@@ -36,6 +36,12 @@ static bool read(const QByteArray &img, quint32 pref, bool fallback, MachO::Depe
 static const quint32 kArm64 = 0x0100000c;
 static const QString kA = "/usr/lib/libA.dylib", kB = "/usr/lib/libB.dylib", kC = "/usr/lib/libC.dylib";
 
+// An encryption command of `size` bytes: cryptoff, cryptsize, cryptid and zero padding, cut to size.
+static QByteArray cryptCmd(quint32 cryptid, quint32 cmd = 0x2c, quint32 size = 24) {
+    QByteArray c; put32(c, cmd); put32(c, size); put32(c, 0x4000); put32(c, 0x1000); put32(c, cryptid); put32(c, 0);
+    return c.left(size);
+}
+
 class MachOTest : public QObject {
     Q_OBJECT
 private slots:
@@ -194,6 +200,47 @@ private slots:
         QVERIFY(!MachO::arm64Subtypes(fat3.left(30), &subs, &err));                  // arch table cut short
         QByteArray many; put32(many, 0xcafebabe, true); put32(many, 17, true); QVERIFY(!MachO::arm64Subtypes(many + QByteArray(400, 0), &subs, &err));
         QVERIFY(!MachO::arm64Subtypes("#!/bin/sh", &subs, &err)); QVERIFY(!MachO::arm64Subtypes("", &subs, &err));
+    }
+    void encryptionState_data() {
+        QTest::addColumn<QByteArray>("image");
+        QTest::addColumn<int>("expected");
+        const int none = int(MachO::Encryption::None), yes = int(MachO::Encryption::Encrypted), unknown = int(MachO::Encryption::Unknown);
+        const QByteArray plain = thinWith(0, {cryptCmd(0)}), locked = thinWith(0, {dylibCmd(kA), cryptCmd(1)});
+        QTest::newRow("cryptid 0") << plain << none;
+        QTest::newRow("cryptid 1") << locked << yes;
+        QTest::newRow("no such command") << thin(0, {kA}) << none;
+        QTest::newRow("32-bit command, 0") << thinWith(0, {cryptCmd(0, 0x21)}) << none;
+        QTest::newRow("32-bit command, 1") << thinWith(0, {cryptCmd(1, 0x21)}) << yes;
+        QTest::newRow("a later command is encrypted") << thinWith(0, {cryptCmd(0), cryptCmd(1)}) << yes;
+        QTest::newRow("fat, plain") << fat({{kArm64, 0, plain}}) << none;
+        QTest::newRow("fat, one slice encrypted") << fat({{kArm64, 0, plain}, {kArm64, 2, thinWith(2, {cryptCmd(1)})}}) << yes;
+        QTest::newRow("fat, x86_64 slice ignored") << fat({{0x01000007, 3, thinWith(3, {cryptCmd(1)}, 0x01000007)}, {kArm64, 0, plain}}) << none;
+        QTest::newRow("fat, one slice broken") << fat({{kArm64, 0, plain}, {kArm64, 2, thin(2, {kA}).left(40)}}) << unknown;
+        QTest::newRow("fat, subtype disagrees") << fat({{kArm64, 2, plain}}) << unknown;
+        QTest::newRow("fat, no arm64") << fat({{0x01000007, 3, thinWith(3, {}, 0x01000007)}}) << unknown;
+        QTest::newRow("thin, not arm64") << thinWith(3, {cryptCmd(0)}, 0x01000007) << unknown;
+        QTest::newRow("not Mach-O") << QByteArray("#!/bin/sh") << unknown;
+        QTest::newRow("empty") << QByteArray() << unknown;
+        QTest::newRow("truncated header") << plain.left(20) << unknown;
+        QTest::newRow("truncated command") << plain.left(plain.size() - 8) << unknown;
+        // Without the minimum, the next command's first word would be read as a cryptid that is not 0.
+        QTest::newRow("64-bit command too small") << thinWith(0, {cryptCmd(1, 0x2c, 16), dylibCmd(kA)}) << unknown;
+        QTest::newRow("32-bit command too small") << thinWith(0, {cryptCmd(1, 0x21, 16), dylibCmd(kA)}) << unknown;
+        QByteArray noCommands = thinWith(0, {cryptCmd(1)}), oneLess = locked;
+        patch32(noCommands, 16, 0); patch32(oneLess, 16, 1); // ncmds, sizeofcmds unchanged
+        QTest::newRow("ncmds 0 hides the command") << noCommands << unknown;
+        QTest::newRow("ncmds one low hides the command") << oneLess << unknown;
+        QTest::newRow("fat, two slices of one subtype") << fat({{kArm64, 0, plain}, {kArm64, 0, locked}}) << unknown;
+        QTest::newRow("fat, slices overlap") << fat({{kArm64, 0, plain, 100}, {kArm64, 2, plain, 100 + int(plain.size()) - 10}}) << unknown;
+        QTest::newRow("command size below header") << thinWith(0, {QByteArray::fromHex("2c00000000000000")}) << unknown;
+    }
+    void encryptionState() {
+        QFETCH(QByteArray, image); QFETCH(int, expected);
+        QString error;
+        const MachO::Encryption state = MachO::encryption(image, &error);
+        QCOMPARE(int(state), expected);
+        if (state == MachO::Encryption::Unknown) QVERIFY(!error.isEmpty());
+        if (state == MachO::Encryption::None) QVERIFY2(error.isEmpty(), qPrintable(error));
     }
     void magicBytesDecideWhetherAFileIsMachO() {
         for (const char *magic : {"\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe",

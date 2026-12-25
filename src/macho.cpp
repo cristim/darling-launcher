@@ -25,6 +25,9 @@ const int kMaxDepth = 32;
 const quint32 kDylibCmds[] = {0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023};
 const quint32 kLoadWeakDylib = 0x80000018;
 const quint32 kFatMagic64 = 0xcafebabf, kFatCigam64 = 0xbfbafeca;
+// LC_ENCRYPTION_INFO and _64 are cmd, cmdsize, cryptoff, cryptsize, cryptid and, in _64 only, padding.
+const quint32 kEncryptionInfo = 0x21, kEncryptionInfo64 = 0x2c;
+const quint64 kEncryptionCmdMin = 20, kEncryptionCmd64Min = 24, kCryptidOffset = 16;
 
 bool u32(QByteArrayView b, quint64 off, bool bigEndian, quint32 *v) {
     if (off + 4 > quint64(b.size())) return false;
@@ -37,7 +40,10 @@ bool isDylibCmd(quint32 cmd) { return std::find(std::begin(kDylibCmds), std::end
 
 struct Slice { QByteArrayView bytes; quint32 subtype; };
 
-bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtype, QString *error) {
+// Checks a thin arm64 image's header and calls visit for each load command, whose bounds are checked by then. visit
+// returns false, with *error set, to stop.
+bool walkCommands(QByteArrayView s, quint32 *subtype, QString *error,
+                  const std::function<bool(quint32 cmd, quint32 cmdsize, quint64 pos)> &visit) {
     quint32 magic, cpu, sub, ncmds, sizeofcmds;
     if (!u32(s, 0, false, &magic) || !u32(s, 4, false, &cpu) || !u32(s, 8, false, &sub) ||
         !u32(s, 16, false, &ncmds) || !u32(s, 20, false, &sizeofcmds))
@@ -56,6 +62,14 @@ bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtyp
         if (cmdsize < kLoadCmdMin) return fail(error, "Load command is smaller than its header");
         if (cmdsize % 8 != 0) return fail(error, "Load command size is not a multiple of 8");
         if (pos + cmdsize > end) return fail(error, "Load command runs past sizeofcmds");
+        if (!visit(cmd, cmdsize, pos)) return false;
+        pos += cmdsize;
+    }
+    return true;
+}
+
+bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtype, QString *error) {
+    return walkCommands(s, subtype, error, [&](quint32 cmd, quint32 cmdsize, quint64 pos) {
         if (isDylibCmd(cmd)) {
             quint32 nameOff;
             if (cmdsize < kDylibCmdMin || !u32(s, pos + 8, false, &nameOff)) return fail(error, "Dylib command is too small");
@@ -66,9 +80,8 @@ bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtyp
             if (len > qsizetype(kMaxNameBytes)) return fail(error, "Dylib name is too long");
             names->append({QString::fromUtf8(nameArea.constData(), len), cmd == kLoadWeakDylib});
         }
-        pos += cmdsize;
-    }
-    return true;
+        return true;
+    });
 }
 
 bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, Slice *out, bool *fallback, QString *error) {
@@ -162,6 +175,34 @@ bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool al
     deps.subtype = sub; deps.usedFallback = fallback;
     *out = deps;
     return true;
+}
+
+Encryption encryption(const QByteArray &image, QString *error) {
+    QList<quint32> subtypes;
+    if (!arm64Subtypes(image, &subtypes, error)) return Encryption::Unknown;
+    if (subtypes.isEmpty()) { fail(error, "Image has no arm64 slice"); return Encryption::Unknown; }
+    bool encrypted = false, unreadable = false;
+    for (const quint32 wanted : subtypes) {
+        Slice slice; bool fallback = false; quint32 sub = 0, sizeofcmds = 0;
+        quint64 walked = 0; // bytes of the commands that ncmds names
+        auto visit = [&](quint32 cmd, quint32 cmdsize, quint64 pos) {
+            walked += cmdsize;
+            if (cmd != kEncryptionInfo && cmd != kEncryptionInfo64) return true;
+            quint32 cryptid;
+            if (cmdsize < (cmd == kEncryptionInfo64 ? kEncryptionCmd64Min : kEncryptionCmdMin) ||
+                !u32(slice.bytes, pos + kCryptidOffset, false, &cryptid))
+                return fail(error, "Encryption command is too small");
+            encrypted = encrypted || cryptid != 0;
+            return true;
+        };
+        if (!pickSlice(image, wanted, false, &slice, &fallback, error) || !walkCommands(slice.bytes, &sub, error, visit))
+            unreadable = true;
+        else if (sub != slice.subtype) { fail(error, "Fat arch subtype disagrees with the slice header"); unreadable = true; }
+        else if (!u32(slice.bytes, 20, false, &sizeofcmds) || walked != sizeofcmds) { // a low ncmds would hide a command
+            fail(error, "Mach-O load commands do not add up to sizeofcmds"); unreadable = true;
+        }
+    }
+    return encrypted ? Encryption::Encrypted : unreadable ? Encryption::Unknown : Encryption::None;
 }
 
 bool dependencyClosure(const QByteArray &root, const Resolver &resolve, quint32 preferredSubtype, bool allowFallback, Closure *out, QString *error) {

@@ -36,6 +36,13 @@ bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool al
 // header is enough). Empty for an image with no arm64 slice. Fails on anything that is not a Mach-O.
 bool arm64Subtypes(const QByteArray &head, QList<quint32> *subtypes, QString *error);
 
+enum class Encryption { None, Encrypted, Unknown };
+// Whether a thin or fat image's arm64 code is encrypted (LC_ENCRYPTION_INFO[_64] with cryptid != 0), from the headers
+// only. Every arm64 slice is read: one encrypted slice makes the image Encrypted, even when another one is broken,
+// and *error may then be set. None needs all of them to be well formed; a malformed image or one without an arm64
+// slice is Unknown, with the reason in *error.
+Encryption encryption(const QByteArray &image, QString *error);
+
 using Resolver = std::function<std::optional<QByteArray>(const QString &installName)>;
 struct Closure {
     QStringList installNames;       // breadth-first discovery order, root excluded
