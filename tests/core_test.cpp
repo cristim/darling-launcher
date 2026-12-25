@@ -209,7 +209,7 @@ private slots:
         PrefixState::systemProcFs().socketMayBeLive = [&](const QString &) { if (++checks == 4 && atRename) atRename(); return checks > quiet; };
         QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
         QVERIFY(QDir(prefix + "/Applications/T.app").isEmpty()); QCOMPARE(siblings(), left);
-        // a cleanup that fails is reported with the path
+        // a folder without write permission does not stop the cleanup
         QVERIFY(QDir().rmdir(prefix + "/Applications/T.app"));
         checks = 0; QString stuck;
         atRename = [&] {
@@ -218,8 +218,23 @@ private slots:
             QVERIFY(QFile::setPermissions(stuck + "/Contents/MacOS", QFile::ReadOwner | QFile::ExeOwner));
         };
         QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
+        QVERIFY(!stuck.isEmpty()); QCOMPARE(siblings(), left);
+        // a cleanup that fails is reported with the path
+        QVERIFY(QDir().rmdir(prefix + "/Applications/T.app"));
+        checks = 0; stuck.clear();
+        const auto writable = [&](bool on) {
+            return QFile::setPermissions(applications.path(), QFile::ReadOwner | QFile::ExeOwner | (on ? QFile::WriteOwner : QFile::Permissions()));
+        };
+        const auto unlock = qScopeGuard([&] { writable(true); });
+        atRename = [&] {
+            QVERIFY(QDir().mkpath(prefix + "/Applications/T.app"));
+            for (const QString &name : siblings()) if (!left.contains(name)) stuck = applications.filePath(name);
+            QVERIFY(writable(false));
+        };
+        QVERIFY(!LauncherCore::importApp(volume, prefix, bareRuntime(), "Applications/T.app", &entry, &error));
+        QVERIFY(!stuck.isEmpty());
         if (::geteuid() != 0) QVERIFY2(error.contains(stuck) && error.contains("can be deleted"), qPrintable(error));
-        QFile::setPermissions(stuck + "/Contents/MacOS", QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+        QVERIFY(writable(true));
         // leftovers neither block the next import nor show up as apps
         QVERIFY(QDir().rmdir(prefix + "/Applications/T.app"));
         atRename = nullptr; checks = 0;
