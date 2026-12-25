@@ -833,6 +833,13 @@ class Server:
         records = document.get("apps", []) if isinstance(document, dict) else None
         if not isinstance(records, list):
             raise ToolError("the prefix catalog has no 'apps' list")
+        # Present at all means never start it, also without a usable reason; any record of a bundle blocks it.
+        blocked = {}
+        for record in records:
+            if isinstance(record, dict) and "blocked" in record and isinstance(record.get("bundle"), str):
+                reason = record["blocked"]
+                usable = isinstance(reason, str) and reason != "" and control_free(reason)
+                blocked[record["bundle"]] = reason if usable else "the prefix catalog marks it as blocked"
         apps, skipped = [], 0
         for record in records:
             if not isinstance(record, dict):
@@ -845,7 +852,8 @@ class Server:
                      and all(p not in ("", ".", "..") and control_free(p) for p in parts)
                      and isinstance(executable, str) and executable not in ("", ".", "..") and "/" not in executable and control_free(executable))
             if valid:
-                apps.append({"name": name, "bundle": bundle, "executable": executable})
+                apps.append({"name": name, "bundle": bundle, "executable": executable,
+                             **({"blocked": blocked[bundle]} if bundle in blocked else {})})
             else:
                 skipped += 1
         return apps, skipped
@@ -1044,6 +1052,8 @@ def build_tools(server):
         if len(matches) > 1:
             raise ToolError(f"{len(matches)} apps match {reference!r}; use one of the bundle paths: " + ", ".join(a["bundle"] for a in matches))
         app = matches[0]
+        if "blocked" in app:  # before anything about its files
+            raise ToolError(f"{app['name']} cannot be started: {app['blocked']}")
         guest = f"{app['bundle']}/Contents/MacOS/{app['executable']}"
         check_no_symlinks(prefix, guest.split("/"))
         info = lstat_or_none(prefix / guest)
@@ -1405,7 +1415,7 @@ def build_tools(server):
              "Prefixes elsewhere are only counted, never addressable by the other tools.",
              {}, [], list_prefixes, True, {"prefixes": {"type": "array"}, "prefix_root": {"type": "string"}}),
         Tool("list_apps", "List imported apps",
-             read_only_note + "Lists the apps recorded in a managed prefix's import catalog (name, bundle path, executable). Does not start anything.",
+             read_only_note + "Lists the apps recorded in a managed prefix's import catalog (name, bundle path, executable, and for one that is never started why, as blocked). Does not start anything.",
              {"prefix": {"type": "string", "minLength": 1, "maxLength": 1024, "description": "Prefix name, or absolute path of a direct child of the prefix root (see list_prefixes)."}},
              ["prefix"], list_apps, True, {"apps": {"type": "array"}, "prefix": {"type": "string"}}),
         Tool("mount_status", "Mount status",

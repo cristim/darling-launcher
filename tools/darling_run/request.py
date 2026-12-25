@@ -4,6 +4,7 @@ expect and expect_loaded folded into each arm. An app's own env and prepend stay
 import json
 import os
 import re
+import stat
 
 from . import evidence, fields, nightly, paths, verdict
 from .fields import RequestError
@@ -12,6 +13,7 @@ MAX_REQUEST_BYTES = 256 * 1024
 MAX_APPS, MAX_ARMS, MAX_ARGS, MAX_ENV, MAX_PATHS, MAX_EXPECT_LOADED = 128, 8, 64, 64, 16, 16
 MAX_REQUIRE, MAX_COUNT = 8, 100_000
 MAX_FILES = 16
+MAX_CATALOG_BYTES = 4 * 1024 * 1024
 SIZE_RE = re.compile(r"[1-9]\d{2,3}x[1-9]\d{2,3}")
 SHA256_RE = re.compile(r"[0-9a-fA-F]{64}")
 
@@ -38,6 +40,44 @@ def _path(value, label, roots, check):
         kind = {os.path.isdir: "directory", os.path.isfile: "file"}.get(check, "path")
         raise RequestError(f"{label} must be an existing {kind} under: {', '.join(roots) or '(no root configured)'}; got {value}")
     return real
+
+
+def _catalog(prefix, label):
+    """The app records of the launcher catalog of the folder prefix; none when there is no catalog."""
+    path = os.path.join(prefix, ".darling-launcher", "catalog.json")
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as handle:
+            raw = handle.read(MAX_CATALOG_BYTES + 1) if stat.S_ISREG(os.fstat(handle.fileno()).st_mode) else None
+        if raw is not None and len(raw) <= MAX_CATALOG_BYTES:
+            records = json.loads(raw)["apps"]
+            if isinstance(records, list) and all(isinstance(record, dict) for record in records):
+                return records
+    except (FileNotFoundError, NotADirectoryError):
+        if not os.path.islink(path):
+            return []
+    except (OSError, ValueError, TypeError, KeyError, RecursionError, MemoryError):
+        pass
+    raise RequestError(f"{label}: cannot tell whether it is blocked, {path} cannot be read")
+
+
+def _check_blocked(exe, label):
+    """Refuses an executable in a bundle that the catalog of a prefix above it marks as blocked. exe is resolved, and
+    folders are compared as files, so another spelling of the path or a link does not help."""
+    above = [exe]
+    while os.path.dirname(above[-1]) != above[-1]:
+        above.append(os.path.dirname(above[-1]))
+    for index in range(1, len(above)):
+        for record in _catalog(above[index], label):
+            if "blocked" not in record:
+                continue
+            try:
+                bundle = os.stat(os.path.join(above[index], record["bundle"]))
+            except FileNotFoundError:
+                continue
+            except (OSError, ValueError, TypeError, KeyError):
+                raise RequestError(f"{label}: cannot tell whether it is in a blocked app of {above[index]}")
+            if any(os.path.samestat(bundle, os.stat(path)) for path in above[:index]):
+                raise RequestError(f"{label} is in an app that the launcher never starts: {record.get('blocked')}")
 
 
 def _regex(value, label):
@@ -158,6 +198,7 @@ def _app(value, label, config, dprefix, taken):
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
         raise RequestError(f"{label}.exe is not executable: {exe}")
+    _check_blocked(exe, f"{label}.exe")
     sha256 = None
     if "sha256" in value:
         sha256 = _sha256(value["sha256"], f"{label}.sha256")

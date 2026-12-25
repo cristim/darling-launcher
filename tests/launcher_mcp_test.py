@@ -382,6 +382,22 @@ class ReadOnlyToolsTest(ToolTestCase):
             self.assertEqual(apps, [{"name": "Calc", "bundle": "Applications/Calc.app", "executable": "Calculator"},
                                     {"name": "Notes", "bundle": "Applications/Notes.app", "executable": "Notes"}])
 
+    def test_a_blocked_app_is_listed_with_why_and_never_started(self):
+        prefix = self.fx.prefix("p", [("Store", "Store"), ("Odd", "Odd"), ("Free", "Free")])
+        catalog = prefix / ".darling-launcher/catalog.json"
+        records = json.loads(catalog.read_text())["apps"]
+        records[0]["blocked"] = "Not supported here."
+        records.append(dict(records[1]))  # a second record of the bundle, without the mark
+        records[1]["blocked"] = False
+        catalog.write_text(json.dumps({"apps": records}))
+        listed = {a["name"]: a.get("blocked") for a in self.ok("list_apps", {"prefix": "p"})["apps"]}
+        self.assertEqual(listed, {"Store": "Not supported here.", "Odd": "the prefix catalog marks it as blocked", "Free": None})
+        shutil.rmtree(prefix / "Applications/Store.app")  # refused for the block, not for the missing executable
+        self.fx.config.allow_actions = True
+        self.fx.executable("darling", "exit 0\n")
+        for tool, arguments in (("launch_app", {"confirm": True}), ("app_dependencies", {})):
+            self.refused(tool, {"prefix": "p", "app": "Store", **arguments}, "cannot be started: Not supported here.")
+
     def test_list_apps_skips_unsafe_catalog_entries(self):
         prefix = self.fx.prefix("default", [("Good", "Good")])
         records = json.loads((prefix / ".darling-launcher/catalog.json").read_text())["apps"]

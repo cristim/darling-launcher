@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import copy
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -50,6 +51,38 @@ class RequestTest(unittest.TestCase):
     def refused(self, pattern, **changes):
         with self.subTest(changes=str(changes)[:100]), self.assertRaisesRegex(request.RequestError, pattern):
             self.check(**changes)
+
+    def test_an_executable_in_a_blocked_bundle_is_refused(self):
+        prefix = self.top + "/apps/prefix"
+        bundle, catalog = prefix + "/Applications/S.app", Path(prefix, ".darling-launcher/catalog.json")
+        os.makedirs(bundle)
+        os.makedirs(catalog.parent)
+        self.file("apps/prefix/Applications/S.app/run", 0o755)
+        self.file("apps/prefix/free", 0o755)
+        os.symlink(bundle + "/run", self.top + "/apps/link")
+        os.symlink(bundle, self.top + "/apps/S2.app")
+        os.symlink(prefix, self.top + "/apps/p2")
+
+        def write(*records):
+            catalog.write_text(json.dumps({"apps": list(records)}))
+
+        record = {"bundle": "Applications/S.app", "blocked": "why not"}
+        write(record)
+        for exe in (bundle + "/run", self.top + "/apps/link", self.top + "/apps/S2.app/run",
+                    self.top + "/apps/p2/Applications/S.app/run"):
+            self.refused("never starts: why not", app={"exe": exe})
+        self.check(app={"exe": prefix + "/free"})
+        write({"bundle": "Applications/S.app"})
+        self.check(app={"exe": bundle + "/run"})
+        write({"bundle": "Applications/S.app", "blocked": None})
+        self.refused("never starts", app={"exe": bundle + "/run"})
+        for text in ("{broken", "[]", '{"apps": {}}', '{"apps": [1]}', '{"apps": [{"blocked": "x"}]}', " " * (4 << 20) + '{"apps": []}'):
+            catalog.write_text(text)
+            self.refused("cannot tell", app={"exe": bundle + "/run"})
+        catalog.unlink()
+        self.check(app={"exe": bundle + "/run"})
+        os.symlink("gone", catalog)
+        self.refused("cannot tell", app={"exe": bundle + "/run"})
 
     def test_the_display_of_an_app(self):
         self.assertEqual(self.check()["apps"][0]["display"], "wayland")
