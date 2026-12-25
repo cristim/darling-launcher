@@ -362,6 +362,11 @@ target_link_libraries(launcher-storesession-tests PRIVATE launcher_core Qt6::Tes
 add_test(NAME launcher-storesession-tests COMMAND launcher-storesession-tests -nocrashhandler)
 set_tests_properties(launcher-storesession-tests PROPERTIES TIMEOUT 120)
 
+add_executable(launcher-storeaccountbar-tests tests/storeaccountbar_test.cpp src/storeaccountbar.cpp)
+target_link_libraries(launcher-storeaccountbar-tests PRIVATE launcher_core Qt6::Widgets Qt6::Test)
+add_test(NAME launcher-storeaccountbar-tests COMMAND launcher-storeaccountbar-tests -nocrashhandler)
+set_tests_properties(launcher-storeaccountbar-tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen" TIMEOUT 120)
+
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
 get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
