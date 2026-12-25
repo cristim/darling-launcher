@@ -356,6 +356,12 @@ target_link_libraries(launcher-storeaccount-tests PRIVATE launcher_core Qt6::Tes
 add_test(NAME launcher-storeaccount-tests COMMAND launcher-storeaccount-tests -nocrashhandler)
 set_tests_properties(launcher-storeaccount-tests PROPERTIES TIMEOUT 120)
 
+target_sources(launcher_core PRIVATE src/storesession.cpp)
+add_executable(launcher-storesession-tests tests/storesession_test.cpp)
+target_link_libraries(launcher-storesession-tests PRIVATE launcher_core Qt6::Test)
+add_test(NAME launcher-storesession-tests COMMAND launcher-storesession-tests -nocrashhandler)
+set_tests_properties(launcher-storesession-tests PROPERTIES TIMEOUT 120)
+
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
 get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
