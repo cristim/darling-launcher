@@ -149,8 +149,8 @@
 
 ## App Store (src/appstoredialog.cpp, src/storesession.cpp, src/ipatool.cpp)
 
-- Tested with a fake ipatool and synthetic apps only. The real sign-in, purchase and download, and the real desktop
-  keyring, have not been tried.
+- Tested with a fake ipatool and synthetic apps. For real, only the search and the account check without an account
+  have been tried, not the sign-in, a purchase, a download or the desktop keyring.
 - ipatool keeps session cookies in `~/.ipatool/cookies`, and its sign-out leaves them there.
 - No installed App Store app can be started; docs/app-store.md says why.
 - ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still

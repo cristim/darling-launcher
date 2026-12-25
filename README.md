@@ -206,7 +206,7 @@ and launches will run; its tooltip shows the full path. It lists previously used
 prefixes and directories under the launcher's managed prefixes folder. Finish
 imports and stop active prefix processes before switching with this selector.
 
-**App Store…** beside the search of the available apps installs apps from the App Store
+**App Store…** beside the prefix selector installs apps from the App Store
 into the selected prefix; see [App Store](docs/app-store.md) for what it needs and its limits.
 
 Search each pane by app name. The available-app browser can filter to already

@@ -1,6 +1,6 @@
 # App Store
 
-**App Store…** (beside the search of the available apps) finds apps in the App Store, adds free ones to your Apple account, downloads them and installs them into the selected prefix. It is off until a prefix is selected.
+**App Store…** (beside the prefix selector) finds apps in the App Store, adds free ones to your Apple account, downloads them and installs them into the selected prefix. It is off until a prefix is selected.
 
 **The launcher starts no App Store app today.** iPad apps can be installed but not started, and Mac apps are not downloaded. [Why](#what-can-run) is below.
 

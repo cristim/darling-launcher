@@ -73,7 +73,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     auto *rootLayout = new QVBoxLayout(central);
     auto *settingsButton = new QPushButton("Settings…"); settingsButton->setObjectName("openSettings");
     prefixChoices = new QComboBox; prefixChoices->setObjectName("prefixChoices"); prefixChoices->setMinimumContentsLength(24); prefixChoices->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    auto *top = new QHBoxLayout; top->addWidget(new QLabel("Import and launch in")); top->addWidget(prefixChoices); top->addStretch(); top->addWidget(settingsButton); rootLayout->addLayout(top);
+    auto *top = new QHBoxLayout; top->addWidget(new QLabel("Import and launch in")); top->addWidget(prefixChoices); appStore = new QPushButton; appStore->setObjectName("openAppStore"); top->addWidget(appStore); top->addStretch(); top->addWidget(settingsButton); rootLayout->addLayout(top);
     settingsDialog = new QDialog(this); settingsDialog->setObjectName("settingsDialog"); settingsDialog->setWindowTitle("Launcher settings"); settingsDialog->resize(860, 520);
     connect(settingsButton, &QPushButton::clicked, this, [this] { updateRuntimeChoices(); settingsDialog->show(); settingsDialog->raise(); settingsDialog->activateWindow(); });
     auto *appsPage = new QWidget; appsPage->setObjectName("appsPage");
@@ -290,7 +290,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
     };
     auto *availableHeader = new SortHeader; availableHeader->setObjectName("availableSortHeader");
     available = new AppBrowser; available->setObjectName("availableApps");
-    { auto *row = new QHBoxLayout; row->addWidget(sourceSearch, 1); row->addWidget(sourceFilter); row->addWidget(viewButtons(available, "", "gridView")); scanButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload)); row->addWidget(scanButton); scanButton->show(); appStore = new QPushButton; appStore->setObjectName("openAppStore"); row->addWidget(appStore); sourceLayout->addLayout(row); }
+    { auto *row = new QHBoxLayout; row->addWidget(sourceSearch, 1); row->addWidget(sourceFilter); row->addWidget(viewButtons(available, "", "gridView")); scanButton->setIcon(style()->standardIcon(QStyle::SP_BrowserReload)); row->addWidget(scanButton); scanButton->show(); sourceLayout->addLayout(row); }
     connect(appStore, &QPushButton::clicked, this, &Window::openAppStore);
     sourceLayout->addWidget(availableHeader); sourceLayout->addWidget(available);
     connect(available, &AppBrowser::visibleAppsChanged, this, [this, chooseSource](int count) { sourceEmpty->setVisible(count == 0); chooseSource->setVisible(count == 0 && volume->text().isEmpty()); sourceEmpty->setText(count > 0 ? QString() : available->count() > 0 ? "No apps to show. Everything may already be imported; choose All apps to see the full list." : volume->text().isEmpty() ? "No macOS source selected. Choose an existing readable mount in Settings, or explicitly mount a volume." : "No apps found on this source. Check the selected volume in Settings."); });
