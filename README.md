@@ -206,6 +206,9 @@ and launches will run; its tooltip shows the full path. It lists previously used
 prefixes and directories under the launcher's managed prefixes folder. Finish
 imports and stop active prefix processes before switching with this selector.
 
+**App Store…** beside the search of the available apps installs apps from the App Store
+into the selected prefix; see [App Store](docs/app-store.md) for what it needs and its limits.
+
 Search each pane by app name. The available-app browser can filter to already
 imported apps; the imported browser can filter to running or failed apps. Hidden
 results are excluded from selection actions. Both panes support list/grid views,
@@ -448,6 +451,7 @@ The real mount and the `pkexec` prompt are not covered by the automated tests, w
 use fixtures and fake commands.
 ## More documentation
 
+- [App Store](docs/app-store.md): how to sign in and install apps from the App Store, and why the launcher starts none of them yet
 - [MCP server for AI clients](docs/mcp.md): lets an AI client such as Claude Code inspect the launcher's state and, if you opt in, start and stop apps
 - [Running apps through a gate](docs/gated-runs.md): runs a list of apps on a Darling slot and records what happened
 - [Diagnostic log](docs/diagnostic-log.md): where the launcher's log is and what it holds

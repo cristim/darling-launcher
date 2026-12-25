@@ -169,6 +169,9 @@ is refused. All apps are checked again right before each session starts, since t
 waited at the gate: on a difference nothing more is started and the apps not yet run are `INVALID`
 with the reason. An app whose file differs after its session is `INVALID` too.
 
+An `exe` inside an app that the catalog of its prefix marks as `blocked` (see [App Store](app-store.md)) is
+refused, and so is one whose catalog is there but cannot be read.
+
 `"files": [{"path": ..., "sha256": ...}]` pins up to 16 more files of an app, such as a test binary that `exe` only
 starts or a staged library. `path` must be an existing file under `app_roots`, `override_roots`, `install_roots`, the
 mounts or the slot's prefix, when the request is made; its hash is not looked at then. It is checked right before each

@@ -146,3 +146,19 @@
   hosts of its model service.
 - Clean clones, fix workspaces and saved patches under `~/.darling-launcher` are never removed.
 - The terminal agent still gets the shared `sources/vibedarling` clone and the prefix scripts, unsandboxed.
+
+## App Store (src/appstoredialog.cpp, src/storesession.cpp, src/ipatool.cpp)
+
+- Tested with a fake ipatool and synthetic apps only. The real sign-in, purchase and download, and the real desktop
+  keyring, have not been tried.
+- ipatool keeps session cookies in `~/.ipatool/cookies`, and its sign-out leaves them there.
+- No installed App Store app can be started; docs/app-store.md says why.
+- ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still
+  offers to sign in.
+- The owned apps are listed for iPad only, so an iPhone app may show as not owned.
+- When the size of an app is unknown, free space is checked while it downloads; only the 6 GB
+  reserve is checked before.
+- The download and unpack folders of a crashed launcher are removed at a later start, only once it is 24 hours old, and only beside
+  the prefixes the launcher knows. Until then they may hold an `.ipa` with the account's e-mail address.
+- Whether the question about stopping a running prefix shows in front of the App Store window depends on the window
+  manager and has not been seen on a real desktop.
