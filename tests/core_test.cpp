@@ -563,6 +563,21 @@ private slots:
         QVERIFY2(error.contains("catalog cannot be read"), qPrintable(error));
         QVERIFY(!QFileInfo::exists(prefix + "/Applications"));
     }
+    void aStartIsRefusedForABlockedBundle() {
+        QTemporaryDir prefix; QVERIFY(prefix.isValid());
+        const QString bundle = "Applications/A.app";
+        QString error;
+        QVERIFY(LauncherCore::startRefusal(prefix.path(), bundle).isEmpty());
+        const QJsonObject free{{"bundle", bundle}}, blocked{{"bundle", bundle}, {"blocked", "why not"}};
+        QVERIFY(LauncherCore::saveCatalog(prefix.path(), QJsonObject{{"apps", QJsonArray{free, blocked}}}, &error));
+        QCOMPARE(LauncherCore::startRefusal(prefix.path(), bundle), QString("why not"));
+        QVERIFY(LauncherCore::startRefusal(prefix.path(), "Applications/B.app").isEmpty());
+        QFile file(LauncherCore::catalogPath(prefix.path()));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("{broken");
+        file.close();
+        QVERIFY(LauncherCore::startRefusal(prefix.path(), bundle).contains("cannot be read"));
+    }
     void checkedAppDiscovery() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid());
         const QString volume = temporary.path() + "/volume";

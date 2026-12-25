@@ -355,7 +355,7 @@ Window::Window(const QString &builderScript, bool mountAll, std::function<QList<
                 const bool moved = !receipt.trashedPath.isEmpty();
                 if (moved) { trashedApps << receipt; undoTrash->show(); }
                 trashNotice->setText(moved ? "Moved to private trash — recoverable" : "Removed from the list: the app was not there");
-                pending.remove(key); failedApps.remove(key);
+                pending.remove(key); failedApps.remove(key); closeRecovery(key);
                 setBusy(false, (moved ? "Moved app to this prefix’s trash: " : "Removed the entry of a missing app: ") + key);
             }
         } load();
@@ -931,8 +931,13 @@ void Window::load() {
     auto catalog = LauncherCore::loadCatalog(prefix->text());
     for (const auto &item : catalog.value("apps").toArray()) {
         auto obj = item.toObject(); AppEntry entry{obj.value("name").toString(), obj.value("bundle").toString(), obj.value("executable").toString(), obj.value("source").toString()};
+        entry.blocked = LauncherCore::blockedReason(obj);
+        if (entry.blocked.isEmpty()) entry.blocked = entries.value(entry.relativeBundle).blocked; // any record of a bundle blocks it
         if (!entry.relativeBundle.isEmpty()) { entries.insert(entry.relativeBundle, entry); chains.insert(entry.relativeBundle, obj.value("chain").toArray()); }
     }
+    // A popup opened before, maybe for another app of this bundle, could hand a blocked one to an agent.
+    for (const QString &key : recoveryDialogs.keys())
+        if (!entries.value(key).blocked.isEmpty()) closeRecovery(key);
     QList<AppPreview> previews;
     for (auto it = entries.cbegin(); it != entries.cend(); ++it) {
         auto preview = LauncherCore::appPreview(prefix->text(), it.key());
@@ -946,13 +951,6 @@ void Window::load() {
         apps->setActivity(key, failedApps.contains(key) ? AppBrowser::State::Failed : runningApps.contains(key) ? AppBrowser::State::Running : AppBrowser::State::Ready);
     }
     updateContribution();
-}
-void Window::persist() {
-    QJsonArray array;
-    for (auto it = entries.cbegin(); it != entries.cend(); ++it)
-        array.append(QJsonObject{{"name", it.value().name}, {"bundle", it.key()}, {"executable", it.value().executable}, {"source", it.value().sourceRelative}, {"chain", chains.value(it.key())}});
-    QString error;
-    if (!LauncherCore::saveCatalog(prefix->text(), QJsonObject{{"apps", array}}, &error)) QMessageBox::warning(this, "Catalog", error);
 }
 QString Window::selectedKey() const { return apps->currentItem() ? apps->currentItem()->data(Qt::UserRole).toString() : QString(); }
 bool Window::confirmLaunch(const QString &key, bool failed) {
@@ -972,6 +970,15 @@ bool Window::confirmLaunch(const QString &key, bool failed) {
 }
 void Window::launch(const QString &key, bool retry) {
     if (!entries.contains(key)) return;
+    // Before anything else: no questions, no failure mark, so no recovery and no fix agent.
+    if (const AppEntry app = entries.value(key); !app.blocked.isEmpty()) {
+        const QString message = app.name + " cannot be started. " + app.blocked;
+        LauncherLog::write("launch", message);
+        statusBar()->showMessage(message);
+        auto *box = new QMessageBox(QMessageBox::Information, "Cannot start", message, QMessageBox::Ok, this);
+        box->setObjectName("blockedApp"); box->setTextFormat(Qt::PlainText); box->setAttribute(Qt::WA_DeleteOnClose); box->open();
+        return;
+    }
     // an import (or the stop before it) is writing the prefix, or about to
     if (importRunning) { statusBar()->showMessage("Wait for the import to finish before launching."); return; }
     if (runningApps.contains(key)) { setBusy(true, "This app already has a running launch process."); return; }
@@ -1178,8 +1185,15 @@ void Window::dispatchRecovery(const QString &key) {
     if (copy) done.insert(library); if (report) done.insert("report"); if (ai) done.insert(aiSession);
     if (copy || report || ai) dialog->chooseActions(copy, report, ai, preferences.agent);
 }
+void Window::closeRecovery(const QString &key) {
+    const QPointer<TroubleshootingDialog> dialog = recoveryDialogs.take(key);
+    if (!dialog) return;
+    dialog->setEnabled(false); // it stays so when it refuses to close while it submits an issue
+    dialog->close();
+}
 void Window::showRecovery(const QString &key) {
-    if (!entries.contains(key)) return;
+    // The popup can start the app (fix verification, agents): never for a blocked one.
+    if (!entries.contains(key) || !entries.value(key).blocked.isEmpty()) return;
     auto *dialog = recoveryDialogs.value(key).data();
     if (!dialog) {
         dialog = new TroubleshootingDialog(diagnostic(key), this); dialog->setAttribute(Qt::WA_DeleteOnClose); recoveryDialogs[key] = dialog;

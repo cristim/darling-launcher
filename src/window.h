@@ -96,6 +96,7 @@ private:
     bool macPartitionsPossible = true;
     QJsonObject diagnostic(const QString &key) const;
     void showRecovery(const QString &key);
+    void closeRecovery(const QString &key);
     void updateRecovery(const QString &key, const QString &result = {});
     void importDependency(const QString &key, const QString &source, const QString &destination);
     // False when the prefix is stopped and the caller may write. Otherwise asks to stop it, runs `retry` once it
@@ -128,7 +129,6 @@ private:
                            std::function<bool(const QString &, const QString &, FrameworkResources::Plan *, QString *)> planner,
                            std::function<QString(const FrameworkResources::Plan &)> summarize);
     void load();
-    void persist();
     void launch(const QString &key, bool retry = false);
     void runCommand(const QString &label, const QStringList &args, const QString &key = {});
     QString selectedKey() const;

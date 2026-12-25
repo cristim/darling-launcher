@@ -564,6 +564,22 @@ MissingSymbol diagnose(const QString &output) {
     return {};
 }
 
+QString blockedReason(const QJsonObject &record) {
+    if (!record.contains("blocked")) return {};
+    const QString reason = record.value("blocked").toString();
+    return reason.isEmpty() ? QString("The prefix catalog marks it as blocked.") : reason;
+}
+QString startRefusal(const QString &prefix, const QString &bundle) {
+    QJsonObject catalog;
+    QString why;
+    if (!readCatalog(prefix, &catalog, &why)) return why;
+    for (const auto &item : catalog.value("apps").toArray()) {
+        const QJsonObject record = item.toObject();
+        if (record.value("bundle").toString() != bundle) continue;
+        if (const QString reason = blockedReason(record); !reason.isEmpty()) return reason;
+    }
+    return {};
+}
 QString catalogPath(const QString &prefix) { return prefix + "/.darling-launcher/catalog.json"; }
 QJsonObject loadCatalog(const QString &prefix) {
     QFile file(catalogPath(prefix));

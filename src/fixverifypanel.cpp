@@ -39,6 +39,10 @@ void FixVerifyPanel::setRunning(bool value) {
     emit runningChanged(running);
 }
 void FixVerifyPanel::start() {
+    if (const QString why = refusal ? refusal() : QString(); !why.isEmpty()) {
+        status->setText("Not verified: " + PrSubmission::visible(why));
+        return;
+    }
     control = std::make_shared<Control>();
     details->hide();
     setRunning(true);

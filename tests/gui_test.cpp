@@ -294,6 +294,79 @@ private slots:
         QMessageBox *box = nullptr; QTRY_VERIFY_WITH_TIMEOUT((box = window.findChild<QMessageBox *>("maintenanceResult")), 10000);
         box->accept();
     }
+    void aBlockedAppIsNeverStarted() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        LauncherTroubleshooting::saveRecoveryChoices({false, false, false, false, {}}); // a start would ask first
+        const QString prefix = temporary.path() + "/prefix", runtime = temporary.path() + "/darling";
+        QVERIFY(QDir().mkpath(prefix + "/private/etc"));
+        QVERIFY(writeFile(runtime, fakeDarling("exit 0"), true));
+        const auto record = [](const QString &name, const QJsonValue &blocked, const QJsonArray &chain) {
+            return QJsonObject{{"name", name}, {"bundle", "Applications/" + name + ".app"}, {"executable", name}, {"blocked", blocked}, {"chain", chain}};
+        };
+        QString error; QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{
+            record("Store", "Not supported here.", {QJsonObject{{"library", "/usr/lib/x"}}}), record("Odd", false, {}),
+            QJsonObject{{"name", "Odd"}, {"bundle", "Applications/Odd.app"}, {"executable", "Odd"}}}}}, &error));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", runtime);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->clear();
+        int questions = 0;
+        QTimer closer; connect(&closer, &QTimer::timeout, [&] {
+            if (auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget()); dialog && dialog->objectName() != "blockedApp") { ++questions; dialog->reject(); }
+        });
+        closer.start(20);
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps");
+        for (int row = 0; row < apps->count(); ++row) {
+            apps->setCurrentRow(row);
+            emit apps->itemDoubleClicked(apps->item(row));
+            auto *box = window.findChild<QMessageBox *>("blockedApp"); QVERIFY(box);
+            const QString key = apps->item(row)->data(Qt::UserRole).toString();
+            QVERIFY2(box->text().contains(key.contains("Store") ? "Not supported here." : "marks it as blocked"), qPrintable(box->text()));
+            delete box;
+            QVERIFY(!apps->status(key).contains("Failed"));
+            window.findChild<QPushButton *>("Troubleshoot failed app…")->click(); // its chain would open the popup
+        }
+        QTest::qWait(200);
+        QCOMPARE(questions, 0);
+        QVERIFY(!window.findChild<TroubleshootingDialog *>());
+        QCOMPARE(calls(prefix), QByteArray());
+    }
+    void anOldRecoveryPopupNeverReachesABlockedApp() {
+        QTemporaryDir temporary; isolateSettings(temporary);
+        const QString prefix = temporary.path() + "/prefix";
+        QVERIFY(QDir().mkpath(prefix + "/Applications/A.app"));
+        QVERIFY(QDir().mkpath(prefix + "/Applications/B.app"));
+        const auto record = [](const QString &name, const QString &blocked) {
+            QJsonObject o{{"name", name}, {"bundle", "Applications/" + name + ".app"}, {"executable", name},
+                          {"chain", QJsonArray{QJsonObject{{"library", "/usr/lib/x"}}}}};
+            if (!blocked.isEmpty()) o.insert("blocked", blocked);
+            return o;
+        };
+        QString error;
+        const auto save = [&](const QString &blocked) {
+            return LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{record("A", blocked), record("B", {})}}}, &error);
+        };
+        QVERIFY(save({}));
+        QSettings("cristim", "darling-launcher").setValue("prefix", prefix);
+        Window window({}, false, [] { return QList<SourceMount>{}; }); window.show();
+        auto *apps = window.findChild<ImportedBrowser *>("importedApps");
+        const auto open = [&] {
+            for (int row = 0; row < apps->count(); ++row)
+                if (apps->item(row)->data(Qt::UserRole).toString() == "Applications/A.app") apps->setCurrentRow(row);
+            window.findChild<QPushButton *>("Troubleshoot failed app…")->click();
+        };
+        const auto trash = [&](const QString &name) {
+            emit window.findChild<TrashTarget *>("appTrash")->bundlesDropped({"Applications/" + name + ".app"});
+        };
+        open();
+        QVERIFY(window.findChild<TroubleshootingDialog *>());
+        trash("A"); // then a blocked app of the same name appears
+        QTRY_VERIFY(!window.findChild<TroubleshootingDialog *>());
+        window.findChild<QPushButton *>("undoTrash")->click();
+        open();
+        QVERIFY(window.findChild<TroubleshootingDialog *>());
+        QVERIFY(save("Not supported here."));
+        trash("B"); // loads the catalog again
+        QTRY_VERIFY(!window.findChild<TroubleshootingDialog *>());
+    }
     void theEntryOfAMissingAppCanBeRemoved() {
         QTemporaryDir temporary; isolateSettings(temporary);
         const QString prefix = temporary.path() + "/prefix";

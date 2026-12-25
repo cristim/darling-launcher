@@ -2,6 +2,7 @@
 #include "backgroundfix.h"
 #include "agentrun.h"
 #include "componenttree.h"
+#include "core.h"
 #include "fixverifypanel.h"
 #include "log.h"
 #include "nightlyruntime.h"
@@ -176,6 +177,10 @@ void BackgroundFix::show(const AgentHarvest::Result &result, const QString &save
     FixVerify::Options options;
     const QString off = verification(result, saved, &options);
     dialog->panel = new FixVerifyPanel(options, off); layout->addWidget(dialog->panel);
+    // This window can outlive the app it was made for: another one of that bundle may be there by now.
+    dialog->panel->refusal = [prefix = options.prefix, bundle = request.diagnostic.value("bundle").toString()] {
+        return LauncherCore::startRefusal(prefix, bundle);
+    };
     auto *close = new QPushButton("Close"); layout->addWidget(close); QObject::connect(close, &QPushButton::clicked, dialog, &QDialog::reject);
     QObject::connect(dialog->panel, &FixVerifyPanel::runningChanged, close, &QWidget::setDisabled);
     auto *offer = new QPushButton("Draft PR…"); offer->setObjectName("offerDraftPr"); offer->setEnabled(false);

@@ -11,6 +11,7 @@ struct AppEntry {
     QString relativeBundle;
     QString executable;
     QString sourceRelative;
+    QString blocked; // why it is never started; empty: it may be
 };
 struct AppPreview {
     QString relativeBundle;
@@ -68,6 +69,12 @@ bool runtimeShips(const QString &tree, const QString &rel, bool directory = fals
 struct PrefixCheck { QString name; bool ok; QString detail; };
 QList<PrefixCheck> checkPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix);
 QList<PrefixCheck> repairPrefix(const QString &launcher, const QString &runtimeRoot, const QString &prefix);
+// Why a catalog record's app must never be started; empty when the record has no "blocked". One that does not name a
+// reason still blocks.
+QString blockedReason(const QJsonObject &record);
+// Why the catalog of prefix forbids starting the app of bundle now: a record of it is blocked, or the catalog cannot be
+// read. Empty: it may be started.
+QString startRefusal(const QString &prefix, const QString &bundle);
 // Shared path/IO helpers (also used by the library import code).
 bool fail(QString *error, const QString &message);
 // <value> as one word of a shell command.

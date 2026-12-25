@@ -4,6 +4,7 @@
 #include <QFutureWatcher>
 #include <QWidget>
 #include <atomic>
+#include <functional>
 #include <memory>
 
 class QLabel;
@@ -18,6 +19,8 @@ public:
     // Stops a running verification and waits until its app is shut down.
     ~FixVerifyPanel() override;
     bool isRunning() const { return running; }
+    // Asked at each start, on the GUI thread: why the app must not be started now, else empty. The panel may be old.
+    std::function<QString()> refusal;
 signals:
     void runningChanged(bool running);
     void judged(bool verified);

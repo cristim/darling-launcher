@@ -302,12 +302,13 @@ private slots:
     // From the report the window makes to the offered PR; the expected values follow tools/darling-verify-build.py
     // and Window::diagnostic, not BackgroundFix.
     void theVerificationGetsWhatTheReportSays_data() {
-        QTest::addColumn<QString>("content"); QTest::addColumn<bool>("helps");
-        QTest::newRow("patch-helps") << "_a _b\n" << true;
-        QTest::newRow("patch-does-not-help") << "_a\n" << false;
+        QTest::addColumn<QString>("content"); QTest::addColumn<bool>("helps"); QTest::addColumn<bool>("blocked");
+        QTest::newRow("patch-helps") << "_a _b\n" << true << false;
+        QTest::newRow("patch-does-not-help") << "_a\n" << false << false;
+        QTest::newRow("a-blocked-app-took-its-place") << "_a _b\n" << true << true;
     }
     void theVerificationGetsWhatTheReportSays() {
-        QFETCH(QString, content); QFETCH(bool, helps);
+        QFETCH(QString, content); QFETCH(bool, helps); QFETCH(bool, blocked);
         const QString prefix = base + "/prefix", t = prefix + ".t", app = "/Applications/X.app/Contents/MacOS/X";
         const QString launcher = makeNightly(fakeDarling("[ \"$1\" != exec ] || echo \"$DPREFIX $2\" >> \"$DPREFIX.t/apps\"\n" + kGuest));
         for (const QString &dir : {prefix + "/private/etc", t + "/proc"}) QVERIFY(QDir().mkpath(dir));
@@ -346,6 +347,15 @@ private slots:
         auto *status = panel->findChild<QLabel *>("fixVerifyStatus");
         QVERIFY2(verify->isEnabled(), qPrintable(status->text()));
         QVERIFY(!offer->isEnabled());
+        if (blocked) {
+            const QJsonObject record{{"bundle", "Applications/X.app"}, {"blocked", "Not supported here."}};
+            QVERIFY(LauncherCore::saveCatalog(prefix, QJsonObject{{"apps", QJsonArray{record}}}, &error));
+            verify->click();
+            QVERIFY2(status->text().contains("Not supported here."), qPrintable(status->text()));
+            QVERIFY(!panel->isRunning());
+            QVERIFY(!QFileInfo::exists(t + "/apps"));
+            return;
+        }
         verify->click();
         QTRY_VERIFY2_WITH_TIMEOUT(panel->findChild<QMessageBox *>("fixVerifyConsent"), qPrintable(status->text()), 30000);
         // The result stays open while its verification runs.
