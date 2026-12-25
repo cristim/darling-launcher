@@ -3,12 +3,15 @@
 #include "core.h"
 #include "diskfloor.h"
 #include "releases.h"
+#include "safefs.h"
 #include <QDir>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QSysInfo>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -16,6 +19,20 @@ namespace {
 using LauncherCore::fail;
 const QString kRelease = "2.8.3";
 QString folder(const QString &dataRoot) { return dataRoot + "/tools/ipatool-" + kRelease; }
+
+// Folders an install left when the launcher died. A younger one may be that of a second launcher.
+void removeLeftovers(const QString &tools) {
+    const SafeFs::Fd dir(::open(QFile::encodeName(tools).constData(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    QList<QByteArray> names;
+    if (dir.fd < 0 || !SafeFs::listDir(dir.fd, &names)) return;
+    for (const QByteArray &name : names) {
+        struct stat info;
+        if (!name.startsWith(".ipatool-") || ::fstatat(dir.fd, name.constData(), &info, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        if (!S_ISDIR(info.st_mode) || info.st_uid != ::geteuid() || ::time(nullptr) - info.st_mtime < 24 * 3600) continue;
+        QString ignored; // the next start tries again
+        SafeFs::removeTree(dir.fd, name.constData(), &ignored);
+    }
+}
 }
 
 namespace IpaToolInstall {
@@ -47,6 +64,7 @@ bool Installer::start(QString *error) {
     if (staging) return fail(error, "ipatool is already being fetched.");
     if (options.arch != "amd64" && options.arch != "arm64") return fail(error, "ipatool has no build for this processor: unsupported.");
     const QString tools = options.dataRoot + "/tools";
+    removeLeftovers(tools);
     const qint64 needed = options.maxBytes + options.maxUnpackedBytes;
     if (const QString why = options.diskCheck(tools, needed); !why.isEmpty()) return fail(error, why);
     if (!QDir().mkpath(tools)) return fail(error, "Cannot create " + tools);

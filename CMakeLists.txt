@@ -329,6 +329,16 @@ target_link_libraries(launcher-ipatoolrun-tests PRIVATE launcher_core Qt6::Test)
 add_test(NAME launcher-ipatoolrun-tests COMMAND launcher-ipatoolrun-tests -nocrashhandler)
 set_tests_properties(launcher-ipatoolrun-tests PROPERTIES TIMEOUT 60)
 
+add_executable(launcher-ipatoolinstall-more-tests tests/ipatoolinstall_more_test.cpp)
+target_link_libraries(launcher-ipatoolinstall-more-tests PRIVATE launcher_core Qt6::Test)
+add_test(NAME launcher-ipatoolinstall-more-tests COMMAND launcher-ipatoolinstall-more-tests -nocrashhandler)
+set_tests_properties(launcher-ipatoolinstall-more-tests PROPERTIES TIMEOUT 60)
+
+add_executable(launcher-ipatoolrun-more-tests tests/ipatoolrun_more_test.cpp)
+target_link_libraries(launcher-ipatoolrun-more-tests PRIVATE launcher_core Qt6::DBus Qt6::Test)
+add_test(NAME launcher-ipatoolrun-more-tests COMMAND launcher-ipatoolrun-more-tests -nocrashhandler)
+set_tests_properties(launcher-ipatoolrun-more-tests PROPERTIES TIMEOUT 60)
+
 # Keeps every test out of the user's data folder and settings, also when its binary is started by hand. Stays last, so
 # that it sees every test target.
 get_property(targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

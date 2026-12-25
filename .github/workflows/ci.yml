@@ -31,7 +31,7 @@ jobs:
       run: |
         sudo apt-get update -q
         sudo apt-get install -yq --no-install-recommends cmake ninja-build g++ clang pkg-config qt6-base-dev \
-          qt6-image-formats-plugins libplist-dev libwayland-client0 bubblewrap xvfb xauth x11-utils imagemagick pkexec > /dev/null
+          qt6-image-formats-plugins libplist-dev libwayland-client0 bubblewrap xvfb xauth x11-utils imagemagick pkexec dbus-daemon > /dev/null
     - name: Allow user namespaces and start a user session
       run: |
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
