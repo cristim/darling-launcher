@@ -66,6 +66,7 @@ struct StoreFixture {
     const QString tool = dir.filePath("tool"), prefix = dir.filePath("prefix"), runtime = dir.filePath("runtime");
     QTcpServer server;
     QByteArray price = "0", size = "\"1000\"", kind = "software", name = "<b>Name</b>"; // what a lookup or search says
+    QByteArray devices; // its supportedDevices; empty: none
     int requests = 0;
     StoreFixture() {
         QDir().mkpath(prefix);
@@ -92,7 +93,8 @@ struct StoreFixture {
                 socket->readAll();
                 ++requests;
                 const QByteArray body = "{\"results\":[{\"kind\":\"" + kind + "\",\"trackId\":1,\"bundleId\":\"a.b\",\"trackName\":\"" + name + "\","
-                                        "\"version\":\"1.0\",\"currency\":\"USD\",\"price\":" + price + ",\"fileSizeBytes\":" + size + "}]}";
+                                        "\"version\":\"1.0\",\"currency\":\"USD\",\"price\":" + price + ",\"fileSizeBytes\":" + size
+                                        + (devices.isEmpty() ? QByteArray() : ",\"supportedDevices\":" + devices) + "}]}";
                 socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n\r\n" + body);
                 socket->disconnectFromHost();
             });

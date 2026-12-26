@@ -57,6 +57,40 @@ struct Got {
 class StoreSearchTest : public QObject {
     Q_OBJECT
 private slots:
+    void onlyTheMacDeviceMakesAMacVersion_data() {
+        QTest::addColumn<QByteArray>("devices"); QTest::addColumn<bool>("mac");
+        const QByteArray device = "\"MacDesktop-MacDesktop\"";
+        QTest::newRow("among others") << "[\"iPadAir-iPadAir\"," + device + "]" << true;
+        QTest::newRow("missing") << QByteArray() << false;
+        QTest::newRow("empty") << QByteArray("[]") << false;
+        QTest::newRow("not an array") << device << false;
+        QTest::newRow("a key") << "{" + device + ":1}" << false;
+        QTest::newRow("another device") << QByteArray("[\"iPadAir-iPadAir\"]") << false;
+        QTest::newRow("part of a name") << QByteArray("[\"MacDesktop-MacDesktop2\",\"MacDesktop\",\"macdesktop-macdesktop\"]") << false;
+        QTest::newRow("a number too") << "[1," + device + "]" << false;
+        QTest::newRow("null after it") << "[" + device + ",null]" << false;
+        QTest::newRow("nested") << "[[" + device + "]]" << false;
+    }
+    void onlyTheMacDeviceMakesAMacVersion() {
+        QFETCH(QByteArray, devices); QFETCH(bool, mac);
+        const QByteArray reply = R"({"results":[{"kind":"software","trackId":1,"bundleId":"a.b","price":2,"fileSizeBytes":"100")"
+                                 + (devices.isEmpty() ? QByteArray() : ",\"supportedDevices\":" + devices) + "}]}";
+        QList<App> apps;
+        QString error;
+        QVERIFY(parse(reply, &apps, &error, Entity::MacSoftware));
+        QCOMPARE(apps.size(), mac ? 1 : 0);
+        if (mac) {
+            QVERIFY(apps[0].kind == Kind::Mac && apps[0].platform == Platform::Mac);
+            QVERIFY(!apps[0].size); // the reply's is that of the iPad version
+            QCOMPARE(apps[0].price.value_or(0), 2.0);
+        }
+        for (const Entity asked : {Entity::IPadSoftware, Entity::IPhoneSoftware}) { // whatever the devices say
+            QVERIFY(parse(reply, &apps, &error, asked));
+            QCOMPARE(apps.size(), 1);
+            QVERIFY(apps[0].kind == Kind::Ios && apps[0].platform != Platform::Mac);
+            QCOMPARE(apps[0].size.value_or(0), 100);
+        }
+    }
     void urls() {
         const QUrl base = Client::Options().baseUrl;
         QUrl url; QString error; // the first one: trimmed, encoded, limit capped
@@ -74,8 +108,9 @@ private slots:
                                  R"({"kind":"mac-software","trackId":2,"bundleId":"c.d"}]})";
         for (const Entity asked : {Entity::IPadSoftware, Entity::IPhoneSoftware, Entity::MacSoftware}) {
             QVERIFY(parse(reply, &both, &error, asked));
-            QVERIFY(both[0].platform == (asked == Entity::IPhoneSoftware ? Platform::IPhone : Platform::IPad));
-            QVERIFY(both[1].platform == Platform::Mac);
+            QCOMPARE(both.size(), asked == Entity::MacSoftware ? 1 : 2); // no device says that the first has a Mac version
+            if (asked != Entity::MacSoftware) QVERIFY(both[0].platform == (asked == Entity::IPhoneSoftware ? Platform::IPhone : Platform::IPad));
+            QVERIFY(both.last().platform == Platform::Mac);
         }
         QVERIFY(lookupUrl(base, qint64(1234567890), "us", &url, &error));
         QCOMPARE(url.toString(), QString("https://itunes.apple.com/lookup?id=1234567890&country=us"));

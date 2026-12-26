@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "appstoredialog.h"
 #include "store_fixture.h"
+#include <QComboBox>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -106,6 +107,17 @@ private slots:
         done.stage = StoreSession::Stage::Done;
         QVERIFY(!done.text().contains("cannot be started")); // a Mac app: nothing blocks it
         QVERIFY(done.text().contains("may not start"));
+    }
+    void theMacVersionOfAnIPadAppShowsNoSize() {
+        Dialog d;
+        d.devices = "[\"MacDesktop-MacDesktop\"]";
+        d.on("list-purchases", "[ $3 = ipad ] && " + page("{\"id\":1,\"bundleID\":\"a.b\"}", 1) + " || " + page("", 0));
+        d.open(d.options());
+        d.dialog->findChild<QComboBox *>("storePlatform")->setCurrentText("Mac");
+        d.find();
+        QCOMPARE(d.table()->topLevelItem(0)->text(3), QString("Unknown"));
+        QCOMPARE(d.table()->topLevelItem(0)->text(4), QString("Mac app, owned")); // the iPad list has it
+        QCOMPARE(d.button("storeInstall")->text(), QString("&Install"));
     }
     void aCancelWhilePreparingDropsTheInstall() {
         Dialog d;

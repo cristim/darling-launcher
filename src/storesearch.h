@@ -36,7 +36,8 @@ struct App {
 bool searchUrl(const QUrl &base, const QString &term, const QString &country, Entity entity, int limit, QUrl *out, QString *error);
 bool lookupUrl(const QUrl &base, qint64 id, const QString &country, QUrl *out, QString *error,
                Entity entity = Entity::IPadSoftware);
-// Results of another kind, or without a valid id or bundle ID, are left out.
+// Results of another kind, or without a valid id or bundle ID, are left out. When a Mac app is asked for, a result of kind
+// "software" is one if its devices say so (its size is then unknown), and is left out otherwise.
 bool parse(const QByteArray &reply, QList<App> *out, QString *error, Entity asked = Entity::IPadSoftware);
 
 // One request at a time: a new one cancels the one before. A request that returns true ends in one finished()

@@ -19,6 +19,16 @@ bool validBundleId(const QString &bundleId) {
     return pattern.match(bundleId).hasMatch();
 }
 
+// The Mac version of an app for iPad and Mac is of kind "software" too and names this device. Apple does not document it.
+bool runsOnMac(const QJsonValue &devices) {
+    bool found = false;
+    for (const QJsonValue &device : devices.toArray()) { // empty when this is no array
+        if (!device.isString()) return false;
+        found = found || device.toString() == "MacDesktop-MacDesktop";
+    }
+    return found;
+}
+
 // Values are encoded here because QUrlQuery leaves '+' as it is, which a server reads as a space.
 bool serviceUrl(const QUrl &base, const QString &path, const QList<QPair<QString, QString>> &items, const QString &country,
                 QUrl *out, QString *error) {
@@ -69,7 +79,9 @@ bool parse(const QByteArray &reply, QList<App> *out, QString *error, Entity aske
         app.bundleId = entry.value("bundleId").toString();
         if (!(id >= 1 && id < kMaxExactInteger && id == std::floor(id)) || !validBundleId(app.bundleId)) continue;
         app.id = qint64(id);
-        app.kind = kind == "software" ? Kind::Ios : Kind::Mac;
+        const bool universal = kind == "software" && asked == Entity::MacSoftware;
+        if (universal && !runsOnMac(entry.value("supportedDevices"))) continue; // no Mac version of it
+        app.kind = kind == "software" && !universal ? Kind::Ios : Kind::Mac;
         app.platform = app.kind == Kind::Mac ? Platform::Mac : asked == Entity::IPhoneSoftware ? Platform::IPhone : Platform::IPad;
         app.name = entry.value("trackName").toString();
         app.version = entry.value("version").toString();
@@ -78,7 +90,7 @@ bool parse(const QByteArray &reply, QList<App> *out, QString *error, Entity aske
         if (price >= 0) app.price = price;
         bool number = false;
         const qint64 size = entry.value("fileSizeBytes").toString().toLongLong(&number);
-        if (number && size > 0) app.size = size;
+        if (number && size > 0 && !universal) app.size = size; // of a universal app, that of the iPad version
         apps.append(app);
     }
     *out = apps;

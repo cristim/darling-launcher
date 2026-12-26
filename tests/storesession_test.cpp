@@ -42,26 +42,33 @@ private slots:
         QCOMPARE(s.downloads(), QStringList());
     }
     void getsAMacApp_data() {
-        QTest::addColumn<int>("cryptid"); QTest::addColumn<QString>("says");
-        QTest::newRow("can be started") << 0 << "Double-click it among the imported apps to start it";
-        QTest::newRow("recorded as blocked") << 1 << "cannot be started: It is protected by FairPlay";
+        QTest::addColumn<int>("cryptid"); QTest::addColumn<QString>("says"); QTest::addColumn<bool>("universal");
+        const QString works = "Double-click it among the imported apps to start it";
+        QTest::newRow("can be started") << 0 << works << false;
+        QTest::newRow("recorded as blocked") << 1 << "cannot be started: It is protected by FairPlay" << false;
+        QTest::newRow("the Mac version of an app for iPad and Mac") << 0 << works << true;
     }
     void getsAMacApp() {
-        QFETCH(int, cryptid); QFETCH(QString, says);
+        QFETCH(int, cryptid); QFETCH(QString, says); QFETCH(bool, universal);
         Session s;
-        s.kind = "mac-software";
+        s.kind = universal ? "software" : "mac-software";
+        if (universal) s.devices = "[\"MacDesktop-MacDesktop\"]";
         const QString contents = s.dir.filePath("mac/A.app/Contents");
         QVERIFY(put(contents + "/Info.plist", "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key>"
                                               "<string>A</string></dict></plist>"));
         QVERIFY(put(contents + "/MacOS/A", image(cryptid, 0x01000007))); // x86_64 runs on both hosts
         QVERIFY(makePkg(s.dir.filePath("mac"), s.tool + ".pkg"));
         s.on("download", "cp \"$0.pkg\" \"$folder/a.pkg\"; sleep 1; echo \"{\\\"output\\\":\\\"$folder/a.pkg\\\",\\\"success\\\":true}\"");
-        s.open(s.options());
+        QList<qint64> needed, arrived;
+        auto options = s.options();
+        options.diskCheck = [&](const QString &, qint64 bytes) { needed << bytes; return QString(); };
+        s.open(options);
         auto mac = s.app();
+        if (universal) mac.size.reset(); // as the parser leaves it
         mac.kind = StoreSearch::Kind::Mac;
         mac.platform = StoreSearch::Platform::Mac;
         QList<qint64> totals;
-        connect(s.session.get(), &StoreSession::progress, this, [&](qint64, qint64 total) { totals << total; });
+        connect(s.session.get(), &StoreSession::progress, this, [&](qint64 bytes, qint64 total) { arrived << bytes; totals << total; });
         const auto result = s.get(mac);
         QVERIFY2(result.stage == Stage::Done && result.acquired, qPrintable(result.error));
         QVERIFY2(result.text().contains(says), qPrintable(result.text()));
@@ -72,6 +79,9 @@ private slots:
         QVERIFY(s.calls().contains("--platform macos -o "));
         QVERIFY(!totals.isEmpty());
         QCOMPARE(totals.count(0), totals.size());
+        // Before the purchase: five times the size; of an unknown one only the reserve, and then as much as has arrived.
+        QCOMPARE(needed.value(0, -1), universal ? 0 : 5000);
+        QCOMPARE(needed.contains(arrived.value(0)), universal);
     }
     void getsAnIPhoneApp() {
         Session s; s.open(s.options());
@@ -123,6 +133,26 @@ private slots:
         QCOMPARE(s.requests, how.startsWith("price") || how.startsWith("no room") || how.startsWith("lookup") ? 1 : 0);
         QVERIFY(!s.calls().contains("\npurchase") && !s.calls().contains("\ndownload"));
     }
+    void anyIncompleteListStopsEveryPurchase_data() {
+        QTest::addColumn<QString>("fails");
+        for (const char *list : {"ipad", "macos", "iphone"}) QTest::newRow(list) << QString(list);
+    }
+    void anyIncompleteListStopsEveryPurchase() {
+        QFETCH(QString, fails);
+        using P = StoreSearch::Platform;
+        Session s;
+        s.on("list-purchases", "[ $3 = " + fails.toUtf8() + " ] && exit 1\n" + page("", 0));
+        s.open(s.options());
+        for (const P platform : {P::IPad, P::Mac, P::IPhone}) {
+            auto app = s.app();
+            app.platform = platform;
+            if (platform == P::Mac) app.kind = StoreSearch::Kind::Mac;
+            QCOMPARE(s.session->account()->ownership(app), StoreAccount::Ownership::Unknown);
+            QVERIFY(!s.session->install(app, "us", true, &s.error));
+        }
+        QCOMPARE(s.requests, 0);
+        QVERIFY(!s.calls().contains("\npurchase"));
+    }
     void failureOrCancelAtEachStage_data() {
         QTest::addColumn<QString>("how"); QTest::addColumn<bool>("cancel"); QTest::addColumn<int>("stage");
         for (const bool cancel : {false, true}) {
@@ -163,6 +193,10 @@ private slots:
         using Ownership = StoreAccount::Ownership;
         QCOMPARE(s.session->account()->ownership(s.app()), how == "purchase" ? Ownership::Unknown : Ownership::Owned);
         QCOMPARE(s.session->account()->ownership(s.app(2)), how == "purchase" ? Ownership::Unknown : Ownership::NotOwned);
+        auto macApp = s.app(2); // one ID, one licence: the purchase may have been of the Mac app too
+        macApp.kind = StoreSearch::Kind::Mac;
+        macApp.platform = StoreSearch::Platform::Mac;
+        QCOMPARE(s.session->account()->ownership(macApp), how == "purchase" ? Ownership::Unknown : Ownership::NotOwned);
         if (how == "purchase") {
             QVERIFY(!s.session->install(s.app(), "us", true, &s.error));
             s.session->account()->check();

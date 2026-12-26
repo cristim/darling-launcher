@@ -41,14 +41,14 @@ private slots:
         QVERIFY(account.whyNot(f.app()).contains("not known whether you own"));
     }
     void eachPlatformHasItsOwnList_data() {
-        QTest::addColumn<QString>("fails"); QTest::addColumn<QStringList>("missing");
-        QTest::newRow("all read") << "none" << QStringList();
-        QTest::newRow("the Mac list fails") << "macos" << QStringList{"Mac"};
-        QTest::newRow("the iPad list fails") << "ipad" << QStringList{"iPad"};
-        QTest::newRow("the iPhone list fails") << "iphone" << QStringList{"iPhone"};
+        QTest::addColumn<QString>("fails");
+        QTest::newRow("all read") << "none";
+        QTest::newRow("the Mac list fails") << "macos";
+        QTest::newRow("the iPad list fails") << "ipad";
+        QTest::newRow("the iPhone list fails") << "iphone";
     }
     void eachPlatformHasItsOwnList() {
-        QFETCH(QString, fails); QFETCH(QStringList, missing);
+        QFETCH(QString, fails);
         using P = StoreSearch::Platform;
         StoreFixture f;
         // The iPad list has app 1, the Mac list app 2, the iPhone list app 3.
@@ -58,17 +58,16 @@ private slots:
         account.check();
         QTRY_VERIFY(!account.busy());
         QCOMPARE(account.state(), State::SignedIn);
-        QCOMPARE(account.incompleteLists(), missing);
-        const bool macWhole = !missing.contains("Mac"), iosWhole = !missing.contains("iPad") && !missing.contains("iPhone");
+        const bool whole = fails == "none";
+        QCOMPARE(account.ownedListComplete(), whole);
+        const QStringList lists{"ipad", "macos", "iphone"}; // app 1, 2 and 3; app 4 is in none
         for (const P platform : {P::IPad, P::Mac, P::IPhone}) {
-            const bool mac = platform == P::Mac;
-            for (qint64 id = 1; id <= 3; ++id) {
+            for (qint64 id = 1; id <= 4; ++id) {
                 auto app = f.app(id);
                 app.platform = platform;
-                // Owned: in a list under this licence that was read.
-                const bool listed = mac ? id == 2 && macWhole
-                                        : (id == 1 && !missing.contains("iPad")) || (id == 3 && !missing.contains("iPhone"));
-                const Ownership without = (mac ? macWhole : iosWhole) ? Ownership::NotOwned : Ownership::Unknown;
+                // Owned: in any list that was read, whatever the platform.
+                const bool listed = id <= 3 && lists[id - 1] != fails;
+                const Ownership without = whole ? Ownership::NotOwned : Ownership::Unknown;
                 QCOMPARE(account.ownership(app), listed ? Ownership::Owned : without);
             }
         }

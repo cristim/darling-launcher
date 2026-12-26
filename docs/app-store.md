@@ -28,7 +28,7 @@ To sign out, run `ipatool auth revoke` with the ipatool in `tools/` of the launc
 Each **Get** asks first, because it adds the app to your account, accepts any new App Store terms, and declares the age check done. After you confirm, and right before the app is added, the launcher looks it up again. It gets nothing when:
 
 - the app is not free, or its price is unknown or has changed;
-- your list of Mac apps, or for an iPhone or iPad app either of those two lists, could not be read completely, so it is not known whether you own it;
+- your lists of iPad, iPhone and Mac apps could not all be read completely, so it is not known whether you own it;
 - there is not enough disk space (6 GB must stay free). If the store gives no size, this may only show during the download.
 
 If a later step fails, the app stays in your account.
@@ -63,4 +63,4 @@ The launcher records the reason in the prefix's catalog (`blocked`) when it inst
 - **Darling itself.** Like any other Mac app, it may need something that Darling does not have yet.
 - **Blocked after all.** A Mac app whose executable is still encrypted, cannot be read, or has no code for this computer's processor is installed but not started.
 
-Only apps made for the Mac alone are listed as Mac apps. When an app exists for the iPad and the Mac, Apple's public search calls it an iPhone or iPad app, also in a search for Mac apps, and the launcher then gets that version.
+A Mac search lists apps made for the Mac, and the Mac versions of apps for iPad and Mac, without a size: the store gives only that of the iPad version. The licence is one, so an app you own for the iPad is owned for the Mac too. The sign used to find these Mac versions is not documented by Apple, and a wrong guess ends in an error after the app was added to your account.

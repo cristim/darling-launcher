@@ -60,14 +60,8 @@ void StoreAccountBar::refresh() {
                    : account->busy() ? "Checking the account…" : "The account has not been checked.";
     if (!account->message().isEmpty()) text += ' ' + account->message();
     else if (terminalAsked) text += " Sign in in the terminal that opens, then choose Check again.";
-    if (state == State::SignedIn && !account->busy() && !account->ownedListComplete()) {
-        const QStringList missing = account->incompleteLists();
-        // iPhone and iPad apps share a licence, so either of their lists stops both.
-        const bool mac = missing.contains("Mac"), ios = missing.size() > int(mac);
-        const QString list = mac && ios ? "" : mac ? "Mac " : "iPhone and iPad ";
-        const QString app = mac && ios ? "" : mac ? "Mac " : "iPhone or iPad ";
-        text += QString(" The list of your %1apps is incomplete, so no new %2app can be got. Choose Check again.").arg(list, app);
-    }
+    if (state == State::SignedIn && !account->busy() && !account->ownedListComplete())
+        text += " The list of your apps is incomplete, so nothing new can be got. Choose Check again.";
     line->setText(text);
     fetch->setVisible(state == State::ToolMissing);
     // Also after an unnamed error: ipatool prints Apple's own text, so a sign-in that ran out looks like one.

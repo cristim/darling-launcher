@@ -6,12 +6,6 @@ using IpaTool::Command;
 using IpaTool::Platform;
 constexpr int kMaxPages = 200;
 
-// The lists, by their index, that speak of the licence for an app: iPhone and iPad share it.
-QList<int> licenceLists(StoreSearch::Platform platform) {
-    using P = StoreSearch::Platform;
-    return platform == P::Mac ? QList<int>{int(P::Mac)} : QList<int>{int(P::IPad), int(P::IPhone)};
-}
-
 StoreOptions filled(StoreOptions options) {
     if (options.runner.tool.isEmpty()) options.runner.tool = IpaToolInstall::toolPath(options.dataRoot);
     if (!options.keyring) options.keyring = IpaTool::secretServiceCheck();
@@ -25,20 +19,9 @@ StoreAccount::StoreAccount(const StoreOptions &o, QObject *parent) : QObject(par
 }
 
 StoreAccount::Ownership StoreAccount::ownership(const StoreSearch::App &app) const {
-    bool whole = true;
-    for (const int i : licenceLists(app.platform)) {
-        if (owned[i].contains(app.id)) return Ownership::Owned;
-        whole = whole && complete[i];
-    }
-    return whole ? Ownership::NotOwned : Ownership::Unknown;
-}
-
-QStringList StoreAccount::incompleteLists() const {
-    const char *const names[kLists] = {"iPad", "Mac", "iPhone"};
-    QStringList missing;
-    for (int i = 0; i < kLists; ++i)
-        if (!complete[i]) missing << names[i];
-    return missing;
+    for (const QSet<qint64> &ids : owned)
+        if (ids.contains(app.id)) return Ownership::Owned;
+    return ownedListComplete() ? Ownership::NotOwned : Ownership::Unknown;
 }
 
 QString StoreAccount::whyNot(const StoreSearch::App &app) const {
@@ -121,8 +104,8 @@ void StoreAccount::hold(bool on) {
 }
 
 void StoreAccount::purchased(const StoreSearch::App &app) { owned[int(app.platform)].insert(app.id); }
-void StoreAccount::purchaseUnknown(const StoreSearch::App &app) {
-    for (const int i : licenceLists(app.platform)) complete[i] = false;
+void StoreAccount::purchaseUnknown() {
+    for (bool &read : complete) read = false;
 }
 
 void StoreAccount::failed(const IpaTool::Reply &reply) {

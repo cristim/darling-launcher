@@ -153,7 +153,8 @@
   have been tried, not the sign-in, a purchase, a download or the desktop keyring.
 - ipatool keeps session cookies in `~/.ipatool/cookies`, and its sign-out leaves them there.
 - iPhone and iPad apps are never started, and no Mac app from the App Store has been started yet; see docs/app-store.md.
-- An app for both iPad and Mac is only offered as an iPhone or iPad app, because Apple's public search names it so.
+- A Mac search finds the Mac version of an app for iPad and Mac by a device name in Apple's public reply. Apple does not
+  document that sign; a wrong guess ends in an error after the app was added to the account.
 - An unencrypted iOS executable inside a Mac package would not be recognized as one, and would be started.
 - `run_apps` runs do not explain exit code 173.
 - ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still

@@ -47,14 +47,15 @@ StoreSession::StoreSession(const StoreOptions &o, QObject *parent)
     connect(&runner, &IpaTool::Runner::finished, this, &StoreSession::answered);
     connect(&client, &StoreSearch::Client::finished, this, &StoreSession::looked);
     connect(&runner, &IpaTool::Runner::progress, this, [this](qint64 bytes) {
-        // With no size from the store: unpacking and copying still need about three times what has arrived, and four times
-        // for a Mac app, whose download the tool decrypts into a second file.
-        const bool mac = app.kind == StoreSearch::Kind::Mac;
-        if (const QString why = app.size ? QString() : noRoom(folder->path(), (mac ? 4 : 3) * bytes); !why.isEmpty()) {
+        // With no size from the store: unpacking and copying still need about three times what has arrived.
+        // A Mac app's bytes include the decrypted copy, so once as much again is enough; the importer checks what it unpacks.
+        const int times = app.kind == StoreSearch::Kind::Mac ? 1 : 3;
+        if (const QString why = app.size ? QString() : noRoom(folder->path(), times * bytes); !why.isEmpty()) {
             runner.cancel(); // the tool is dead when this returns, so the folder can go
             return end(why);
         }
         // The store's size of a Mac app is not that of what the tool writes, so only the bytes are told.
+        const bool mac = app.kind == StoreSearch::Kind::Mac;
         emit progress(bytes, mac ? 0 : app.size.value_or(0)); // last: a receiver may cancel, which removes the folder
     });
     removeBeside(options.prefix);
@@ -158,7 +159,7 @@ void StoreSession::end(const QString &error) {
     active = false;
     LauncherLog::write("store", QString("install ended at stage %1%2").arg(int(result.stage))
                                     .arg(result.cancelled ? ", cancelled" : error.isEmpty() ? "" : ", failed"));
-    if (result.stage == Stage::Purchase && !result.acquired) store.purchaseUnknown(app);
+    if (result.stage == Stage::Purchase && !result.acquired) store.purchaseUnknown();
     store.hold(false);
     emit finished(result); // last: a receiver may start again
 }

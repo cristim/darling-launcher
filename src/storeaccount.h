@@ -3,6 +3,7 @@
 #include "ipatoolinstall.h"
 #include "ipatoolrun.h"
 #include <QSet>
+#include <algorithm>
 
 // The App Store account as ipatool sees it, and the tool itself. No widgets.
 // Nothing about the account and no message of the tool goes into the log.
@@ -30,10 +31,9 @@ public:
     QString email() const { return address; } // shown, never logged
     QString message() const { return note; }  // why the account is not ready, or the last step failed
     QString tool() const { return options.runner.tool; }
-    bool ownedListComplete() const { return incompleteLists().isEmpty(); }
-    QStringList incompleteLists() const; // the platforms, by name, whose list of apps could not be read to its end
-    // From the list of the app's platform. An iPhone or iPad app is owned if either of those two lists has it, as the licence
-    // is one; it counts as not owned only when both were read to their end.
+    // Whether the iPad, Mac and iPhone lists were all read to their end.
+    bool ownedListComplete() const { return std::all_of(std::begin(complete), std::end(complete), [](bool read) { return read; }); }
+    // One ID is one licence: an app in any list is owned, and counts as not owned only when every list is complete.
     Ownership ownership(const StoreSearch::App &app) const;
     // Why this app cannot be installed; empty: it can, after a purchase when it is NotOwned.
     QString whyNot(const StoreSearch::App &app) const;
@@ -46,8 +46,8 @@ public:
     // For the install, which uses the tool too: held keeps the calls above away.
     void hold(bool on);
     void purchased(const StoreSearch::App &app);
-    // It may or may not have gone through: nothing under the same licence counts as not owned until check().
-    void purchaseUnknown(const StoreSearch::App &app);
+    // It may or may not have gone through: no app counts as not owned until check().
+    void purchaseUnknown();
     void failed(const IpaTool::Reply &reply); // what a failed call says about the account
 
 signals:
