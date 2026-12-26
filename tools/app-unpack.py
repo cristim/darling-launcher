@@ -22,6 +22,10 @@ MAX_PATH_PARTS = 8_000_000  # parts of all paths together: bounds the time and m
 MAX_NAME, MAX_PART = 1024, 255  # bytes of an entry name and of one part of it
 MAX_TOC = 4 << 20  # table of contents of a .pkg, unpacked
 XZ_MEMORY = 256 << 20
+MAX_INFO = 1 << 20  # PackageInfo of a .pkg
+MAX_HOPS = 40  # links followed while resolving one link
+MAX_STEPS = 5_000_000  # path parts walked while resolving all links of a package
+MAX_TARGETS = 16 << 20  # bytes of all link targets, which are kept until the end
 CHUNK = 1 << 20
 FILE = object()  # a leaf of the tree of names
 
@@ -31,7 +35,19 @@ class Refused(Exception):
 
 
 class Folder(dict):
-    listed = False  # has an entry of its own
+    __slots__ = ("parent", "name", "listed")  # listed: has an entry of its own
+
+    def __init__(self, parent=None, name=""):
+        super().__init__()
+        self.parent, self.name, self.listed = parent, name, False
+
+    def parts(self):
+        """The path from the root, so that nothing has to keep it."""
+        folder, parts = self, []
+        while folder.parent is not None:
+            parts.append(folder.name)
+            folder = folder.parent
+        return parts[::-1]
 
 
 def check(parts):
@@ -49,11 +65,11 @@ class Names:
         self.root, self.left, self.parts_left = Folder(), max_entries, max_parts
 
     def add(self, parts, leaf):
-        """leaf is None for a folder's own entry, else what the name stands for."""
+        """leaf is None for a folder's own entry, else what the name stands for. Returns the folder it is in."""
         self.parts_left -= len(parts)
         if self.parts_left < 0:
             raise Refused("The package has too many deeply nested names.")
-        folder = self.root
+        folder = above = self.root
         for end, part in enumerate(parts, 1):
             last = end == len(parts)
             key = unicodedata.normalize("NFD", part).casefold()
@@ -63,7 +79,7 @@ class Names:
                     raise Refused("The package has too many entries.")
                 if key == part:
                     key = part  # one string, not two
-                folder[key] = (part, leaf if last and leaf is not None else Folder())
+                folder[key] = (part, leaf if last and leaf is not None else Folder(folder, part))
                 node = folder[key][1]
             else:
                 spelled, node = folder[key]
@@ -71,7 +87,8 @@ class Names:
                     raise Refused("The package has duplicate entry names.")
             if last and leaf is None:
                 node.listed = True
-            folder = node
+            above, folder = folder, node
+        return above
 
 
 def make_folders(destination, parts):
@@ -337,7 +354,178 @@ def payload(chunks, memory=XZ_MEMORY):
         raise Refused("The .pkg uses an unknown compression.")
 
 
-UNPACK = {"ipa": unpack_ipa}
+# .pkg: PackageInfo and the cpio archive in odc format
+
+
+class Link:
+    def __init__(self, target):
+        self.target = target
+
+
+def location(chunks, max_info):
+    """The folder a component is installed in, as path parts."""
+    data = bytearray()
+    for chunk in chunks:
+        data += chunk
+        if len(data) > max_info:
+            raise Refused("The .pkg has a PackageInfo that is too large.")
+    info = parse_xml(bytes(data))
+    where = info.get("install-location", "/")
+    if info.tag != "pkg-info" or not where.startswith("/"):
+        raise Refused("The .pkg has a PackageInfo without a usable install-location.")
+    return [part for part in where.split("/") if part]  # checked with every path it is joined to
+
+
+def cpio(stream):
+    """(name, mode, size) of each entry. The size bytes must be taken from the stream before the next one."""
+    while True:
+        header = stream.exactly(76)
+        if not re.fullmatch(rb"070707[0-7]{70}", header):
+            raise Refused("The .pkg uses an unknown archive format.")
+        mode, length, size = (int(header[a:b], 8) for a, b in ((18, 24), (59, 65), (65, 76)))
+        raw = stream.exactly(length)
+        try:
+            name = raw.removesuffix(b"\0").decode()
+        except UnicodeDecodeError:
+            raise Refused("The .pkg has an entry name that is not UTF-8.") from None
+        if not raw.endswith(b"\0"):
+            raise Refused("The .pkg is damaged: an entry name does not end.")
+        if name == "TRAILER!!!":
+            return
+        yield name, mode, size
+
+
+def resolves(folder, target, steps):
+    """The target of a link in folder, spelled as the names it leads through are, or None if it leads to nothing. A way
+    out of the app, or round in a loop, is refused. steps is the one-item budget that all links of a package share."""
+    own, pending, hops = target.split("/"), [], 0
+
+    def follow(parts, places):
+        steps[0] -= len(parts)  # charged when queued, so that splitting is paid for too
+        if steps[0] < 0:
+            raise Refused("The .pkg has links that take too long to resolve.")
+        pending.extend(reversed(list(zip(parts, places))))
+
+    follow(own, range(len(own)))
+    while pending:
+        part, place = pending.pop()
+        if part in ("", "."):
+            continue
+        if part == "..":
+            if folder.parent.parent is None:  # the top of the app
+                raise Refused("The .pkg has a link that leaves the app.")
+            folder = folder.parent
+            continue
+        wanted = unicodedata.normalize("NFD", part)
+        spelled, node = folder.get(wanted.casefold(), (None, None))
+        if spelled is None or unicodedata.normalize("NFD", spelled) != wanted:  # NFC and NFD match, case does not
+            return None
+        if place is not None:
+            own[place] = spelled
+        if isinstance(node, Link):
+            hops += 1
+            if hops > MAX_HOPS:
+                raise Refused("The .pkg has links that go round in a loop.")
+            parts = node.target.split("/")
+            follow(parts, [None] * len(parts))
+        elif isinstance(node, Folder):
+            folder = node
+        elif pending:
+            return None
+    return "/".join(own)
+
+
+def walk(path, destination=None, app=None, max_entries=MAX_ENTRIES, max_bytes=MAX_BYTES, max_info=MAX_INFO,
+         max_toc=MAX_TOC, memory=XZ_MEMORY, max_parts=MAX_PATH_PARTS, max_steps=MAX_STEPS, max_targets=MAX_TARGETS):
+    """Reads every payload and vets each entry; writes them below destination/Payload if one is given.
+    Returns (app folder name, total bytes, number of links that point to nothing)."""
+    names, apps, links, total, count = Names(max_entries, max_parts), {app} - {None}, [], 0, 0
+    targets = 0
+    out = destination and make_folders(destination, ["Payload"])
+    with open(path, "rb") as source:
+        files = xar_files(source, max_toc, max_entries)
+        for where in components(files):
+            base = location(content(source, files[where + ("PackageInfo",)]), max_info)
+            stream = Stream(payload(content(source, files[where + ("Payload",)]), memory))
+            for name, mode, size in cpio(stream):
+                total, count = total + size, count + 1
+                if count > max_entries:
+                    raise Refused("The .pkg has too many entries.")
+                if total > max_bytes:
+                    raise Refused("The .pkg unpacks to more than is allowed.")
+                kind = stat.S_IFMT(mode)
+                if kind == stat.S_IFDIR:
+                    name = name.removesuffix("/")
+                parts = [] if name == "." else name.removeprefix("./").split("/")
+                full = base + parts
+                icon = kind == stat.S_IFREG and full[-1:] == ["Icon\r"]  # macOS: a folder's own icon
+                check(full[:-1] if icon else full)
+                if kind not in (stat.S_IFDIR, stat.S_IFREG, stat.S_IFLNK):
+                    raise Refused("The .pkg holds a device or another special file.")
+                data = stream.pieces(size)
+                if icon or (kind == stat.S_IFREG and full and full[-1].startswith("._")):  # and AppleDouble
+                    pass
+                elif len(full) < 2 and kind == stat.S_IFDIR and full in ([], ["Applications"]):
+                    pass
+                elif (len(full) < 2 or full[0] != "Applications" or not full[1].endswith(".app")
+                      or (len(full) == 2 and kind != stat.S_IFDIR)):
+                    raise Refused("The .pkg holds files outside an app in /Applications.")
+                else:
+                    apps.add(full[1])
+                    if len(apps) > 1:
+                        raise Refused("The .pkg must hold exactly one app.")
+                    inside = full[1:]
+                    if kind == stat.S_IFDIR:
+                        names.add(inside, None)
+                        if out:
+                            make_folders(out, inside)
+                    elif kind == stat.S_IFREG:
+                        names.add(inside, FILE)
+                        if out:
+                            with open(os.path.join(make_folders(out, inside[:-1]), inside[-1]), "xb") as target:
+                                for chunk in data:
+                                    target.write(chunk)
+                                os.fchmod(target.fileno(), 0o755 if mode & 0o111 else 0o644)
+                    else:
+                        targets += size
+                        if size > MAX_NAME:
+                            raise Refused("The .pkg has a link that is too long.")
+                        if targets > max_targets:
+                            raise Refused("The .pkg has too many links.")
+                        to = b"".join(data).decode()
+                        if not to or to.startswith("/") or any(unicodedata.category(c) == "Cc" for c in to):
+                            raise Refused("The .pkg has a link that leaves the app.")
+                        link = Link(to)
+                        links.append((names.add(inside, link), inside[-1], link))
+                for _ in data:  # what was not written
+                    pass
+    if len(apps) != 1:
+        raise Refused("The .pkg must hold exactly one app.")
+    # Only now is every name known. Making the links after all files is a second barrier against writing through one:
+    # the first is that Names refuses anything below a link.
+    steps = [max_steps]
+    found = [resolves(folder, link.target, steps) for folder, _, link in links]
+    if out:
+        for (folder, name, _), target in zip(links, found):
+            place = make_folders(out, folder.parts())
+            if target is not None:
+                os.symlink(target, os.path.join(place, name))
+    return apps.pop(), total, found.count(None)
+
+
+def unpack_pkg(source, destination):
+    app, total, dropped = walk(source)
+    if not wait_for_go(total, app):
+        return False
+    # The same rules again, held to what was announced.
+    if walk(source, destination, app, max_bytes=total)[1] != total:
+        raise Refused("The .pkg changed while it was read.")
+    if dropped:
+        print(f"Left out {dropped} link(s) that point to nothing.", file=sys.stderr)
+    return True
+
+
+UNPACK = {"ipa": unpack_ipa, "pkg": unpack_pkg}
 
 
 def main(kind, source, destination):
@@ -347,7 +535,8 @@ def main(kind, source, destination):
         message = str(error)
     except OSError as error:
         message = f"Cannot unpack the .{kind}: {error.strerror or 'it is damaged'}."
-    except (zipfile.BadZipFile, zlib.error, expat.ExpatError, EOFError, NotImplementedError, RuntimeError, ValueError):
+    except (zipfile.BadZipFile, zlib.error, expat.ExpatError, EOFError, NotImplementedError, RuntimeError, ValueError,
+            LookupError, MemoryError):
         message = f"The .{kind} is damaged or cannot be unpacked."
     print(message, file=sys.stderr)
     return 1

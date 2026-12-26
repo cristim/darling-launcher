@@ -267,5 +267,192 @@ class XarTest(unittest.TestCase):
             self.assertEqual((sum(pieces), max(pieces)), (len(data), unpack.CHUNK))
 
 
+def cpio(*entries, trailer=True):
+    """An odc archive of (name, data) or (name, data, mode); str data is a link, None a folder."""
+    out = b""
+    for name, data, *mode in [*entries, ("TRAILER!!!", b"", 0)] if trailer else entries:
+        kind = stat.S_IFDIR | 0o755 if data is None else stat.S_IFLNK | 0o755 if isinstance(data, str) else 0o100644
+        data = b"" if data is None else data.encode() if isinstance(data, str) else data
+        name = (name if isinstance(name, bytes) else name.encode()) + b"\0"
+        fields = (0, 7, mode[0] if mode else kind, 0, 0, 2, 0)  # one inode and two links for all
+        out += b"070707" + b"".join(b"%06o" % n for n in fields) + b"%011o%06o%011o" % (0, len(name), len(data))
+        out += name + data
+    return out
+
+
+def info(where):
+    return f'<pkg-info install-location="{where}"/>'.encode() if where else b"<pkg-info/>"
+
+
+def package(*entries, where="/Applications", load=None, **extra):
+    archive = cpio(("./A.app/x", b"data"), *entries) if load is None else load
+    return xar({"PackageInfo": info(where), "Payload": gzip.compress(archive), **extra})
+
+
+class PkgTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path, self.out = Path(folder.name, "a.pkg"), Path(folder.name, "out")
+        self.out.mkdir()
+
+    def unpacked(self, data):
+        self.path.write_bytes(data)
+        result = unpack.walk(self.path, str(self.out))
+        found = {}
+        for item in sorted(self.out.rglob("*")):
+            top = self.out / "Payload"
+            name, mode = str(item.relative_to(top)), item.lstat()
+            found[name] = (os.readlink(item) if item.is_symlink() else None if item.is_dir()
+                           else (item.read_bytes(), stat.S_IMODE(mode.st_mode)))
+        del found["."]
+        return result, found
+
+    def refused(self, fragment, *entries, **options):
+        limits = {key: options.pop(key) for key in list(options) if key.startswith("max_")}
+        self.path.write_bytes(package(*entries, **options))
+        with self.subTest(fragment=fragment, entries=entries), self.assertRaisesRegex(unpack.Refused, fragment):
+            unpack.walk(self.path, **limits)
+
+    def test_a_component_with_links_and_dropped_files(self):
+        previous = os.umask(0)
+        self.addCleanup(os.umask, previous)
+        framework = "./A.app/F.framework/"
+        result, found = self.unpacked(package(
+            (".", None), ("./A.app", None), ("./A.app/run", b"go", stat.S_IFREG | 0o7777), ("./A.app/same", b"go"),
+            ("./A.app/._x", b"apple"), ("./._A.app", b"double"), (framework + "F", "Versions/Current/F"),
+            (framework + "Versions/Current", "A"), (framework + "Versions/A/F", b"lib"), ("./A.app/gone", "nowhere"),
+            ("./A.app/past", "x/y"), ("./A.app/slash", "x/"), ("./A.app/case", "X"), ("./A.app/via", "gone"),
+            ("./A.app/l/only", "../gone"), ("./A.app/top", "."), Scripts=b"not even gzip", Bom=b"b"))
+        self.assertEqual(result, ("A.app", 4 + 2 + 2 + 5 + 6 + 18 + 1 + 3 + 7 + 3 + 2 + 1 + 4 + 7 + 1, 6))
+        data = (b"data", 0o644)
+        self.assertEqual(found, {
+            "A.app": None, "A.app/x": data, "A.app/run": (b"go", 0o755), "A.app/same": (b"go", 0o644),
+            "A.app/F.framework": None, "A.app/F.framework/F": "Versions/Current/F", "A.app/F.framework/Versions": None,
+            "A.app/F.framework/Versions/Current": "A", "A.app/F.framework/Versions/A": None,
+            "A.app/F.framework/Versions/A/F": (b"lib", 0o644), "A.app/l": None, "A.app/top": "."})
+
+    def test_a_product_archive_of_the_inside_of_an_app(self):
+        inner = cpio((".", None), ("./Contents/x", b"data"), ("./Contents/y", "x"))
+        data = xar({"Distribution": b"<never read", "A.pkg/PackageInfo": info("/Applications/A.app/"),
+                    "A.pkg/Payload": pbzx(inner + bytes(512), raw=(0,)), "B.pkg/PackageInfo": b"not xml"},
+                   gzipped=("A.pkg/PackageInfo", "A.pkg/Payload"))
+        result, found = self.unpacked(data)
+        self.assertEqual(result, ("A.app", 5, 0))
+        self.assertEqual(found["A.app/Contents/y"], "x")
+
+    def test_what_is_refused(self):
+        for name in ("./A.app/../x", "/A.app/x", "./A.app//x", "./A.app/a\nb", "./A.app/a\\b", "./A.app/._/../x"):
+            self.refused("unsafe entry name", (name, b""))
+        self.refused("unsafe entry name", where="/Applications/../Applications")
+        for where in ("Applications", "Applications/A.app"):
+            self.refused("usable install-location", where=where)
+        self.refused("usable install-location", load=cpio(), PackageInfo=b"<other/>")
+        self.refused("document type", PackageInfo=b'<!DOCTYPE pkg-info><pkg-info/>')
+        self.refused("damaged|not", load=b"", where="/Applications")
+        for where, name in (("", "./A.app/x"), ("/Library", "./A.app/x"), ("/Applications", "./x"),
+                            ("/Applications", "./A/x"), ("/applications", "./A.app/x"), ("/", "./Library")):
+            self.refused("outside an app", where=where, load=cpio((name, b"")))
+        self.refused("outside an app", where="/", load=cpio(("./Applications", b"")))
+        self.refused("outside an app", where="/", load=cpio(("./Library", None)))
+        self.refused("outside an app", ("./B.app", b"file"))
+        self.refused("outside an app", ("./B.app", "A.app"))
+        self.refused("outside an app", ("./Other", None))
+        self.refused("exactly one app", ("./B.app/x", b""))
+        self.refused("exactly one app", load=cpio((".", None)))
+        for kind in (stat.S_IFCHR, stat.S_IFBLK, stat.S_IFIFO, stat.S_IFSOCK):
+            self.refused("special file", ("./A.app/dev", b"", kind | 0o644))
+        for first, second in ((("x", b""), ("X", b"")), (("d", "x"), ("d/y", b"")), (("d/y", b""), ("d", "x")),
+                              (("x", b""), ("x", b""))):
+            self.refused("duplicate", *[("./A.app/" + name, data) for name, data in (first, second)])
+        self.refused("unknown archive format", load=b"070701" + cpio()[6:])
+        self.refused("unknown archive format", load=cpio().replace(b"000000", b" 00000", 1))
+        self.refused("payload is cut off", load=cpio(("./A.app/x", b"data"), trailer=False))
+        self.refused("not UTF-8", (b"./A.app/\xff", b""))
+        self.refused("does not end", load=cpio((".", None)).replace(b".\0", b".."))
+        self.refused("too long", ("./A.app/" + "a" * 2000, b""))
+        self.refused("too long", ("./A.app/" + "a" * 256, b""))
+
+    def test_links_stay_inside(self):
+        for target in ("/etc", "", "a\nb", "..", "../x", "d/../..", "../A.app/x", "up/../x"):
+            self.refused("leaves the app", ("./A.app/l", target), ("./A.app/up", "d/.."), ("./A.app/d", None))
+        # Out through a link to a folder: ".." is taken from where that link leads.
+        self.refused("leaves the app", ("./A.app/d/top", ".."), ("./A.app/l", "d/top/.."))
+        self.refused("round in a loop", ("./A.app/l", "l"))
+        self.refused("round in a loop", ("./A.app/l", "m"), ("./A.app/m", "l/x"))
+        doubling = [(f"./A.app/{n}", f"{n - 1}/{n - 1}") for n in range(1, 60)]
+        self.refused("round in a loop", ("./A.app/0", "."), *doubling)
+        chain = [(f"./A.app/{n}", str(n - 1)) for n in range(1, unpack.MAX_HOPS + 1)]
+        self.path.write_bytes(package(("./A.app/0", "x"), *chain))
+        self.assertEqual(unpack.walk(self.path)[2], 0)
+        self.refused("round in a loop", ("./A.app/0", "x"), *chain, ("./A.app/last", str(unpack.MAX_HOPS)))
+        self.refused("link that is too long", ("./A.app/l", "a" * 1025))
+
+    def test_links_are_followed_across_unicode_forms(self):
+        _, found = self.unpacked(package(("./A.app/e\u0301/\u00e9", b""), ("./A.app/l", "\u00e9/e\u0301"),
+                                         ("./A.app/m", "l"), ("./A.app/n", "E\u0301")))
+        self.assertEqual((found["A.app/l"], found["A.app/m"]), ("e\u0301/\u00e9", "l"))
+        self.assertNotIn("A.app/n", found)
+
+    def test_folder_slashes_and_icon_files(self):
+        _, found = self.unpacked(package(("./", None), ("./A.app/", None), ("./A.app/Icon\r", b"i"),
+                                         ("./A.app/d/Icon\r", b"")))
+        self.assertEqual(sorted(found), ["A.app", "A.app/x"])
+        for name, data in (("./A.app/d//", None), ("./A.app/f/", b""), ("./A.app/Icon\rx", b""),
+                           ("./A.app/y\r", b""), ("./A.app/Icon\r", None), ("./A.app/Icon\r", "x"),
+                           ("./A.app/Icon\r/y", b"")):
+            self.refused("unsafe entry name", (name, data))
+
+    def test_every_limit(self):
+        self.refused("too many entries", ("./A.app/y", b""), max_entries=1)
+        self.refused("too many entries", ("./A.app/a/b/c/d", b""), max_entries=4)
+        self.refused("too many entries", *[("./A.app/._y", b"")] * 9, max_entries=9)
+        self.refused("more than is allowed", ("./A.app/._y", b"apple"), max_bytes=8)
+        self.refused("PackageInfo that is too large", PackageInfo=info("/Applications") + bytes(2000), max_info=1000)
+        self.refused("table of contents", max_toc=100)
+        self.refused("deeply nested", ("./A.app/a/b", b""), max_parts=4)
+        links = (("./A.app/l", "x"), ("./A.app/m", "l"))
+        self.refused("too long to resolve", *links, max_steps=2)  # one budget: each link alone needs at most 2
+        self.refused("too many links", *links, max_targets=1)
+
+    def run_script(self, data, answer="go\n", then=None):
+        self.path.write_bytes(data)
+        with subprocess.Popen([sys.executable, "-I", "-X", "utf8", str(SCRIPT), "pkg", str(self.path), str(self.out)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as run:
+            first = run.stdout.readline()
+            if then:
+                self.path.write_bytes(then)
+            _, errors = run.communicate(answer, timeout=30)
+        return run.returncode, first, errors
+
+    def test_the_script(self):
+        data = package(("./A.app/l", "gone"))
+        self.assertEqual(self.run_script(data, "no\n")[:2], (1, "8 A.app\n"))
+        self.assertEqual(os.listdir(self.out), [])
+        code, first, errors = self.run_script(data)
+        self.assertEqual((code, first, errors), (0, "8 A.app\n", "Left out 1 link(s) that point to nothing.\n"))
+        self.assertEqual(os.listdir(self.out / "Payload/A.app"), ["x"])
+        code, _, errors = self.run_script(xar({"Payload": b""}))
+        self.assertEqual((code, errors), (1, "The .pkg has a Payload without its PackageInfo.\n"))
+
+    def test_an_unknown_encoding_is_refused_plainly(self):
+        info = b'<?xml version="1.0" encoding="nope"?><pkg-info/>'
+        code, _, errors = self.run_script(package(PackageInfo=info))
+        self.assertEqual((code, errors), (1, "The .pkg is damaged or cannot be unpacked.\n"))
+
+    def test_the_second_pass_holds_to_the_first(self):
+        for fragment, load in (("more than is allowed", cpio(("./A.app/x", b"data" * 9))),
+                               ("changed while", cpio(("./A.app/x", b""))),
+                               ("exactly one app", cpio(("./B.app/x", b"data"))),
+                               ("outside an app", cpio(("./x", b"data")))):
+            with self.subTest(fragment=fragment):
+                self.out = self.path.with_name(fragment)
+                self.out.mkdir()
+                code, _, errors = self.run_script(package(), then=package(load=load))
+                self.assertEqual(code, 1)
+                self.assertIn(fragment, errors)
+                self.assertFalse((self.out / "Payload/B.app").exists())
+
+
 if __name__ == "__main__":
     unittest.main()
