@@ -26,10 +26,12 @@ public:
     ~Importer() override;
     void start();
     void cancel() { cancelled = true; }
+    QString blocked() const { return reason; } // after finished(""): why the app is never started; empty: it may be
 signals:
     void finished(const QString &error); // empty: installed
 private:
     Options options;
+    QString reason; // written by the worker before finished()
     std::atomic_bool cancelled{false};
     QFutureWatcher<QString> watcher;
 };

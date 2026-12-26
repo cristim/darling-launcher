@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "core.h"
 #include "store_fixture.h"
 #include "storesession.h"
+#include <QJsonArray>
+#include <QJsonObject>
 #include <fcntl.h>
 #include <sys/stat.h>
 
@@ -38,6 +41,38 @@ private slots:
         QVERIFY(QFileInfo::exists(s.prefix + "/Applications/A.app/A"));
         QCOMPARE(s.downloads(), QStringList());
     }
+    void getsAMacApp_data() {
+        QTest::addColumn<int>("cryptid"); QTest::addColumn<QString>("says");
+        QTest::newRow("can be started") << 0 << "Double-click it among the imported apps to start it";
+        QTest::newRow("recorded as blocked") << 1 << "cannot be started: It is protected by FairPlay";
+    }
+    void getsAMacApp() {
+        QFETCH(int, cryptid); QFETCH(QString, says);
+        Session s;
+        s.kind = "mac-software";
+        const QString contents = s.dir.filePath("mac/A.app/Contents");
+        QVERIFY(put(contents + "/Info.plist", "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key>"
+                                              "<string>A</string></dict></plist>"));
+        QVERIFY(put(contents + "/MacOS/A", image(cryptid, 0x01000007))); // x86_64 runs on both hosts
+        QVERIFY(makePkg(s.dir.filePath("mac"), s.tool + ".pkg"));
+        s.on("download", "cp \"$0.pkg\" \"$folder/a.pkg\"; sleep 1; echo \"{\\\"output\\\":\\\"$folder/a.pkg\\\",\\\"success\\\":true}\"");
+        s.open(s.options());
+        auto mac = s.app();
+        mac.kind = StoreSearch::Kind::Mac;
+        mac.platform = StoreSearch::Platform::Mac;
+        QList<qint64> totals;
+        connect(s.session.get(), &StoreSession::progress, this, [&](qint64, qint64 total) { totals << total; });
+        const auto result = s.get(mac);
+        QVERIFY2(result.stage == Stage::Done && result.acquired, qPrintable(result.error));
+        QVERIFY2(result.text().contains(says), qPrintable(result.text()));
+        const auto record = LauncherCore::loadCatalog(s.prefix).value("apps").toArray().first().toObject();
+        QCOMPARE(record.value("bundle").toString(), QString("Applications/A.app"));
+        QCOMPARE(record.contains("blocked"), cryptid != 0);
+        QVERIFY(s.calls().contains("\npurchase -b a.b --platform macos"));
+        QVERIFY(s.calls().contains("--platform macos -o "));
+        QVERIFY(!totals.isEmpty());
+        QCOMPARE(totals.count(0), totals.size());
+    }
     void anOwnedAppIsOnlyDownloaded() {
         Session s;
         s.on("list-purchases", page("{\"id\":1,\"bundleID\":\"a.b\"}", 1));
@@ -50,7 +85,7 @@ private slots:
     }
     void nothingIsBought_data() {
         QTest::addColumn<QString>("how");
-        for (const char *how : {"paid", "no price", "list fails", "price changed", "price gone", "mac", "lookup says mac", "no room"})
+        for (const char *how : {"paid", "no price", "list fails", "price changed", "price gone", "lookup says mac", "lookup says iPad", "no room", "no room for a Mac app"})
             QTest::newRow(how) << QString(how);
     }
     void nothingIsBought() {
@@ -59,17 +94,21 @@ private slots:
         auto app = s.app();
         if (how == "paid") app.price = 1;
         if (how == "no price") app.price.reset();
-        if (how == "mac") app.kind = StoreSearch::Kind::Mac, app.platform = StoreSearch::Platform::Mac;
+        if (how == "lookup says iPad" || how == "no room for a Mac app")
+            app.kind = StoreSearch::Kind::Mac, app.platform = StoreSearch::Platform::Mac;
+        if (how == "no room for a Mac app") s.kind = "mac-software";
         if (how == "price changed") s.price = "0.99";
         if (how == "price gone") s.price = "null";
         if (how == "lookup says mac") s.kind = "mac-software"; // the search had said iPad
         if (how == "list fails") s.on("list-purchases", "exit 1");
         auto options = s.options();
-        if (how == "no room") options.diskCheck = [](const QString &, qint64 needed) { return needed == 4000 ? "no room" : QString(); };
+        const qint64 full = how == "no room" ? 4000 : 5000;
+        if (how.startsWith("no room")) options.diskCheck = [full](const QString &, qint64 needed) { return needed == full ? "no room" : QString(); };
         s.open(options);
         const auto result = s.get(app);
         QVERIFY(result.stage == Stage::Lookup && !result.error.isEmpty());
-        QCOMPARE(s.requests, how.startsWith("price") || how == "no room" || how == "lookup says mac" ? 1 : 0); // else refused before anything starts
+        // else refused before anything starts
+        QCOMPARE(s.requests, how.startsWith("price") || how.startsWith("no room") || how.startsWith("lookup") ? 1 : 0);
         QVERIFY(!s.calls().contains("\npurchase") && !s.calls().contains("\ndownload"));
     }
     void failureOrCancelAtEachStage_data() {

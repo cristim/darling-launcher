@@ -17,6 +17,8 @@ namespace {
 using Ownership = StoreAccount::Ownership;
 const char *const kCannotStart = "It can be installed but not started: Darling cannot run iPhone and iPad apps yet, and App Store "
                                  "apps are normally protected by FairPlay, which the launcher does not remove.";
+const char *const kMacMayNotStart = "ipatool decrypts the app's package. No App Store receipt comes with it. The app may not start in "
+                                    "Darling, and apps that check for a receipt quit.";
 
 QString priceText(const StoreSearch::App &app) {
     if (!app.price) return "Unknown";
@@ -131,10 +133,10 @@ void AppStoreDialog::refresh() {
     for (int row = 0; row < results.size() && row < table->topLevelItemCount(); ++row) {
         const StoreSearch::App &app = results[row];
         const Ownership owner = account->ownership(app);
-        QString text = app.kind == StoreSearch::Kind::Mac ? QString("Mac app")
-                       : signedIn && owner == Ownership::Owned ? QString("Owned")
+        QString text = signedIn && owner == Ownership::Owned ? QString("Owned")
                        : !app.price ? QString("Price unknown") : app.isFree() ? QString("Free") : QString("Paid");
-        if (signedIn && owner == Ownership::Unknown && app.kind != StoreSearch::Kind::Mac) text += ", ownership unknown";
+        if (signedIn && owner == Ownership::Unknown) text += ", ownership unknown";
+        if (app.kind == StoreSearch::Kind::Mac) text = "Mac app, " + text.toLower();
         table->topLevelItem(row)->setText(4, text);
     }
     const StoreSearch::App *app = selected();
@@ -169,7 +171,8 @@ void AppStoreDialog::confirmInstall() {
     const QString text = get ? "Get “" + name + "” (" + priceText(app) + ")?\n\nThis adds the app to your Apple account, accepts "
                                "any new App Store terms, and declares the age check done."
                              : "Install “" + name + "”?";
-    storeQuestion(this, "storeConfirm", get ? "Get and install" : "Install", text + "\n\n" + kCannotStart, [this, app, get] { start(app, get); });
+    const char *const warning = app.kind == StoreSearch::Kind::Mac ? kMacMayNotStart : kCannotStart;
+    storeQuestion(this, "storeConfirm", get ? "Get and install" : "Install", text + "\n\n" + warning, [this, app, get] { start(app, get); });
 }
 
 void AppStoreDialog::start(const StoreSearch::App &app, bool acquire) {

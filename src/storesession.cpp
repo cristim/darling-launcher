@@ -16,7 +16,7 @@ QString besidePrefix(const QString &prefix) {
     return path.isEmpty() || path == "/" || !QFileInfo(path).isDir() ? QString() : QFileInfo(path).path();
 }
 
-// What a launcher that died left behind: an .ipa holds the e-mail of the account. A folder younger than 24 hours
+// What a launcher that died left behind: a downloaded package holds the e-mail of the account. A folder younger than 24 hours
 // stays, as it may belong to a launcher that is running.
 void removeBeside(const QString &prefix) {
     const QString parent = besidePrefix(prefix);
@@ -26,7 +26,10 @@ void removeBeside(const QString &prefix) {
 }
 
 QString StoreSession::Result::text() const {
-    if (stage == Stage::Done) return "Installed. It cannot be started: double-click it among the imported apps to see why.";
+    if (stage == Stage::Done) // only a Mac app is installed without a block
+        return blocked.isEmpty() ? "Installed. Double-click it among the imported apps to start it. It may not start in Darling, and "
+                                   "apps that check for an App Store receipt quit."
+                                 : "Installed, but it cannot be started: " + blocked;
     const QString during = stage == Stage::Lookup ? "looking up the app" : stage == Stage::Purchase ? "getting the app"
                            : stage == Stage::Download ? "downloading" : "installing";
     QString text = cancelled ? "Cancelled while " + during + "." : "Failed while " + during + ": " + error;
@@ -44,12 +47,15 @@ StoreSession::StoreSession(const StoreOptions &o, QObject *parent)
     connect(&runner, &IpaTool::Runner::finished, this, &StoreSession::answered);
     connect(&client, &StoreSearch::Client::finished, this, &StoreSession::looked);
     connect(&runner, &IpaTool::Runner::progress, this, [this](qint64 bytes) {
-        // With no size from the store: unpacking and copying still need about three times what has arrived.
-        if (const QString why = app.size ? QString() : noRoom(folder->path(), 3 * bytes); !why.isEmpty()) {
+        // With no size from the store: unpacking and copying still need about three times what has arrived, and four times
+        // for a Mac app, whose download the tool decrypts into a second file.
+        const bool mac = app.kind == StoreSearch::Kind::Mac;
+        if (const QString why = app.size ? QString() : noRoom(folder->path(), (mac ? 4 : 3) * bytes); !why.isEmpty()) {
             runner.cancel(); // the tool is dead when this returns, so the folder can go
             return end(why);
         }
-        emit progress(bytes, app.size.value_or(0)); // last: a receiver may cancel, which removes the folder
+        // The store's size of a Mac app is not that of what the tool writes, so only the bytes are told.
+        emit progress(bytes, mac ? 0 : app.size.value_or(0)); // last: a receiver may cancel, which removes the folder
     });
     removeBeside(options.prefix);
 }
@@ -91,7 +97,7 @@ bool StoreSession::install(const StoreSearch::App &wanted, const QString &countr
 void StoreSession::looked(const QList<StoreSearch::App> &apps, const QString &error) {
     if (!error.isEmpty()) return end(error);
     const auto found = std::find_if(apps.begin(), apps.end(), [this](const StoreSearch::App &other) {
-        return other.id == app.id && other.bundleId == app.bundleId && other.kind == StoreSearch::Kind::Ios;
+        return other.id == app.id && other.bundleId == app.bundleId && other.kind == app.kind && other.platform == app.platform;
     });
     if (found == apps.end()) return end("The store does not offer this app any more. Check the store country.");
     app = *found;
@@ -100,8 +106,9 @@ void StoreSession::looked(const QList<StoreSearch::App> &apps, const QString &er
     QString why;
     if (buy && !Command::purchase(app, false, &purchase, &why))
         return end("The price changed since the search, so nothing was bought. " + why);
-    // Before the purchase: about four copies of the app exist at the worst moment.
-    if (why = noRoom(besidePrefix(options.prefix), 4 * app.size.value_or(0)); !why.isEmpty()) return end(why);
+    // Before the purchase: about four copies of the app exist at the worst moment, five of a Mac app.
+    const int copies = app.kind == StoreSearch::Kind::Mac ? 5 : 4;
+    if (why = noRoom(besidePrefix(options.prefix), copies * app.size.value_or(0)); !why.isEmpty()) return end(why);
     if (!buy) return download();
     result.stage = Stage::Purchase;
     IpaTool::Reply failure;
@@ -132,12 +139,13 @@ void StoreSession::download() {
     emit stageChanged();
 }
 
-void StoreSession::import(const QString &ipa) {
+void StoreSession::import(const QString &package) {
     result.stage = Stage::Import;
-    importer = new IpaImport::Importer({ipa, options.prefix, options.runtimeTree, options.diskCheck, options.unpacked}, this);
+    importer = new IpaImport::Importer({package, options.prefix, options.runtimeTree, options.diskCheck, options.unpacked, app.kind},
+                                       this);
     connect(importer, &IpaImport::Importer::finished, this, [this](const QString &error) {
+        if (error.isEmpty()) result = {Stage::Done, {}, false, result.acquired, importer->blocked()}; // too late to cancel
         std::exchange(importer, nullptr)->deleteLater();
-        if (error.isEmpty()) result = {Stage::Done, {}, false, result.acquired}; // too late to cancel
         end(error);
     });
     importer->start();

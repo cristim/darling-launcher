@@ -46,13 +46,18 @@ private slots:
         StoreSearch::App onlyKind = app(), onlyPlatform = app();
         onlyKind.kind = StoreSearch::Kind::Mac;
         onlyPlatform.platform = Platform::Mac;
-        for (const StoreSearch::App &which : {mac, onlyKind, onlyPlatform}) {
+        for (const StoreSearch::App &which : {onlyKind, onlyPlatform}) { // neither is taken for the other platform
             QVERIFY(!Command::purchase(which, false, &c, &error));
-            QVERIFY(error.contains("ipatool would decrypt"));
+            QVERIFY(error.contains("not of the platform"));
             error.clear();
             QVERIFY(!Command::download(which, true, dir.path(), &c, &error));
-            QVERIFY(error.contains("ipatool would decrypt"));
+            QVERIFY(error.contains("not of the platform"));
         }
+        QVERIFY(Command::purchase(mac, false, &c, &error));
+        QVERIFY(c.arguments().join(' ').contains("--platform macos"));
+        QVERIFY(Command::download(mac, true, dir.path(), &c, &error));
+        QVERIFY(c.arguments().join(' ').contains("--platform macos"));
+        c = {};
         StoreSearch::App flag = app();
         flag.bundleId = "--purchase";
         QVERIFY(!Command::download(flag, true, dir.path(), &c, &error));

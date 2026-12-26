@@ -15,6 +15,7 @@ public:
         QString error;
         bool cancelled = false;
         bool acquired = false;       // a purchase of this run went through
+        QString blocked;             // why the installed app is never started; empty: it may be
         QString text() const;
     };
 
@@ -40,7 +41,7 @@ private:
     void looked(const QList<StoreSearch::App> &apps, const QString &error);
     void answered(const IpaTool::Reply &reply);
     void download();
-    void import(const QString &ipa);
+    void import(const QString &package);
     void end(const QString &error = {});
     QString noRoom(const QString &path, qint64 needed) const;
 

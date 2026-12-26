@@ -18,8 +18,8 @@ QString platformName(Platform platform) {
 // Why this app may not be bought or downloaded, else empty.
 QString refusal(const StoreSearch::App &app, bool owned) {
     static const QRegularExpression bundle(R"(\A[A-Za-z0-9][A-Za-z0-9._-]{0,254}\z)");
-    if (app.platform == Platform::Mac || app.kind == StoreSearch::Kind::Mac)
-        return "Mac apps are not downloaded: ipatool would decrypt their packages.";
+    if ((app.kind == StoreSearch::Kind::Mac) != (app.platform == Platform::Mac))
+        return "The app is not of the platform it was searched for.";
     if (app.id <= 0 || !bundle.match(app.bundleId).hasMatch()) return "The app's ID or bundle ID is not valid.";
     if (owned) return {};
     if (!app.price) return "The price of this app is unknown, and an unknown price is not free.";

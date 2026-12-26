@@ -35,7 +35,7 @@ QString blockReason(const QString &executable, bool mac) {
     return mac ? QString() : QString("iPhone and iPad apps are not supported yet.");
 }
 
-QString install(const IpaImport::Options &options, const std::atomic_bool &cancelled) {
+QString install(const IpaImport::Options &options, const std::atomic_bool &cancelled, QString *reason) {
     const bool mac = options.kind == StoreSearch::Kind::Mac;
     // Gone however this ends.
     const auto dropIpa = qScopeGuard([&] { QFile::remove(options.ipa); });
@@ -88,6 +88,7 @@ QString install(const IpaImport::Options &options, const std::atomic_bool &cance
     if (!QFileInfo(binary).isFile()) return "Bundle executable is missing";
     const QString name = LauncherCore::appPreview(out, relative).name;
     const QString blocked = blockReason(binary, mac);
+    *reason = blocked;
 
     QJsonObject record{{"name", name}, {"bundle", "Applications/" + app}, {"executable", executable},
                        {"source", relative}, {"chain", QJsonArray{}}, {"origin", "app-store"}};
@@ -115,6 +116,6 @@ Importer::~Importer() {
 }
 
 void Importer::start() {
-    watcher.setFuture(QtConcurrent::run([this] { return install(options, cancelled); }));
+    watcher.setFuture(QtConcurrent::run([this] { return install(options, cancelled, &reason); }));
 }
 }

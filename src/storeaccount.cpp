@@ -34,10 +34,6 @@ QStringList StoreAccount::incompleteLists() const {
 QString StoreAccount::whyNot(const StoreSearch::App &app) const {
     Command ignored;
     QString why;
-    if (app.kind == StoreSearch::Kind::Mac) { // the reason is that of the tool's rules
-        Command::purchase(app, true, &ignored, &why);
-        return why;
-    }
     if (current != State::SignedIn) return "Sign in first.";
     if (ownership(app) == Ownership::Owned) return {};
     if (ownership(app) == Ownership::Unknown)

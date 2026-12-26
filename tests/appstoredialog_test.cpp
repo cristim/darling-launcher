@@ -48,7 +48,7 @@ private slots:
         QTest::newRow("paid") << "paid" << "" << "not free";
         QTest::newRow("no price") << "no price" << "" << "unknown";
         QTest::newRow("list fails") << "list fails" << "" << "not known whether you own";
-        QTest::newRow("mac") << "mac" << "" << "Mac apps are not downloaded";
+        QTest::newRow("mac") << "mac" << "&Get and install" << "";
     }
     void aButtonOnlyWhereItIsAllowed() {
         QFETCH(QString, how); QFETCH(QString, button); QFETCH(QString, reason);
@@ -85,9 +85,27 @@ private slots:
         d.button("storeInstall")->click();
         d.answer(QMessageBox::Yes);
         QTRY_COMPARE_WITH_TIMEOUT(d.running, QList<bool>({true, false}), 20000);
-        QVERIFY2(d.text("storeStatus").startsWith("Installed."), qPrintable(d.text("storeStatus")));
+        QVERIFY2(d.text("storeStatus").startsWith("Installed, but it cannot be started"), qPrintable(d.text("storeStatus")));
         QCOMPARE(d.calls().count("\npurchase"), 1);
         QCOMPARE(d.button("storeInstall")->text(), QString("&Install")); // it is owned now
+    }
+    void aMacAppSaysWhatItLacksBeforeAndAfter() {
+        Dialog d;
+        d.kind = "mac-software";
+        d.open(d.options());
+        d.find();
+        QCOMPARE(d.table()->topLevelItem(0)->text(4), QString("Mac app, free"));
+        d.button("storeInstall")->click();
+        const QString question = d.box("storeConfirm")->text();
+        for (const char *part : {"adds the app to your Apple account", "ipatool decrypts", "No App Store receipt comes with it",
+                                 "may not start in Darling", "check for a receipt quit"})
+            QVERIFY2(question.contains(part), part);
+        QVERIFY(!question.contains("iPhone and iPad"));
+        d.answer(QMessageBox::No);
+        StoreSession::Result done;
+        done.stage = StoreSession::Stage::Done;
+        QVERIFY(!done.text().contains("cannot be started")); // a Mac app: nothing blocks it
+        QVERIFY(done.text().contains("may not start"));
     }
     void aCancelWhilePreparingDropsTheInstall() {
         Dialog d;

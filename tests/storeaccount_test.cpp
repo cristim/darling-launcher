@@ -79,7 +79,9 @@ private slots:
         QVERIFY(account.whyNot(app).contains("unknown"));
         app.kind = StoreSearch::Kind::Mac;
         app.platform = StoreSearch::Platform::Mac;
-        QVERIFY(account.whyNot(app).startsWith("Mac apps are not downloaded"));
+        QVERIFY(account.whyNot(app).contains("unknown")); // the same rules as for an iPad app
+        app.price = 0;
+        QCOMPARE(account.whyNot(app), QString());
     }
     void oneOperationAtATimeAndCancel() {
         StoreFixture f;
