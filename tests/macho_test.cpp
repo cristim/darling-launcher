@@ -36,12 +36,6 @@ static bool read(const QByteArray &img, quint32 pref, bool fallback, MachO::Depe
 static const quint32 kArm64 = 0x0100000c;
 static const QString kA = "/usr/lib/libA.dylib", kB = "/usr/lib/libB.dylib", kC = "/usr/lib/libC.dylib";
 
-// An encryption command of `size` bytes: cryptoff, cryptsize, cryptid and zero padding, cut to size.
-static QByteArray cryptCmd(quint32 cryptid, quint32 cmd = 0x2c, quint32 size = 24) {
-    QByteArray c; put32(c, cmd); put32(c, size); put32(c, 0x4000); put32(c, 0x1000); put32(c, cryptid); put32(c, 0);
-    return c.left(size);
-}
-
 class MachOTest : public QObject {
     Q_OBJECT
 private slots:
@@ -269,6 +263,40 @@ private slots:
         error.clear();
         QCOMPARE(int(MachO::encryption(image, {MachO::kCpuX86_64}, &error)), onIntel);
         QCOMPARE(error.isEmpty(), onIntel != int(MachO::Encryption::NoCode));
+    }
+    void platformOfTheSlicesThatRun_data() {
+        QTest::addColumn<QByteArray>("image"); QTest::addColumn<int>("onArm"); QTest::addColumn<int>("onIntel");
+        const int mac = int(MachO::Platform::Mac), ios = int(MachO::Platform::Ios), other = int(MachO::Platform::Other), broken = -1;
+        const int noCode = -2;
+        auto row = [](const QByteArray &name, const QByteArray &image, int onArm, int onIntel) { QTest::newRow(name) << image << onArm << onIntel; };
+        const QList<QPair<quint32, int>> builds{{1, mac}, {6, mac}, {2, ios}, {7, ios}, {3, other}, {4, other}, {10, other}};
+        for (const auto &[platform, expected] : builds)
+            row("build version " + QByteArray::number(platform), thinWith(0, {buildVersionCmd(platform)}), expected, noCode);
+        const QList<QPair<quint32, int>> minimums{{0x24, mac}, {0x25, ios}, {0x2f, other}, {0x30, other}};
+        for (const auto &[cmd, expected] : minimums)
+            row("version min " + QByteArray::number(cmd, 16), thinWith(0, {versionMinCmd(cmd)}), expected, noCode);
+        row("none named", thin(0, {kA}), mac, noCode);
+        row("macOS and Catalyst", thinWith(0, {buildVersionCmd(1), buildVersionCmd(6)}), mac, noCode);
+        row("iOS and macOS", thinWith(0, {versionMinCmd(0x25), buildVersionCmd(1)}), mac, noCode);
+        row("tvOS and macOS", thinWith(0, {versionMinCmd(0x2f), buildVersionCmd(1)}), mac, noCode);
+        const QByteArray phone = thinWith(0, {buildVersionCmd(2)}), intel = thinWith(3, {buildVersionCmd(1)}, MachO::kCpuX86_64);
+        row("iOS arm64 beside macOS x86_64", fat({{MachO::kCpuArm64, 0, phone}, {MachO::kCpuX86_64, 3, intel}}), ios, mac);
+        row("one arm64 slice for iOS", fat({{MachO::kCpuArm64, 0, thinWith(0, {buildVersionCmd(1)})}, {MachO::kCpuArm64, 2, thinWith(2, {buildVersionCmd(2)})}}), ios, noCode);
+        row("the first arm64 slice for iOS", fat({{MachO::kCpuArm64, 0, phone}, {MachO::kCpuArm64, 2, thinWith(2, {buildVersionCmd(1)})}}), ios, noCode);
+        row("build version too small", thinWith(0, {QByteArray::fromHex("32000000100000000100000000000000")}), broken, noCode);
+        row("version min too small", thinWith(0, {QByteArray::fromHex("2400000008000000")}), broken, noCode);
+        row("truncated command", phone.left(phone.size() - 8), broken, noCode);
+    }
+    void platformOfTheSlicesThatRun() {
+        QFETCH(QByteArray, image); QFETCH(int, onArm); QFETCH(int, onIntel);
+        const QList<QPair<QList<quint32>, int>> computers{{{MachO::kCpuArm64, MachO::kCpuX86_64}, onArm}, {{MachO::kCpuX86_64}, onIntel}};
+        for (const auto &[cpus, expected] : computers) {
+            QString error;
+            MachO::Platform platform = MachO::Platform::Other;
+            const MachO::Encryption state = MachO::encryption(image, cpus, &error, &platform);
+            QCOMPARE(int(state), int(expected == -2 ? MachO::Encryption::NoCode : expected == -1 ? MachO::Encryption::Unknown : MachO::Encryption::None));
+            if (expected >= 0) QCOMPARE(int(platform), expected);
+        }
     }
     void magicBytesDecideWhetherAFileIsMachO() {
         for (const char *magic : {"\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe",

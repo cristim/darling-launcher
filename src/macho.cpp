@@ -29,6 +29,10 @@ const quint32 kFatMagic64 = 0xcafebabf, kFatCigam64 = 0xbfbafeca;
 // LC_ENCRYPTION_INFO and _64 are cmd, cmdsize, cryptoff, cryptsize, cryptid and, in _64 only, padding.
 const quint32 kEncryptionInfo = 0x21, kEncryptionInfo64 = 0x2c;
 const quint64 kEncryptionCmdMin = 20, kEncryptionCmd64Min = 24, kCryptidOffset = 16;
+// LC_BUILD_VERSION names a platform; the LC_VERSION_MIN_* commands are one platform each.
+const quint32 kBuildVersion = 0x32, kMinMacos = 0x24, kMinIos = 0x25, kMinTvos = 0x2f, kMinWatchos = 0x30;
+const quint64 kBuildVersionCmdMin = 24, kVersionMinCmdMin = 16;
+const quint32 kPlatformMacos = 1, kPlatformIos = 2, kPlatformCatalyst = 6, kPlatformIosSimulator = 7;
 
 bool u32(QByteArrayView b, quint64 off, bool bigEndian, quint32 *v) {
     if (off + 4 > quint64(b.size())) return false;
@@ -191,7 +195,9 @@ bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool al
     return true;
 }
 
-Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error) {
+Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error, Platform *platform) {
+    bool ios = false, other = false; // a slice that is for these and not for the Mac
+    if (platform) *platform = Platform::Mac;
     QList<quint32> subtypes;
     quint32 cpu = 0, magic = 0;
     const bool thin32 = u32(image, 0, false, &magic) && magic == kMhMagic32; // i386 or older: nothing here runs it
@@ -205,8 +211,19 @@ Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QStri
     for (const quint32 wanted : subtypes) {
         Slice slice; bool fallback = false; quint32 sub = 0, sizeofcmds = 0;
         quint64 walked = 0; // bytes of the commands that ncmds names
+        bool forMac = false, forIos = false, forOther = false;
         auto visit = [&](quint32 cmd, quint32 cmdsize, quint64 pos) {
             walked += cmdsize;
+            if (cmd == kBuildVersion) {
+                quint32 named;
+                if (cmdsize < kBuildVersionCmdMin || !u32(slice.bytes, pos + 8, false, &named)) return fail(error, "Build version command is too small");
+                if (named == kPlatformMacos || named == kPlatformCatalyst) forMac = true;
+                else if (named == kPlatformIos || named == kPlatformIosSimulator) forIos = true;
+                else forOther = true;
+            } else if (cmd == kMinMacos || cmd == kMinIos || cmd == kMinTvos || cmd == kMinWatchos) {
+                if (cmdsize < kVersionMinCmdMin) return fail(error, "Minimum version command is too small");
+                (cmd == kMinMacos ? forMac : cmd == kMinIos ? forIos : forOther) = true;
+            }
             if (cmd != kEncryptionInfo && cmd != kEncryptionInfo64) return true;
             quint32 cryptid;
             if (cmdsize < (cmd == kEncryptionInfo64 ? kEncryptionCmd64Min : kEncryptionCmdMin) ||
@@ -221,7 +238,10 @@ Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QStri
         else if (!u32(slice.bytes, 20, false, &sizeofcmds) || walked != sizeofcmds) { // a low ncmds would hide a command
             fail(error, "Mach-O load commands do not add up to sizeofcmds"); unreadable = true;
         }
+        ios = ios || (forIos && !forMac);
+        other = other || (forOther && !forMac);
     }
+    if (platform && (ios || other)) *platform = ios ? Platform::Ios : Platform::Other;
     return encrypted ? Encryption::Encrypted : unreadable ? Encryption::Unknown : Encryption::None;
 }
 

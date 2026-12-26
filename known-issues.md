@@ -155,7 +155,8 @@
 - iPhone and iPad apps are never started, and no Mac app from the App Store has been started yet; see docs/app-store.md.
 - A Mac search finds the Mac version of an app for iPad and Mac by a device name in Apple's public reply. Apple does not
   document that sign; a wrong guess ends in an error after the app was added to the account.
-- An unencrypted iOS executable inside a Mac package would not be recognized as one, and would be started.
+- Whether a Mac package is encrypted, or made for another system than the Mac, is read from its main executable only,
+  not from its helper programs or frameworks.
 - ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still
   offers to sign in.
 - When the size of an app is unknown, free space is checked while it downloads; only the 6 GB

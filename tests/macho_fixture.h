@@ -25,6 +25,20 @@ static inline QByteArray thinWith(quint32 subtype, const QList<QByteArray> &cmds
     put32(b, body.size()); put32(b, 0); put32(b, 0);
     return b + body;
 }
+// An encryption command of `size` bytes: cryptoff, cryptsize, cryptid and zero padding, cut to size.
+static inline QByteArray cryptCmd(quint32 cryptid, quint32 cmd = 0x2c, quint32 size = 24) {
+    QByteArray c; put32(c, cmd); put32(c, size); put32(c, 0x4000); put32(c, 0x1000); put32(c, cryptid); put32(c, 0);
+    return c.left(size);
+}
+// LC_BUILD_VERSION without tools, and an LC_VERSION_MIN_* command.
+static inline QByteArray buildVersionCmd(quint32 platform) {
+    QByteArray c; put32(c, 0x32); put32(c, 24); put32(c, platform); put32(c, 0); put32(c, 0); put32(c, 0);
+    return c;
+}
+static inline QByteArray versionMinCmd(quint32 cmd) {
+    QByteArray c; put32(c, cmd); put32(c, 16); put32(c, 0); put32(c, 0);
+    return c;
+}
 static inline QByteArray thin(quint32 subtype, const QStringList &names) {
     QList<QByteArray> cmds; for (const auto &n : names) cmds << dylibCmd(n);
     return thinWith(subtype, cmds);

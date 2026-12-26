@@ -25,14 +25,18 @@ QString blockReason(const QString &executable, bool mac) {
     QFile file(executable);
     uchar *map = QFileInfo(executable).isFile() && file.open(QIODevice::ReadOnly) ? file.map(0, file.size()) : nullptr;
     QString ignored;
+    MachO::Platform platform = MachO::Platform::Mac;
     // An iPhone or iPad app is never started, so only its arm64 code is looked at.
     const auto state = map ? MachO::encryption(QByteArray::fromRawData(reinterpret_cast<const char *>(map), file.size()),
-                                               mac ? MachO::hostCpus() : QList<quint32>{MachO::kCpuArm64}, &ignored)
+                                               mac ? MachO::hostCpus() : QList<quint32>{MachO::kCpuArm64}, &ignored, &platform)
                            : MachO::Encryption::Unknown;
     if (state == MachO::Encryption::Encrypted) return "It is protected by FairPlay (its executable is marked as encrypted), so Darling cannot run it.";
     if (state == MachO::Encryption::NoCode && mac) return "It has no code for this computer's processor, so Darling cannot run it.";
     if (state != MachO::Encryption::None) return "Whether it is protected by FairPlay could not be checked, so it is not started.";
-    return mac ? QString() : QString("iPhone and iPad apps are not supported yet.");
+    if (!mac) return "iPhone and iPad apps are not supported yet.";
+    if (platform == MachO::Platform::Ios) return "It is made for iPhone or iPad, not for the Mac, so Darling cannot run it.";
+    if (platform == MachO::Platform::Other) return "It is not made for the Mac, so Darling cannot run it.";
+    return {};
 }
 
 QString install(const IpaImport::Options &options, const std::atomic_bool &cancelled, QString *reason) {

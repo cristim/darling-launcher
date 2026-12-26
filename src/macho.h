@@ -44,12 +44,15 @@ bool arm64Subtypes(const QByteArray &head, QList<quint32> *subtypes, QString *er
 QList<quint32> hostCpus();
 
 enum class Encryption { None, Encrypted, Unknown, NoCode };
+// What the slices that would run are made for. Mac: macOS or Mac Catalyst, or no platform named (an old Mac program).
+// Ios or Other: a slice names platforms and none of them is one of those two.
+enum class Platform { Mac, Ios, Other };
 // Whether the code of a thin or fat image that would run is encrypted (LC_ENCRYPTION_INFO[_64] with cryptid != 0), from
 // the headers only. That code is the slices of the first cputype in `cpus` the image has; all of them are read: one
 // encrypted slice makes the image Encrypted, even when another one is broken, and *error may then be set. None needs all
 // of them to be well formed; a malformed image is Unknown and one without code for any of `cpus` is NoCode, both with
-// the reason in *error.
-Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error);
+// the reason in *error. *platform is read in the same walk and means something only with None.
+Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error, Platform *platform = nullptr);
 
 using Resolver = std::function<std::optional<QByteArray>(const QString &installName)>;
 struct Closure {

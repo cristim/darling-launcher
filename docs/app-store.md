@@ -61,6 +61,6 @@ The launcher records the reason in the prefix's catalog (`blocked`) when it inst
 
 - **No App Store receipt.** A Mac adds a receipt to an app from the App Store when it is installed; ipatool does not deliver one. An app that checks for it quits, by convention with exit code 173. The launcher then says so. It does not count that as a failure to repair, and it does not add a receipt or work around the check. When such an app fails in another way, a fix agent is told the same.
 - **Darling itself.** Like any other Mac app, it may need something that Darling does not have yet.
-- **Blocked after all.** A Mac app whose executable is still encrypted, cannot be read, or has no code for this computer's processor is installed but not started.
+- **Blocked after all.** A Mac app whose executable is still encrypted, cannot be read, has no code for this computer's processor, or is made for iPhone, iPad or another system than the Mac (an app for iPad can come as a Mac package) is installed but not started.
 
 A Mac search lists apps made for the Mac, and the Mac versions of apps for iPad and Mac, without a size: the store gives only that of the iPad version. The licence is one, so an app you own for the iPad is owned for the Mac too. The sign used to find these Mac versions is not documented by Apple, and a wrong guess ends in an error after the app was added to your account.

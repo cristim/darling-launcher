@@ -98,6 +98,11 @@ private slots:
         // x86_64 code runs on both hosts, so these rows do not depend on the one the test is built for.
         QTest::newRow("not encrypted") << image(0, 0x01000007) << "";
         QTest::newRow("encrypted") << image(1, 0x01000007) << "protected by FairPlay (";
+        const auto built = [](quint32 platform) { return thinWith(3, {buildVersionCmd(platform)}, 0x01000007); };
+        QTest::newRow("Catalyst") << built(6) << "";
+        QTest::newRow("iOS program") << built(2) << "made for iPhone or iPad";
+        QTest::newRow("watch program") << built(4) << "It is not made for the Mac";
+        QTest::newRow("encrypted iOS program") << thinWith(3, {buildVersionCmd(2), cryptCmd(1)}, 0x01000007) << "protected by FairPlay (";
         QTest::newRow("unknown") << QByteArray("text") << "could not be checked";
         QTest::newRow("no code for this processor") << i386 << "no code for this computer's processor";
     }
