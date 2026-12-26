@@ -59,7 +59,7 @@ private slots:
         auto app = s.app();
         if (how == "paid") app.price = 1;
         if (how == "no price") app.price.reset();
-        if (how == "mac") app.kind = StoreSearch::Kind::Mac;
+        if (how == "mac") app.kind = StoreSearch::Kind::Mac, app.platform = StoreSearch::Platform::Mac;
         if (how == "price changed") s.price = "0.99";
         if (how == "price gone") s.price = "null";
         if (how == "lookup says mac") s.kind = "mac-software"; // the search had said iPad
@@ -110,13 +110,13 @@ private slots:
         QVERIFY(!s.session->busy());
         // After a purchase that may or may not have gone through, nothing counts as not owned until the next check.
         using Ownership = StoreAccount::Ownership;
-        QCOMPARE(s.session->account()->ownership(1), how == "purchase" ? Ownership::Unknown : Ownership::Owned);
-        QCOMPARE(s.session->account()->ownership(2), how == "purchase" ? Ownership::Unknown : Ownership::NotOwned);
+        QCOMPARE(s.session->account()->ownership(s.app()), how == "purchase" ? Ownership::Unknown : Ownership::Owned);
+        QCOMPARE(s.session->account()->ownership(s.app(2)), how == "purchase" ? Ownership::Unknown : Ownership::NotOwned);
         if (how == "purchase") {
             QVERIFY(!s.session->install(s.app(), "us", true, &s.error));
             s.session->account()->check();
             QTRY_VERIFY(!s.session->busy());
-            QCOMPARE(s.session->account()->ownership(1), Ownership::NotOwned);
+            QCOMPARE(s.session->account()->ownership(s.app()), Ownership::NotOwned);
         }
         QCOMPARE(s.downloads(), QStringList());
         QVERIFY(!QFileInfo::exists(s.prefix + "/Applications/A.app"));

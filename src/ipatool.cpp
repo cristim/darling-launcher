@@ -12,13 +12,13 @@ using LauncherCore::fail;
 using IpaTool::Platform;
 
 QString platformName(Platform platform) {
-    return platform == Platform::MacOS ? "macos" : "ipad";
+    return platform == Platform::Mac ? "macos" : "ipad";
 }
 
 // Why this app may not be bought or downloaded, else empty.
-QString refusal(const StoreSearch::App &app, Platform platform, bool owned) {
+QString refusal(const StoreSearch::App &app, bool owned) {
     static const QRegularExpression bundle(R"(\A[A-Za-z0-9][A-Za-z0-9._-]{0,254}\z)");
-    if (platform == Platform::MacOS || app.kind == StoreSearch::Kind::Mac)
+    if (app.platform == Platform::Mac || app.kind == StoreSearch::Kind::Mac)
         return "Mac apps are not downloaded: ipatool would decrypt their packages.";
     if (app.id <= 0 || !bundle.match(app.bundleId).hasMatch()) return "The app's ID or bundle ID is not valid.";
     if (owned) return {};
@@ -59,20 +59,20 @@ bool Command::listPurchases(Platform platform, int page, Command *out, QString *
     return true;
 }
 
-bool Command::purchase(const StoreSearch::App &app, Platform platform, bool owned, Command *out, QString *error) {
-    if (const QString why = refusal(app, platform, owned); !why.isEmpty()) return fail(error, why);
+bool Command::purchase(const StoreSearch::App &app, bool owned, Command *out, QString *error) {
+    if (const QString why = refusal(app, owned); !why.isEmpty()) return fail(error, why);
     if (owned) return fail(error, "This account already owns the app; it is only downloaded.");
     // By bundle ID: with an ID alone the tool does not learn the price and cannot refuse a paid app itself.
-    *out = {Type::Purchase, {"purchase", "-b", app.bundleId, "--platform", platformName(platform)}};
+    *out = {Type::Purchase, {"purchase", "-b", app.bundleId, "--platform", platformName(app.platform)}};
     return true;
 }
 
-bool Command::download(const StoreSearch::App &app, Platform platform, bool owned, const QString &outputDir, Command *out,
+bool Command::download(const StoreSearch::App &app, bool owned, const QString &outputDir, Command *out,
                        QString *error) {
-    if (const QString why = refusal(app, platform, owned); !why.isEmpty()) return fail(error, why);
+    if (const QString why = refusal(app, owned); !why.isEmpty()) return fail(error, why);
     if (!QDir::isAbsolutePath(outputDir) || !QDir(outputDir).exists()) return fail(error, "The download folder is missing.");
     const QString folder = QDir::cleanPath(outputDir);
-    *out = {Type::Download, {"download", "-i", QString::number(app.id), "-b", app.bundleId, "--platform", platformName(platform),
+    *out = {Type::Download, {"download", "-i", QString::number(app.id), "-b", app.bundleId, "--platform", platformName(app.platform),
                              "-o", folder}};
     out->folder = folder;
     return true;

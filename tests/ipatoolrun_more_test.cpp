@@ -98,7 +98,7 @@ private slots:
         app.price = 0;
         Command download;
         QString error;
-        QVERIFY(Command::download(app, Platform::IPad, false, staging.path(), &download, &error));
+        QVERIFY(Command::download(app, false, staging.path(), &download, &error));
         // Part after part grows in a folder and is removed: 3 s in all, the limit is 1.5 s.
         QFile tool(dir.filePath("tool"));
         QVERIFY(tool.open(QIODevice::WriteOnly));

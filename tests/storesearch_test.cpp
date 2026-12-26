@@ -87,7 +87,7 @@ private slots:
         QCOMPARE(a.id, 1234567890); QCOMPARE(a.bundleId, "org.example.notes"); QCOMPARE(a.name, "Example Notes");
         QCOMPARE(a.version, "1.2"); QCOMPARE(a.currency, "USD"); QCOMPARE(a.size.value_or(0), 5000000000LL);
         QVERIFY(a.kind == Kind::Ios); QVERIFY(a.isFree());
-        QVERIFY(apps[1].kind == Kind::Mac); QVERIFY(!apps[1].isFree()); QCOMPARE(apps[1].price.value_or(0), 4.99);
+        QVERIFY(apps[1].kind == Kind::Mac); QVERIFY(apps[1].platform == Platform::Mac && a.platform == Platform::IPad); QVERIFY(!apps[1].isFree()); QCOMPARE(apps[1].price.value_or(0), 4.99);
     }
     void unknownPriceAndSize() {
         QList<QJsonObject> entries;

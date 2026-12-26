@@ -24,35 +24,39 @@ private slots:
         QVERIFY(Command::listPurchases(Platform::IPad, 3, &c, &error));
         QCOMPARE(c.arguments(), QStringList({"list-purchases", "--platform", "ipad", "--page", "3", "--max-results", "100"}) + tail);
         QVERIFY(!Command::listPurchases(Platform::IPad, 0, &c, &error));
-        QVERIFY(Command::purchase(app(), Platform::IPad, false, &c, &error));
+        QVERIFY(Command::purchase(app(), false, &c, &error));
         QCOMPARE(c.arguments(), QStringList({"purchase", "-b", "org.example.notes", "--platform", "ipad"}) + tail);
         // Owned: downloaded whatever the price is, by ID and bundle ID.
         for (const std::optional<double> price : {std::optional<double>(), std::optional<double>(9.99), std::optional<double>(0)}) {
-            QVERIFY(Command::download(app(price), Platform::IPad, true, dir.path(), &c, &error));
+            QVERIFY(Command::download(app(price), true, dir.path(), &c, &error));
             QCOMPARE(c.arguments(), QStringList({"download", "-i", "42", "-b", "org.example.notes", "--platform", "ipad", "-o", dir.path()}) + tail);
         }
     }
     void refusals() {
         Command c; QString error;
-        QVERIFY(!Command::purchase(app(), Platform::IPad, true, &c, &error));
+        QVERIFY(!Command::purchase(app(), true, &c, &error));
         QVERIFY(error.contains("already owns"));
         for (const std::optional<double> price : {std::optional<double>(), std::optional<double>(0.99)}) {
-            QVERIFY(!Command::purchase(app(price), Platform::IPad, false, &c, &error));
-            QVERIFY(!Command::download(app(price), Platform::IPad, false, dir.path(), &c, &error));
+            QVERIFY(!Command::purchase(app(price), false, &c, &error));
+            QVERIFY(!Command::download(app(price), false, dir.path(), &c, &error));
         }
         StoreSearch::App mac = app();
         mac.kind = StoreSearch::Kind::Mac;
-        for (const auto &[which, platform] : {std::pair{app(), Platform::MacOS}, std::pair{mac, Platform::IPad}}) {
-            QVERIFY(!Command::purchase(which, platform, false, &c, &error));
+        mac.platform = Platform::Mac;
+        StoreSearch::App onlyKind = app(), onlyPlatform = app();
+        onlyKind.kind = StoreSearch::Kind::Mac;
+        onlyPlatform.platform = Platform::Mac;
+        for (const StoreSearch::App &which : {mac, onlyKind, onlyPlatform}) {
+            QVERIFY(!Command::purchase(which, false, &c, &error));
             QVERIFY(error.contains("ipatool would decrypt"));
             error.clear();
-            QVERIFY(!Command::download(which, platform, true, dir.path(), &c, &error));
+            QVERIFY(!Command::download(which, true, dir.path(), &c, &error));
             QVERIFY(error.contains("ipatool would decrypt"));
         }
         StoreSearch::App flag = app();
         flag.bundleId = "--purchase";
-        QVERIFY(!Command::download(flag, Platform::IPad, true, dir.path(), &c, &error));
-        QVERIFY(!Command::download(app(), Platform::IPad, true, "relative", &c, &error));
+        QVERIFY(!Command::download(flag, true, dir.path(), &c, &error));
+        QVERIFY(!Command::download(app(), true, "relative", &c, &error));
         QCOMPARE(c.type(), Command::Type::None);
     }
     void states_data() {
@@ -84,9 +88,9 @@ private slots:
         QCOMPARE(owned.apps.size(), 1);
         QCOMPARE(owned.apps[0].id, qint64(7));
         QCOMPARE(owned.totalCount, 101);
-        QVERIFY(Command::purchase(app(), Platform::IPad, false, &buy, &error));
+        QVERIFY(Command::purchase(app(), false, &buy, &error));
         QCOMPARE(parse(buy, R"({"alreadyOwned":true,"success":true})", 0).state, State::Ready);
-        QVERIFY(Command::download(app(), Platform::IPad, false, dir.path(), &get, &error));
+        QVERIFY(Command::download(app(), false, dir.path(), &get, &error));
         const QByteArray file = dir.path().toUtf8() + "/a.ipa";
         QCOMPARE(parse(get, "{\"output\":\"" + file + "\",\"success\":true}", 0).output, QString(file));
         for (const QByteArray &outside : {QByteArray("/etc/passwd"), dir.path().toUtf8() + "/../a.ipa"})

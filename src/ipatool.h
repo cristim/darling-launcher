@@ -7,7 +7,7 @@
 namespace IpaTool {
 constexpr qsizetype kMaxOutputBytes = 4 << 20;
 constexpr int kPageSize = 100; // of list-purchases
-enum class Platform { IPad, MacOS };
+using Platform = StoreSearch::Platform;
 // Error is anything else. It may also mean that signing in again is needed: the tool prints Apple's own message when
 // Apple sends one, and those texts cannot be listed.
 enum class State { Ready, ToolMissing, NoKeyring, NotSignedIn, SignInAgain, Error };
@@ -25,9 +25,9 @@ public:
     // The others fail with the reason and leave *out alone.
     static bool listPurchases(Platform platform, int page, Command *out, QString *error);
     // Only for a free app that the account does not own: price is that of the public lookup.
-    static bool purchase(const StoreSearch::App &app, Platform platform, bool owned, Command *out, QString *error);
+    static bool purchase(const StoreSearch::App &app, bool owned, Command *out, QString *error);
     // For an owned or a free app. outputDir is an existing folder.
-    static bool download(const StoreSearch::App &app, Platform platform, bool owned, const QString &outputDir, Command *out,
+    static bool download(const StoreSearch::App &app, bool owned, const QString &outputDir, Command *out,
                          QString *error);
 
 private:

@@ -100,7 +100,7 @@ private slots:
         StoreSearch::App app;
         app.id = 1; app.bundleId = "a.b"; app.price = 0;
         Command download; QString error;
-        QVERIFY(Command::download(app, Platform::IPad, false, staging.path(), &download, &error));
+        QVERIFY(Command::download(app, false, staging.path(), &download, &error));
         const QByteArray file = staging.filePath("a.ipa").toUtf8();
         // Grows for longer than both limits, then ends well.
         Fake growing("for i in 1 2 3 4 5 6 7 8; do echo x >> '" + file + "'; sleep 0.25; done\n"

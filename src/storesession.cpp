@@ -8,7 +8,6 @@
 
 namespace {
 using IpaTool::Command;
-using IpaTool::Platform;
 const char *const kDownloads = ".store-download-";
 
 // Beside the prefix, on its filesystem, where IpaImport unpacks too; empty when there is no usable prefix.
@@ -76,7 +75,7 @@ bool StoreSession::install(const StoreSearch::App &wanted, const QString &countr
     };
     if (busy()) return refuse("Another operation is running.");
     if (const QString why = store.whyNot(wanted); !why.isEmpty()) return refuse(why);
-    if (store.ownership(wanted.id) != StoreAccount::Ownership::Owned && !acquire) return refuse("This account does not own the app.");
+    if (store.ownership(wanted) != StoreAccount::Ownership::Owned && !acquire) return refuse("This account does not own the app.");
     if (besidePrefix(options.prefix).isEmpty()) return refuse("Select an existing prefix first.");
     app = wanted;
     result = {};
@@ -96,10 +95,10 @@ void StoreSession::looked(const QList<StoreSearch::App> &apps, const QString &er
     });
     if (found == apps.end()) return end("The store does not offer this app any more. Check the store country.");
     app = *found;
-    const bool buy = store.ownership(app.id) != StoreAccount::Ownership::Owned;
+    const bool buy = store.ownership(app) != StoreAccount::Ownership::Owned;
     Command purchase;
     QString why;
-    if (buy && !Command::purchase(app, Platform::IPad, false, &purchase, &why))
+    if (buy && !Command::purchase(app, false, &purchase, &why))
         return end("The price changed since the search, so nothing was bought. " + why);
     // Before the purchase: about four copies of the app exist at the worst moment.
     if (why = noRoom(besidePrefix(options.prefix), 4 * app.size.value_or(0)); !why.isEmpty()) return end(why);
@@ -117,7 +116,7 @@ void StoreSession::answered(const IpaTool::Reply &reply) {
     }
     if (result.stage != Stage::Purchase) return import(reply.output);
     result.acquired = true;
-    store.purchased(app.id);
+    store.purchased(app);
     download();
 }
 
@@ -127,7 +126,7 @@ void StoreSession::download() {
     Command command;
     QString error;
     if (!folder->isValid()) return end("Cannot make a download folder beside the prefix.");
-    if (!Command::download(app, Platform::IPad, true, folder->path(), &command, &error)) return end(error);
+    if (!Command::download(app, true, folder->path(), &command, &error)) return end(error);
     IpaTool::Reply failure;
     if (!runner.start(command, &failure)) return answered(failure);
     emit stageChanged();
@@ -151,7 +150,7 @@ void StoreSession::end(const QString &error) {
     active = false;
     LauncherLog::write("store", QString("install ended at stage %1%2").arg(int(result.stage))
                                     .arg(result.cancelled ? ", cancelled" : error.isEmpty() ? "" : ", failed"));
-    if (result.stage == Stage::Purchase && !result.acquired) store.purchaseUnknown();
+    if (result.stage == Stage::Purchase && !result.acquired) store.purchaseUnknown(app);
     store.hold(false);
     emit finished(result); // last: a receiver may start again
 }

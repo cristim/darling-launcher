@@ -104,9 +104,9 @@ struct StoreFixture {
         return file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
     }
     QStringList downloads() const { return QDir(dir.path()).entryList({".store-download-*"}, QDir::Dirs | QDir::Hidden); }
-    static StoreSearch::App app() {
+    static StoreSearch::App app(qint64 id = 1) {
         StoreSearch::App a;
-        a.id = 1; a.bundleId = "a.b"; a.name = "Name"; a.price = 0; a.size = 1000;
+        a.id = id; a.bundleId = "a.b"; a.name = "Name"; a.price = 0; a.size = 1000;
         return a;
     }
     StoreOptions options() const {

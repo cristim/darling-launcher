@@ -64,6 +64,7 @@ bool parse(const QByteArray &reply, QList<App> *out, QString *error) {
         if (!(id >= 1 && id < kMaxExactInteger && id == std::floor(id)) || !validBundleId(app.bundleId)) continue;
         app.id = qint64(id);
         app.kind = kind == "software" ? Kind::Ios : Kind::Mac;
+        app.platform = app.kind == Kind::Mac ? Platform::Mac : Platform::IPad;
         app.name = entry.value("trackName").toString();
         app.version = entry.value("version").toString();
         app.currency = entry.value("currency").toString();

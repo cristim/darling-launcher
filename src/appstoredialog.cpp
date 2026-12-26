@@ -130,7 +130,7 @@ void AppStoreDialog::refresh() {
     searchButton->setEnabled(!preparing && !session.installing());
     for (int row = 0; row < results.size() && row < table->topLevelItemCount(); ++row) {
         const StoreSearch::App &app = results[row];
-        const Ownership owner = account->ownership(app.id);
+        const Ownership owner = account->ownership(app);
         QString text = app.kind == StoreSearch::Kind::Mac ? QString("Mac app")
                        : signedIn && owner == Ownership::Owned ? QString("Owned")
                        : !app.price ? QString("Price unknown") : app.isFree() ? QString("Free") : QString("Paid");
@@ -141,7 +141,7 @@ void AppStoreDialog::refresh() {
     const QString why = app ? account->whyNot(*app) : QString();
     reason->setText(why);
     installButton->setVisible(app && why.isEmpty());
-    installButton->setText(app && account->ownership(app->id) == Ownership::Owned ? "&Install" : "&Get and install");
+    installButton->setText(app && account->ownership(*app) == Ownership::Owned ? "&Install" : "&Get and install");
     installButton->setEnabled(idle);
     cancelButton->setVisible(!idle);
     bar->setVisible(!idle);
@@ -164,7 +164,7 @@ void AppStoreDialog::confirmInstall() {
     const StoreSearch::App *found = selected();
     if (!found || busy() || !session.account()->whyNot(*found).isEmpty()) return;
     const StoreSearch::App app = *found; // the results may change while the question is open
-    const bool get = session.account()->ownership(app.id) != Ownership::Owned;
+    const bool get = session.account()->ownership(app) != Ownership::Owned;
     const QString name = app.name.simplified().left(200);
     const QString text = get ? "Get “" + name + "” (" + priceText(app) + ")?\n\nThis adds the app to your Apple account, accepts "
                                "any new App Store terms, and declares the age check done."

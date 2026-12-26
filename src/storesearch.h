@@ -16,6 +16,8 @@ constexpr qsizetype kMaxReplyBytes = 8 << 20;
 
 enum class Entity { IPadSoftware, MacSoftware }; // what is asked for
 enum class Kind { Ios, Mac };                             // what a result is
+// Which of Apple's platforms an app is offered and listed for. The account keeps one list of apps for each.
+enum class Platform { IPad, Mac };
 
 struct App {
     qint64 id = 0;
@@ -24,6 +26,7 @@ struct App {
     QString currency;
     std::optional<qint64> size; // bytes
     Kind kind = Kind::Ios;
+    Platform platform = Platform::IPad; // Mac if and only if kind is
     bool isFree() const { return price && *price == 0; }
 };
 

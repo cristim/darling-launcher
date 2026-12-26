@@ -18,23 +18,31 @@ StoreAccount::StoreAccount(const StoreOptions &o, QObject *parent) : QObject(par
     connect(&runner, &IpaTool::Runner::finished, this, &StoreAccount::answered);
 }
 
-StoreAccount::Ownership StoreAccount::ownership(qint64 id) const {
-    if (owned.contains(id)) return Ownership::Owned;
-    return complete ? Ownership::NotOwned : Ownership::Unknown;
+StoreAccount::Ownership StoreAccount::ownership(const StoreSearch::App &app) const {
+    if (owned[int(app.platform)].contains(app.id)) return Ownership::Owned;
+    return complete[int(app.platform)] ? Ownership::NotOwned : Ownership::Unknown;
+}
+
+QStringList StoreAccount::incompleteLists() const {
+    const char *const names[kLists] = {"iPad", "Mac"};
+    QStringList missing;
+    for (int i = 0; i < kLists; ++i)
+        if (!complete[i]) missing << names[i];
+    return missing;
 }
 
 QString StoreAccount::whyNot(const StoreSearch::App &app) const {
     Command ignored;
     QString why;
     if (app.kind == StoreSearch::Kind::Mac) { // the reason is that of the tool's rules
-        Command::purchase(app, Platform::MacOS, true, &ignored, &why);
+        Command::purchase(app, true, &ignored, &why);
         return why;
     }
     if (current != State::SignedIn) return "Sign in first.";
-    if (ownership(app.id) == Ownership::Owned) return {};
-    if (ownership(app.id) == Ownership::Unknown)
+    if (ownership(app) == Ownership::Owned) return {};
+    if (ownership(app) == Ownership::Unknown)
         return "The list of your apps could not be read completely, so it is not known whether you own this one. Nothing is bought.";
-    Command::purchase(app, Platform::IPad, false, &ignored, &why);
+    Command::purchase(app, false, &ignored, &why);
     return why;
 }
 
@@ -62,9 +70,11 @@ void StoreAccount::check() {
     current = State::Unknown;
     address.clear();
     note.clear();
-    owned.clear();
-    complete = false;
-    page = 0;
+    for (int i = 0; i < kLists; ++i) {
+        owned[i].clear();
+        complete[i] = false;
+    }
+    list = page = 0;
     emit changed();
     run(Command::authInfo());
 }
@@ -104,8 +114,8 @@ void StoreAccount::hold(bool on) {
     emit changed();
 }
 
-void StoreAccount::purchased(qint64 id) { owned.insert(id); }
-void StoreAccount::purchaseUnknown() { complete = false; }
+void StoreAccount::purchased(const StoreSearch::App &app) { owned[int(app.platform)].insert(app.id); }
+void StoreAccount::purchaseUnknown(const StoreSearch::App &app) { complete[int(app.platform)] = false; }
 
 void StoreAccount::failed(const IpaTool::Reply &reply) {
     using Tool = IpaTool::State;
@@ -128,22 +138,30 @@ void StoreAccount::run(const Command &command) {
 
 void StoreAccount::answered(const IpaTool::Reply &reply) {
     if (reply.state != IpaTool::State::Ready) {
-        // A list that stops with an unnamed error leaves the account signed in, and the list incomplete.
-        if (page == 0 || reply.state != IpaTool::State::Error) failed(reply);
-        else note = reply.message;
-        return done();
-    }
-    if (page == 0) {
+        // A list that stops with an unnamed error leaves the account signed in and itself incomplete; the others are
+        // still read.
+        if (page == 0 || reply.state != IpaTool::State::Error) {
+            failed(reply);
+            return done();
+        }
+        note = reply.message;
+    } else if (page == 0) {
         current = State::SignedIn;
         address = reply.email;
     } else {
-        for (const IpaTool::Owned &entry : reply.apps) owned.insert(entry.id);
+        for (const IpaTool::Owned &entry : reply.apps) owned[list].insert(entry.id);
         const bool last = page * IpaTool::kPageSize >= reply.totalCount;
-        if (last) complete = reply.totalCount > 0 || reply.apps.isEmpty();
-        if (last || reply.apps.isEmpty() || page >= kMaxPages) return done();
+        if (last) complete[list] = reply.totalCount > 0 || reply.apps.isEmpty();
+        if (!last && !reply.apps.isEmpty() && page < kMaxPages) return readPage(page + 1);
     }
+    if (page > 0 && ++list == kLists) return done();
+    readPage(1);
+}
+
+void StoreAccount::readPage(int number) {
+    page = number;
     Command next;
     QString error;
-    if (!Command::listPurchases(Platform::IPad, ++page, &next, &error)) return done();
+    if (!Command::listPurchases(Platform(list), page, &next, &error)) return done();
     run(next);
 }

@@ -17,8 +17,8 @@ private slots:
         QTRY_VERIFY(!account.busy());
         QCOMPARE(account.state(), State::SignedIn);
         QVERIFY(account.ownedListComplete());
-        QCOMPARE(account.ownership(1), Ownership::Owned);
-        QCOMPARE(account.ownership(2), Ownership::NotOwned);
+        QCOMPARE(account.ownership(f.app()), Ownership::Owned);
+        QCOMPARE(account.ownership(f.app(2)), Ownership::NotOwned);
         QFile log(LauncherLog::path());
         QVERIFY(log.open(QIODevice::ReadOnly));
         QVERIFY(!log.readAll().contains("someone@"));
@@ -36,9 +36,34 @@ private slots:
         account.check();
         QTRY_VERIFY(!account.busy());
         QCOMPARE(account.state(), State::SignedIn);
-        QCOMPARE(account.ownership(7), Ownership::Owned);
-        QCOMPARE(account.ownership(1), Ownership::Unknown);
+        QCOMPARE(account.ownership(f.app(7)), Ownership::Owned);
+        QCOMPARE(account.ownership(f.app()), Ownership::Unknown);
         QVERIFY(account.whyNot(f.app()).contains("not known whether you own"));
+    }
+    void eachPlatformHasItsOwnList_data() {
+        QTest::addColumn<QString>("fails"); QTest::addColumn<QStringList>("missing");
+        QTest::newRow("both read") << "none" << QStringList();
+        QTest::newRow("the Mac list fails") << "macos" << QStringList{"Mac"};
+        QTest::newRow("the iPad list fails") << "ipad" << QStringList{"iPad"};
+    }
+    void eachPlatformHasItsOwnList() {
+        QFETCH(QString, fails); QFETCH(QStringList, missing);
+        StoreFixture f;
+        f.on("list-purchases", "[ $3 = " + fails.toUtf8() + " ] && exit 1\nif [ $3 = ipad ]; then "
+                                   + page("{\"id\":1,\"bundleID\":\"a.b\"}", 1) + "; else "
+                                   + page("{\"id\":2,\"bundleID\":\"c.d\"}", 1) + "; fi");
+        StoreAccount account(f.options());
+        account.check();
+        QTRY_VERIFY(!account.busy());
+        QCOMPARE(account.state(), State::SignedIn);
+        QCOMPARE(account.incompleteLists(), missing);
+        for (const bool mac : {false, true}) {
+            const Ownership without = missing.contains(mac ? "Mac" : "iPad") ? Ownership::Unknown : Ownership::NotOwned;
+            auto own = f.app(mac ? 2 : 1), other = f.app(mac ? 1 : 2);
+            if (mac) own.platform = other.platform = StoreSearch::Platform::Mac;
+            QCOMPARE(account.ownership(own), without == Ownership::Unknown ? without : Ownership::Owned);
+            QCOMPARE(account.ownership(other), without); // owned on the other platform only
+        }
     }
     void whyAnAppCannotBeInstalled() {
         StoreFixture f;
@@ -53,6 +78,7 @@ private slots:
         app.price.reset();
         QVERIFY(account.whyNot(app).contains("unknown"));
         app.kind = StoreSearch::Kind::Mac;
+        app.platform = StoreSearch::Platform::Mac;
         QVERIFY(account.whyNot(app).startsWith("Mac apps are not downloaded"));
     }
     void oneOperationAtATimeAndCancel() {
