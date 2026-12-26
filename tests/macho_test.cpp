@@ -205,6 +205,7 @@ private slots:
         QTest::addColumn<QByteArray>("image");
         QTest::addColumn<int>("expected");
         const int none = int(MachO::Encryption::None), yes = int(MachO::Encryption::Encrypted), unknown = int(MachO::Encryption::Unknown);
+        const int noCode = int(MachO::Encryption::NoCode);
         const QByteArray plain = thinWith(0, {cryptCmd(0)}), locked = thinWith(0, {dylibCmd(kA), cryptCmd(1)});
         QTest::newRow("cryptid 0") << plain << none;
         QTest::newRow("cryptid 1") << locked << yes;
@@ -217,8 +218,8 @@ private slots:
         QTest::newRow("fat, x86_64 slice ignored") << fat({{0x01000007, 3, thinWith(3, {cryptCmd(1)}, 0x01000007)}, {kArm64, 0, plain}}) << none;
         QTest::newRow("fat, one slice broken") << fat({{kArm64, 0, plain}, {kArm64, 2, thin(2, {kA}).left(40)}}) << unknown;
         QTest::newRow("fat, subtype disagrees") << fat({{kArm64, 2, plain}}) << unknown;
-        QTest::newRow("fat, no arm64") << fat({{0x01000007, 3, thinWith(3, {}, 0x01000007)}}) << unknown;
-        QTest::newRow("thin, not arm64") << thinWith(3, {cryptCmd(0)}, 0x01000007) << unknown;
+        QTest::newRow("fat, no arm64") << fat({{0x01000007, 3, thinWith(3, {}, 0x01000007)}}) << noCode;
+        QTest::newRow("thin, not arm64") << thinWith(3, {cryptCmd(0)}, 0x01000007) << noCode;
         QTest::newRow("not Mach-O") << QByteArray("#!/bin/sh") << unknown;
         QTest::newRow("empty") << QByteArray() << unknown;
         QTest::newRow("truncated header") << plain.left(20) << unknown;
@@ -237,10 +238,37 @@ private slots:
     void encryptionState() {
         QFETCH(QByteArray, image); QFETCH(int, expected);
         QString error;
-        const MachO::Encryption state = MachO::encryption(image, &error);
+        const MachO::Encryption state = MachO::encryption(image, {MachO::kCpuArm64}, &error);
         QCOMPARE(int(state), expected);
         if (state == MachO::Encryption::Unknown) QVERIFY(!error.isEmpty());
         if (state == MachO::Encryption::None) QVERIFY2(error.isEmpty(), qPrintable(error));
+    }
+    void theSliceThisComputerRunsDecides_data() {
+        QTest::addColumn<QByteArray>("image"); QTest::addColumn<int>("onArm"); QTest::addColumn<int>("onIntel");
+        const int none = int(MachO::Encryption::None), yes = int(MachO::Encryption::Encrypted), noCode = int(MachO::Encryption::NoCode);
+        for (const bool locked : {false, true}) {
+            const QByteArray arm = thinWith(0, {cryptCmd(locked)}), intel = thinWith(3, {cryptCmd(!locked)}, MachO::kCpuX86_64);
+            const FatSlice a{MachO::kCpuArm64, 0, arm}, x{MachO::kCpuX86_64, 3, intel};
+            const int ofArm = locked ? yes : none, ofIntel = locked ? none : yes;
+            const QByteArray name = locked ? "arm64 encrypted" : "x86_64 encrypted";
+            QTest::newRow(name + ", arm64 first") << fat({a, x}) << ofArm << ofIntel;
+            QTest::newRow(name + ", x86_64 first") << fat({x, a}) << ofArm << ofIntel;
+            QTest::newRow(name + ", thin arm64") << arm << ofArm << noCode;
+            QTest::newRow(name + ", thin x86_64") << intel << ofIntel << ofIntel;
+            QTest::newRow(name + ", only x86_64 in a fat file") << fat({x}) << ofIntel << ofIntel;
+        }
+        QByteArray i386 = thinWith(3, {}, 7);
+        patch32(i386, 0, 0xfeedface);
+        QTest::newRow("thin i386") << i386 << noCode << noCode;
+        QTest::newRow("fat i386") << fat({{7, 3, i386}}) << noCode << noCode;
+    }
+    void theSliceThisComputerRunsDecides() {
+        QFETCH(QByteArray, image); QFETCH(int, onArm); QFETCH(int, onIntel);
+        QString error;
+        QCOMPARE(int(MachO::encryption(image, {MachO::kCpuArm64, MachO::kCpuX86_64}, &error)), onArm);
+        error.clear();
+        QCOMPARE(int(MachO::encryption(image, {MachO::kCpuX86_64}, &error)), onIntel);
+        QCOMPARE(error.isEmpty(), onIntel != int(MachO::Encryption::NoCode));
     }
     void magicBytesDecideWhetherAFileIsMachO() {
         for (const char *magic : {"\xfe\xed\xfa\xce", "\xce\xfa\xed\xfe", "\xfe\xed\xfa\xcf", "\xcf\xfa\xed\xfe",

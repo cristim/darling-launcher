@@ -20,19 +20,23 @@ static void initIpaResources() { Q_INIT_RESOURCE(ipa_tools); } // not allowed in
 namespace {
 const QString kCancelled = "The import was cancelled.";
 
-// Why an app from an .ipa is never started, from what the header of its executable says.
-QString blockReason(const QString &executable) {
+// Why the app is never started, from what the header of its executable says; empty: it may be (a Mac app only).
+QString blockReason(const QString &executable, bool mac) {
     QFile file(executable);
     uchar *map = QFileInfo(executable).isFile() && file.open(QIODevice::ReadOnly) ? file.map(0, file.size()) : nullptr;
     QString ignored;
-    const auto state = map ? MachO::encryption(QByteArray::fromRawData(reinterpret_cast<const char *>(map), file.size()), &ignored)
+    // An iPhone or iPad app is never started, so only its arm64 code is looked at.
+    const auto state = map ? MachO::encryption(QByteArray::fromRawData(reinterpret_cast<const char *>(map), file.size()),
+                                               mac ? MachO::hostCpus() : QList<quint32>{MachO::kCpuArm64}, &ignored)
                            : MachO::Encryption::Unknown;
     if (state == MachO::Encryption::Encrypted) return "It is protected by FairPlay (its executable is marked as encrypted), so Darling cannot run it.";
-    if (state == MachO::Encryption::Unknown) return "Whether it is protected by FairPlay could not be checked, so it is not started.";
-    return "iPhone and iPad apps are not supported yet.";
+    if (state == MachO::Encryption::NoCode && mac) return "It has no code for this computer's processor, so Darling cannot run it.";
+    if (state != MachO::Encryption::None) return "Whether it is protected by FairPlay could not be checked, so it is not started.";
+    return mac ? QString() : QString("iPhone and iPad apps are not supported yet.");
 }
 
 QString install(const IpaImport::Options &options, const std::atomic_bool &cancelled) {
+    const bool mac = options.kind == StoreSearch::Kind::Mac;
     // Gone however this ends.
     const auto dropIpa = qScopeGuard([&] { QFile::remove(options.ipa); });
     const QString prefix = QFileInfo(options.prefix).canonicalFilePath();
@@ -43,13 +47,13 @@ QString install(const IpaImport::Options &options, const std::atomic_bool &cance
         return "Cannot unpack beside " + prefix + ": the prefix is a filesystem of its own.";
     SafeFs::removeStale(parent, ".ipaimport-");
     QTemporaryDir staging(parent + "/.ipaimport-XXXXXX"); // 0700
-    const QString script = staging.filePath("ipa-unpack.py"), out = staging.filePath("out");
+    const QString script = staging.filePath("app-unpack.py"), out = staging.filePath("out");
     if (!staging.isValid() || !QDir().mkdir(out) || !QFile::copy(":/launcher/ipa/app-unpack.py", script))
         return "Cannot make a staging folder in " + parent;
 
     QProcess python;
     const auto stopPython = qScopeGuard([&] { if (python.state() != QProcess::NotRunning) { python.kill(); python.waitForFinished(-1); } });
-    python.start("/usr/bin/python3", {"-I", "-X", "utf8", script, "ipa", options.ipa, out});
+    python.start("/usr/bin/python3", {"-I", "-X", "utf8", script, mac ? "pkg" : "ipa", options.ipa, out});
     if (!python.waitForStarted()) return "Cannot start /usr/bin/python3.";
     while (!python.canReadLine() && python.state() != QProcess::NotRunning && !cancelled) python.waitForReadyRead(100);
     if (cancelled) return kCancelled;
@@ -70,20 +74,24 @@ QString install(const IpaImport::Options &options, const std::atomic_bool &cance
     if (cancelled) return kCancelled;
     if (app.isEmpty() || python.exitStatus() != QProcess::NormalExit || python.exitCode() != 0) {
         const QString why = QString::fromUtf8(python.readAllStandardError().left(300)).trimmed();
-        return why.isEmpty() ? QString("Cannot unpack the .ipa.") : why;
+        return why.isEmpty() ? QString("Cannot unpack the %1.").arg(mac ? ".pkg" : ".ipa") : why;
     }
     if (!QFile::remove(options.ipa)) return "Cannot delete " + options.ipa + ", so nothing was installed.";
 
-    const QString relative = "Payload/" + app, plist = out + '/' + relative + "/Info.plist";
+    // An iPhone or iPad bundle is flat; a Mac bundle has everything in Contents.
+    const QString relative = "Payload/" + app, contents = out + '/' + relative + (mac ? "/Contents" : "");
+    const QString plist = contents + "/Info.plist";
     if (QFileInfo(plist).size() > 8 << 20) return "The app's Info.plist is too large.";
     const QString executable = LauncherCore::declaredExecutable(plist);
     if (executable.isEmpty()) return "Bundle has no valid CFBundleExecutable";
-    if (!QFileInfo(out + '/' + relative + '/' + executable).isFile()) return "Bundle executable is missing";
+    const QString binary = contents + (mac ? "/MacOS/" : "/") + executable;
+    if (!QFileInfo(binary).isFile()) return "Bundle executable is missing";
     const QString name = LauncherCore::appPreview(out, relative).name;
-    const QString blocked = blockReason(out + '/' + relative + '/' + executable);
+    const QString blocked = blockReason(binary, mac);
 
-    const QJsonObject record{{"name", name}, {"bundle", "Applications/" + app}, {"executable", executable},
-                             {"source", relative}, {"chain", QJsonArray{}}, {"blocked", blocked}};
+    QJsonObject record{{"name", name}, {"bundle", "Applications/" + app}, {"executable", executable},
+                       {"source", relative}, {"chain", QJsonArray{}}, {"origin", "app-store"}};
+    if (!blocked.isEmpty()) record.insert("blocked", blocked); // the key alone blocks
     if (options.unpacked) options.unpacked();
     QString error;
     // Recorded before the app gets its name, so it is never there without its "blocked".

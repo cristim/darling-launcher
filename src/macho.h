@@ -7,11 +7,14 @@
 #include <functional>
 #include <optional>
 
-// Minimal reader for the dependent-library names of a 64-bit arm64 Mach-O image (thin or fat).
+// Minimal reader for 64-bit Mach-O images (thin or fat): the dependent-library names of the arm64 code, and whether
+// the code that would run is encrypted.
 // Input is untrusted: every size and offset is bounded and rejected loudly.
 namespace MachO {
 constexpr quint32 kSubtypeArm64 = 0;
 constexpr quint32 kSubtypeArm64e = 2;
+constexpr quint32 kCpuArm64 = 0x0100000c;
+constexpr quint32 kCpuX86_64 = 0x01000007;
 
 // True when the first four bytes are a Mach-O or fat magic in either byte order (including FAT_MAGIC_64). Any file that
 // starts with one is treated as executable code, whatever its name; 0xcafebabe also matches Java classes on purpose.
@@ -36,12 +39,17 @@ bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool al
 // header is enough). Empty for an image with no arm64 slice. Fails on anything that is not a Mach-O.
 bool arm64Subtypes(const QByteArray &head, QList<quint32> *subtypes, QString *error);
 
-enum class Encryption { None, Encrypted, Unknown };
-// Whether a thin or fat image's arm64 code is encrypted (LC_ENCRYPTION_INFO[_64] with cryptid != 0), from the headers
-// only. Every arm64 slice is read: one encrypted slice makes the image Encrypted, even when another one is broken,
-// and *error may then be set. None needs all of them to be well formed; a malformed image or one without an arm64
-// slice is Unknown, with the reason in *error.
-Encryption encryption(const QByteArray &image, QString *error);
+// The cputypes Darling can run on this computer, the one a launch takes first. On arm64 mldr takes the arm64 slice and
+// otherwise x86_64, which needs a runtime built with FEXCore.
+QList<quint32> hostCpus();
+
+enum class Encryption { None, Encrypted, Unknown, NoCode };
+// Whether the code of a thin or fat image that would run is encrypted (LC_ENCRYPTION_INFO[_64] with cryptid != 0), from
+// the headers only. That code is the slices of the first cputype in `cpus` the image has; all of them are read: one
+// encrypted slice makes the image Encrypted, even when another one is broken, and *error may then be set. None needs all
+// of them to be well formed; a malformed image is Unknown and one without code for any of `cpus` is NoCode, both with
+// the reason in *error.
+Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error);
 
 using Resolver = std::function<std::optional<QByteArray>(const QString &installName)>;
 struct Closure {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A fake ipatool, a store service on 127.0.0.1 and a synthetic .ipa. Nothing leaves this machine.
 #pragma once
+#include "macho_fixture.h"
 #include "storeaccount.h"
 #include <QDir>
 #include <QProcess>
@@ -17,6 +18,47 @@ inline bool put(const QString &path, const QByteArray &data) {
 }
 inline QByteArray page(const QByteArray &apps, int total) {
     return "echo '{\"apps\":[" + apps + "],\"totalCount\":" + QByteArray::number(total) + "}'";
+}
+
+inline QByteArray image(int cryptid, quint32 cpu = 0x0100000c) {
+    QByteArray c; put32(c, 0x2c); put32(c, 24); put32(c, 0x4000); put32(c, 0x1000); put32(c, cryptid); put32(c, 0);
+    return thinWith(cpu == 0x0100000c ? 0 : 3, {c}, cpu);
+}
+// A flat component package: a XAR of PackageInfo and a gzipped cpio (odc) of the folder argv[1], installed to
+// /Applications.
+inline const char *kMakePkg = R"(
+import gzip, hashlib, os, struct, sys, zlib
+def cpio(name, mode, data):
+    name = name.encode() + b'\0'
+    head = '070707' + ''.join('%06o' % v for v in (0, 0, mode, 0, 0, 1, 0)) + '%011o%06o%011o' % (0, len(name), len(data))
+    return head.encode() + name + data
+payload = b''
+for folder, folders, files in os.walk(sys.argv[1]):
+    folders.sort()
+    for entry in folders + sorted(files):
+        path = os.path.join(folder, entry)
+        name = './' + os.path.relpath(path, sys.argv[1])
+        payload += cpio(name, 0o40755, b'') if os.path.isdir(path) else cpio(name, 0o100755, open(path, 'rb').read())
+payload += cpio('TRAILER!!!', 0, b'')
+info = b'<?xml version="1.0"?><pkg-info format-version="2" install-location="/Applications"/>'
+heap, toc = bytes(20), '<checksum style="sha1"><offset>0</offset><size>20</size></checksum>'
+for number, (name, data) in enumerate((('PackageInfo', info), ('Payload', gzip.compress(payload, mtime=0))), 1):
+    digest = hashlib.sha1(data).hexdigest()
+    toc += ('<file id="%d"><name>%s</name><type>file</type><data><offset>%d</offset><length>%d</length><size>%d</size>'
+            '<encoding style="application/octet-stream"/><archived-checksum style="sha1">%s</archived-checksum>'
+            '<extracted-checksum style="sha1">%s</extracted-checksum></data></file>'
+            % (number, name, len(heap), len(data), len(data), digest, digest))
+    heap += data
+toc = ('<?xml version="1.0" encoding="UTF-8"?><xar><toc>' + toc + '</toc></xar>').encode()
+packed = zlib.compress(toc)
+heap = hashlib.sha1(packed).digest() + heap[20:]
+open(sys.argv[2], 'wb').write(struct.pack('>4sHHQQI', b'xar!', 28, 1, len(packed), len(toc), 1) + packed + heap)
+)";
+
+inline bool makePkg(const QString &tree, const QString &package) {
+    QProcess python;
+    python.start("/usr/bin/python3", {"-I", "-c", kMakePkg, tree, package});
+    return python.waitForFinished() && python.exitCode() == 0;
 }
 
 struct StoreFixture {

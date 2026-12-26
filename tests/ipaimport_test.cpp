@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Synthetic .ipa files only.
+// Synthetic .ipa and .pkg files only.
 #include "core.h"
 #include "ipaimport.h"
-#include "macho_fixture.h"
+#include "store_fixture.h"
 #include "safefs.h"
 #include <QDir>
 #include <QProcess>
@@ -12,10 +12,6 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 
-static QByteArray image(int cryptid) {
-    QByteArray c; put32(c, 0x2c); put32(c, 24); put32(c, 0x4000); put32(c, 0x1000); put32(c, cryptid); put32(c, 0);
-    return thinWith(0, {c});
-}
 static void write(const QString &path, const QByteArray &data) {
     QDir().mkpath(QFileInfo(path).path());
     QFile file(path);
@@ -43,6 +39,14 @@ struct Case {
         zip.setWorkingDirectory(tree);
         zip.start("/usr/bin/python3", {"-I", "-m", "zipfile", "-c", options.ipa, "Payload", "iTunesMetadata.plist"});
         QVERIFY(zip.waitForFinished() && zip.exitCode() == 0);
+    }
+    void pkg(const QByteArray &executable) {
+        const QString tree = dir.path() + "/root", contents = tree + "/A.app/Contents";
+        write(contents + "/Info.plist", "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleName</key><string>Name</string>"
+                                        "<key>CFBundleExecutable</key><string>App</string></dict></plist>");
+        write(contents + "/MacOS/App", executable);
+        options.kind = StoreSearch::Kind::Mac;
+        QVERIFY(makePkg(tree, options.ipa));
     }
     QString run() {
         IpaImport::Importer importer(options);
@@ -84,6 +88,31 @@ private slots:
         QCOMPARE(record.value("name").toString(), QString("Name"));
         QCOMPARE(record.value("bundle").toString(), QString("Applications/A.app"));
         QCOMPARE(record.value("executable").toString(), QString("App"));
+        QCOMPARE(record.value("origin").toString(), QString("app-store"));
+        QVERIFY2(record.value("blocked").toString().contains(reason), qPrintable(record.value("blocked").toString()));
+    }
+    void macAppsAreBlockedOnlyWhenTheyCannotRun_data() {
+        QTest::addColumn<QByteArray>("executable"); QTest::addColumn<QString>("reason");
+        QByteArray i386 = thinWith(3, {}, 7);
+        patch32(i386, 0, 0xfeedface);
+        // x86_64 code runs on both hosts, so these rows do not depend on the one the test is built for.
+        QTest::newRow("not encrypted") << image(0, 0x01000007) << "";
+        QTest::newRow("encrypted") << image(1, 0x01000007) << "protected by FairPlay (";
+        QTest::newRow("unknown") << QByteArray("text") << "could not be checked";
+        QTest::newRow("no code for this processor") << i386 << "no code for this computer's processor";
+    }
+    void macAppsAreBlockedOnlyWhenTheyCannotRun() {
+        QFETCH(QByteArray, executable); QFETCH(QString, reason);
+        Case c; c.pkg(executable);
+        QCOMPARE(c.run(), QString());
+        QVERIFY(!QFileInfo::exists(c.options.ipa));
+        QCOMPARE(c.staging(), QStringList());
+        QVERIFY(QFileInfo::exists(c.prefix + "/Applications/A.app/Contents/MacOS/App"));
+        const auto record = LauncherCore::loadCatalog(c.prefix).value("apps").toArray().first().toObject();
+        QCOMPARE(record.value("name").toString(), QString("Name"));
+        QCOMPARE(record.value("executable").toString(), QString("App"));
+        QCOMPARE(record.value("origin").toString(), QString("app-store"));
+        QCOMPARE(record.contains("blocked"), !reason.isEmpty());
         QVERIFY2(record.value("blocked").toString().contains(reason), qPrintable(record.value("blocked").toString()));
     }
     void refusalsAndCancelLeaveNothing_data() {

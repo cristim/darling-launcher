@@ -9,8 +9,9 @@
 namespace {
 using LauncherCore::fail;
 const quint32 kMhMagic64 = 0xfeedfacf;
+const quint32 kMhMagic32 = 0xfeedface;
 const quint32 kFatMagic = 0xcafebabe;
-const quint32 kCpuArm64 = 0x0100000c;
+using MachO::kCpuArm64;
 const quint32 kSubtypeMask = 0x00ffffff;
 const quint64 kHeaderSize = 32;
 const quint64 kLoadCmdMin = 8;
@@ -40,16 +41,16 @@ bool isDylibCmd(quint32 cmd) { return std::find(std::begin(kDylibCmds), std::end
 
 struct Slice { QByteArrayView bytes; quint32 subtype; };
 
-// Checks a thin arm64 image's header and calls visit for each load command, whose bounds are checked by then. visit
+// Checks the header of a thin image for `cpu` and calls visit for each load command, whose bounds are checked by then. visit
 // returns false, with *error set, to stop.
-bool walkCommands(QByteArrayView s, quint32 *subtype, QString *error,
+bool walkCommands(QByteArrayView s, quint32 wantedCpu, quint32 *subtype, QString *error,
                   const std::function<bool(quint32 cmd, quint32 cmdsize, quint64 pos)> &visit) {
     quint32 magic, cpu, sub, ncmds, sizeofcmds;
     if (!u32(s, 0, false, &magic) || !u32(s, 4, false, &cpu) || !u32(s, 8, false, &sub) ||
         !u32(s, 16, false, &ncmds) || !u32(s, 20, false, &sizeofcmds))
         return fail(error, "Mach-O header is truncated");
     if (magic != kMhMagic64) return fail(error, "Not a little-endian 64-bit Mach-O image");
-    if (cpu != kCpuArm64) return fail(error, "Mach-O image is not arm64");
+    if (cpu != wantedCpu) return fail(error, "Mach-O image is not for the expected processor");
     *subtype = sub & kSubtypeMask;
     if (ncmds > kMaxNcmds) return fail(error, "Mach-O has too many load commands");
     if (sizeofcmds > kMaxSizeofcmds) return fail(error, "Mach-O load commands are too large");
@@ -69,7 +70,7 @@ bool walkCommands(QByteArrayView s, quint32 *subtype, QString *error,
 }
 
 bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtype, QString *error) {
-    return walkCommands(s, subtype, error, [&](quint32 cmd, quint32 cmdsize, quint64 pos) {
+    return walkCommands(s, kCpuArm64, subtype, error, [&](quint32 cmd, quint32 cmdsize, quint64 pos) {
         if (isDylibCmd(cmd)) {
             quint32 nameOff;
             if (cmdsize < kDylibCmdMin || !u32(s, pos + 8, false, &nameOff)) return fail(error, "Dylib command is too small");
@@ -84,7 +85,7 @@ bool readThin(QByteArrayView s, QList<MachO::Dependency> *names, quint32 *subtyp
     });
 }
 
-bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, Slice *out, bool *fallback, QString *error) {
+bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, Slice *out, bool *fallback, QString *error, quint32 wantedCpu = kCpuArm64) {
     const QByteArrayView all(image);
     quint32 magic;
     if (!u32(all, 0, true, &magic)) return fail(error, "Mach-O file is too short");
@@ -94,7 +95,7 @@ bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, S
         if (!u32(all, 4, false, &cpu) || !u32(all, 8, false, &sub)) return fail(error, "Mach-O header is truncated");
         *out = {all, sub & kSubtypeMask};
         *fallback = (*out).subtype != preferred;
-        if (cpu == kCpuArm64 && *fallback && !allowFallback) return fail(error, "Image has no slice for the requested arm64 subtype");
+        if (cpu == wantedCpu && *fallback && !allowFallback) return fail(error, "Image has no slice for the requested arm64 subtype");
         return true;
     }
     quint32 n;
@@ -121,7 +122,7 @@ bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, S
     const Arch *chosen = nullptr, *other = nullptr;
     int others = 0;
     for (const Arch &a : arches) {
-        if (a.cpu != kCpuArm64) continue;
+        if (a.cpu != wantedCpu) continue;
         if ((a.sub & kSubtypeMask) == preferred) chosen = &a;
         else { other = &a; ++others; }
     }
@@ -132,6 +133,28 @@ bool pickSlice(const QByteArray &image, quint32 preferred, bool allowFallback, S
     }
     if (!chosen) return fail(error, "Image has no slice for the requested arm64 subtype");
     *out = {all.mid(chosen->offset, chosen->size), chosen->sub & kSubtypeMask};
+    return true;
+}
+
+// The masked cpusubtypes of the slices for `cpu`, from the arch table or the thin header.
+bool cpuSubtypes(const QByteArray &head, quint32 wantedCpu, QList<quint32> *subtypes, QString *error) {
+    const QByteArrayView all(head);
+    subtypes->clear();
+    quint32 magic;
+    if (!u32(all, 0, true, &magic)) return fail(error, "Mach-O file is too short");
+    if (magic == kFatMagic) {
+        quint32 n;
+        if (!u32(all, 4, true, &n) || n == 0 || n > kMaxFatArch) return fail(error, "Fat header is invalid");
+        for (quint32 i = 0; i < n; ++i) {
+            quint32 cpu, sub;
+            if (!u32(all, 8 + 20ull * i, true, &cpu) || !u32(all, 12 + 20ull * i, true, &sub)) return fail(error, "Fat arch table is truncated");
+            if (cpu == wantedCpu) subtypes->append(sub & kSubtypeMask);
+        }
+        return true;
+    }
+    quint32 cpu, sub;
+    if (!u32(all, 0, false, &magic) || magic != kMhMagic64 || !u32(all, 4, false, &cpu) || !u32(all, 8, false, &sub)) return fail(error, "Not a 64-bit Mach-O image");
+    if (cpu == wantedCpu) subtypes->append(sub & kSubtypeMask);
     return true;
 }
 }
@@ -146,24 +169,15 @@ bool hasMachOMagic(const QByteArray &head) {
 }
 
 bool arm64Subtypes(const QByteArray &head, QList<quint32> *subtypes, QString *error) {
-    const QByteArrayView all(head);
-    subtypes->clear();
-    quint32 magic;
-    if (!u32(all, 0, true, &magic)) return fail(error, "Mach-O file is too short");
-    if (magic == kFatMagic) {
-        quint32 n;
-        if (!u32(all, 4, true, &n) || n == 0 || n > kMaxFatArch) return fail(error, "Fat header is invalid");
-        for (quint32 i = 0; i < n; ++i) {
-            quint32 cpu, sub;
-            if (!u32(all, 8 + 20ull * i, true, &cpu) || !u32(all, 12 + 20ull * i, true, &sub)) return fail(error, "Fat arch table is truncated");
-            if (cpu == kCpuArm64) subtypes->append(sub & kSubtypeMask);
-        }
-        return true;
-    }
-    quint32 cpu, sub;
-    if (!u32(all, 0, false, &magic) || magic != kMhMagic64 || !u32(all, 4, false, &cpu) || !u32(all, 8, false, &sub)) return fail(error, "Not a 64-bit Mach-O image");
-    if (cpu == kCpuArm64) subtypes->append(sub & kSubtypeMask);
-    return true;
+    return cpuSubtypes(head, kCpuArm64, subtypes, error);
+}
+
+QList<quint32> hostCpus() {
+#if defined(__aarch64__)
+    return {kCpuArm64, kCpuX86_64};
+#else
+    return {kCpuX86_64};
+#endif
 }
 
 bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool allowFallback, Dependencies *out, QString *error) {
@@ -177,10 +191,16 @@ bool readDependencies(const QByteArray &image, quint32 preferredSubtype, bool al
     return true;
 }
 
-Encryption encryption(const QByteArray &image, QString *error) {
+Encryption encryption(const QByteArray &image, const QList<quint32> &cpus, QString *error) {
     QList<quint32> subtypes;
-    if (!arm64Subtypes(image, &subtypes, error)) return Encryption::Unknown;
-    if (subtypes.isEmpty()) { fail(error, "Image has no arm64 slice"); return Encryption::Unknown; }
+    quint32 cpu = 0, magic = 0;
+    const bool thin32 = u32(image, 0, false, &magic) && magic == kMhMagic32; // i386 or older: nothing here runs it
+    for (const quint32 candidate : thin32 ? QList<quint32>() : cpus) {
+        cpu = candidate;
+        if (!cpuSubtypes(image, cpu, &subtypes, error)) return Encryption::Unknown;
+        if (!subtypes.isEmpty()) break;
+    }
+    if (subtypes.isEmpty()) { fail(error, "Image has no code for this processor"); return Encryption::NoCode; }
     bool encrypted = false, unreadable = false;
     for (const quint32 wanted : subtypes) {
         Slice slice; bool fallback = false; quint32 sub = 0, sizeofcmds = 0;
@@ -195,7 +215,7 @@ Encryption encryption(const QByteArray &image, QString *error) {
             encrypted = encrypted || cryptid != 0;
             return true;
         };
-        if (!pickSlice(image, wanted, false, &slice, &fallback, error) || !walkCommands(slice.bytes, &sub, error, visit))
+        if (!pickSlice(image, wanted, false, &slice, &fallback, error, cpu) || !walkCommands(slice.bytes, cpu, &sub, error, visit))
             unreadable = true;
         else if (sub != slice.subtype) { fail(error, "Fat arch subtype disagrees with the slice header"); unreadable = true; }
         else if (!u32(slice.bytes, 20, false, &sizeofcmds) || walked != sizeofcmds) { // a low ncmds would hide a command
