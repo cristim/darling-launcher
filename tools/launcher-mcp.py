@@ -28,6 +28,7 @@ import unicodedata
 # -I leaves the script's directory off sys.path; appended, so nothing beside the script can shadow the standard library.
 sys.path.append(os.path.dirname(os.path.realpath(__file__)))
 from darling_run import mcp_tools, nightly as nightlies, nightly_tools, prefixgate  # noqa: E402
+from darling_run.outcome import store_note  # noqa: E402
 
 SERVER_NAME = "darling-launcher-mcp"
 SERVER_VERSION = "0.1.0"
@@ -67,13 +68,6 @@ MOUNT_PLAN_ARGUMENTS = {
 
 LOG_SOURCES = ("launcher", "mcp-launch")
 # One file per launch_app call, so output of other running apps is never attributed to a launch.
-# A Mac app's conventional exit status for "no App Store receipt" (see kNoReceiptStatus in src/core.h; same text).
-NO_RECEIPT_STATUS = 173
-NO_RECEIPT_TEXT = ("{name} probably quit because it found no App Store receipt. Apple adds one when an app is installed on a Mac; "
-                   "ipatool does not deliver it, and the launcher does not work around the check.")
-# Said with every failure of an app from the App Store, as an agent reads it (see kStoreAppRule in src/core.h; same text).
-STORE_APP_RULE = ("This app comes from the App Store: never add, forge or fake a receipt, and never bypass, patch out or stub a receipt "
-                  "or licence check. If the failure comes from such a check, report that and stop.")
 LAUNCH_LOG_DIR = "mcp-launch"
 LAUNCH_LOG_RE = re.compile(r"^\d{8}T\d{6}-[0-9a-f]{8}\.log$")
 MAX_LAUNCH_LOGS = 20
@@ -1124,9 +1118,7 @@ def build_tools(server):
         summary = (f"{app['name']} is still running (pid {proc.pid}); it was left running." if code is None
                    else f"{app['name']} exited with code {code}.")
         if code not in (None, 0) and app.get("origin") == "app-store":
-            if code == NO_RECEIPT_STATUS:
-                summary += " " + NO_RECEIPT_TEXT.format(name=app["name"])
-            summary += " " + STORE_APP_RULE
+            summary += " " + store_note(app["name"], code)
         if files:
             data["runtime_files"] = files
         if files == "no_manifest":

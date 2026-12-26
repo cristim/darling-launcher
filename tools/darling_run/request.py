@@ -61,23 +61,31 @@ def _catalog(prefix, label):
 
 
 def _check_blocked(exe, label):
-    """Refuses an executable in a bundle that the catalog of a prefix above it marks as blocked. exe is resolved, and
-    folders are compared as files, so another spelling of the path or a link does not help."""
+    """Refuses an executable in a bundle that the catalog of a prefix above it marks as blocked, and returns whether one
+    marks its bundle as from the App Store. exe is resolved, and folders are compared as files, so another spelling of
+    the path or a link does not help."""
+    from_store = False
     above = [exe]
     while os.path.dirname(above[-1]) != above[-1]:
         above.append(os.path.dirname(above[-1]))
     for index in range(1, len(above)):
         for record in _catalog(above[index], label):
-            if "blocked" not in record:
+            blocked, store = "blocked" in record, record.get("origin") == "app-store"
+            if not blocked and not store:
                 continue
             try:
                 bundle = os.stat(os.path.join(above[index], record["bundle"]))
             except FileNotFoundError:
                 continue
             except (OSError, ValueError, TypeError, KeyError):
+                if not blocked:  # only a block has to be certain
+                    continue
                 raise RequestError(f"{label}: cannot tell whether it is in a blocked app of {above[index]}")
             if any(os.path.samestat(bundle, os.stat(path)) for path in above[:index]):
-                raise RequestError(f"{label} is in an app that the launcher never starts: {record.get('blocked')}")
+                if blocked:
+                    raise RequestError(f"{label} is in an app that the launcher never starts: {record.get('blocked')}")
+                from_store = True
+    return from_store
 
 
 def _regex(value, label):
@@ -198,7 +206,7 @@ def _app(value, label, config, dprefix, taken):
     exe = _path(value["exe"], f"{label}.exe", config.app_roots + (config.mount_root, dprefix), os.path.isfile)
     if not os.access(exe, os.X_OK):
         raise RequestError(f"{label}.exe is not executable: {exe}")
-    _check_blocked(exe, f"{label}.exe")
+    from_store = _check_blocked(exe, f"{label}.exe")
     sha256 = None
     if "sha256" in value:
         sha256 = _sha256(value["sha256"], f"{label}.sha256")
@@ -206,7 +214,7 @@ def _app(value, label, config, dprefix, taken):
         if changed:
             raise RequestError(f"{label}.exe: {changed}")
     # Keys only when asked for: a request without them stays what it was.
-    own = {}
+    own = {"origin": "app-store"} if from_store else {}  # taken now: the guest can change the catalog later
     if "env" in value:
         own["env"] = _env(value["env"], f"{label}.env", config, session=("DARLING_LAUNCHD_STDERR",))
     if "prepend" in value:

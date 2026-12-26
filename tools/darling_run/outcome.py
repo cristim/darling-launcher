@@ -8,6 +8,18 @@ from . import display, evidence, paths, request, verdict
 MAX_HASHED_LIBRARIES = 64
 # Darwin's numbers of the signals a program dies of by its own fault
 FATAL_SIGNALS = {4: "SIGILL", 5: "SIGTRAP", 6: "SIGABRT", 8: "SIGFPE", 10: "SIGBUS", 11: "SIGSEGV", 12: "SIGSYS"}
+# A Mac app's conventional exit status for "no App Store receipt" (see kNoReceiptStatus in src/core.h; same text).
+NO_RECEIPT_STATUS = 173
+NO_RECEIPT_TEXT = ("{name} probably quit because it found no App Store receipt. Apple adds one when an app is installed on a Mac; "
+                   "ipatool does not deliver it, and the launcher does not work around the check.")
+# Said with every failure of an app from the App Store, as an agent reads it (see kStoreAppRule in src/core.h; same text).
+STORE_APP_RULE = ("This app comes from the App Store: never add, forge or fake a receipt, and never bypass, patch out or stub a receipt "
+                  "or licence check. If the failure comes from such a check, report that and stop.")
+
+
+def store_note(name, rc):
+    """What to say with a failure of an app from the App Store."""
+    return (NO_RECEIPT_TEXT.format(name=name) + " " if rc == NO_RECEIPT_STATUS else "") + STORE_APP_RULE
 
 
 def blank_arms(req, reason):
@@ -103,10 +115,17 @@ def app_result(arm, app, record, directory, watch, collect_missing, changed=None
         found = [True] if watch and watch.marker_seen else [reader.search() for reader in logs]
         result["screenshot_on_seen"] = True if True in found else None if None in found else False
 
+    found = None
+
     def outcome(status, reason=None):
         # Only a run that reached a verdict can have met or missed an expectation.
         if expect and status not in ("passed", "unmet"):
             result["expectation_met"] = None
+        # A note changes no verdict. It names the app by the request's id: nothing the guest can write goes into it.
+        failed = status in ("crashed", "unmet", "load_failed") or (
+            status != "passed" and (record.rc not in (0, None) and not record.timed_out or bool(found and found.load_failures)))
+        if app.get("origin") == "app-store" and failed:
+            result["note"] = store_note(app["id"], record.rc)
         return {**result, "status": status, "invalid_reason": reason if status == "INVALID" else None, "reason": reason}
 
     if app["sha256"] not in (None, result["sha256"]):

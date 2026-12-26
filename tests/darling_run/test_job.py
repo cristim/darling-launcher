@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "tools"))
-from darling_run import config, job, manifest, paths, prefixgate, request, rundir, teardown  # noqa: E402
+from darling_run import config, job, manifest, mcp_tools, outcome, paths, prefixgate, request, rundir, teardown  # noqa: E402
 sys.path.insert(0, str(HERE))
 import manifest_fixture  # noqa: E402
 
@@ -379,6 +379,32 @@ class JobTest(Fixture):
 
     def apps_of(self, state, arm=0):
         return {app["id"]: app for app in state["arms"][arm]["apps"]}
+
+    def test_a_failed_app_from_the_store_gets_a_note(self):
+        os.makedirs(self.top + "/apps/.darling-launcher")
+        catalog = Path(self.top, "apps/.darling-launcher/catalog.json")
+        bundles = ("gone", "fail", "fine", "wanted", "other")
+        for name in bundles:
+            os.makedirs(f"{self.top}/apps/{name}.app")
+        catalog.write_text(json.dumps({"apps": [
+            {"bundle": f"{name}.app", "name": "GUEST TEXT", "origin": "App-Store" if name == "other" else "app-store"}
+            for name in bundles] + [{"bundle": 7, "origin": "app-store"}]}))
+        wanted = {"expect": {"regex": r"RESULT (\w+)", "want": "PASS", "rc": 173}}
+        apps = [(name, body, {"exe": self.script(f"apps/{name}.app/run", body), **extra}) for name, body, extra in (
+            ("gone", "exit 173", {}), ("fail", "exit 3", {}), ("fine", "true", {}),
+            ("wanted", "echo RESULT PASS; exit 173", wanted), ("other", "exit 173", {}))]
+        running = self.job(apps)
+        catalog.write_text("{}")  # what the request saw counts
+        running.run()
+        state = running.run_dir.state()  # as saved
+        results = self.apps_of(state)
+        self.assertEqual({k: v["status"] for k, v in results.items()},
+                         {"gone": "exited", "fail": "exited", "fine": "exited", "wanted": "passed", "other": "exited"})
+        self.assertEqual({k: v["note"] for k, v in results.items() if "note" in v},
+                         {"gone": outcome.NO_RECEIPT_TEXT.format(name="gone") + " " + outcome.STORE_APP_RULE,
+                          "fail": outcome.STORE_APP_RULE})
+        views = {app["id"]: app for app in mcp_tools.page("r", state, 0, 20)["apps"]}
+        self.assertEqual(views["gone"]["note"], results["gone"]["note"])  # not cut like the guest's texts
 
     def test_arms_env_verdicts_and_shared_session(self):
         lib = self.top + "/over/lib"

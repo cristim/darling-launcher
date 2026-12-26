@@ -213,6 +213,8 @@ Results:
   `prepend` has no `expect_loaded` path) or `INVALID` (with `invalid_reason`: never ran, or nothing can be concluded).
   `passed` needs the wanted verdict and the wanted exit code; `expectation_met` is `null` for
   any status other than `passed` and `unmet`.
+- A failed app that the prefix's catalog marked as from the App Store when the run was requested also has a `note`, with
+  the same words as `launch_app` (see [App Store apps](app-store.md)); its status stays what it is.
 - Per app: exit code, times, `verdict` and `context`, crash, `child_crashes` and `raises`, missing-symbol
   counts, `loaded`, `display`, windows, `windows_late`, screenshots, `screenshot_on_seen`, leftover processes, log path (and `stderr` path with `separate_stderr`) and SHA-256. Per arm:
   effective environment in host and guest form, override and policy hashes. Teardown signals

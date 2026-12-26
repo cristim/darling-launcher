@@ -170,4 +170,4 @@ App Store (`src/storesearch.*`, `src/ipatool*.*`, `src/storeaccount.*`, `src/sto
 
 An app that must not start carries `"blocked": "<reason>"` in the catalog. It is written before the app gets its final name, so an interrupted install can leave a record without an app, but never an app without its block. Every launcher feature that starts an app asks for it: the window, a recovery popup, a fix result, the run engine and the MCP server.
 
-Every app from the App Store carries `"origin": "app-store"`. With it, exit code 173 is shown as a missing receipt and not as a failure (except in `run_apps`), and every agent prompt forbids forging a receipt or bypassing a licence check.
+Every app from the App Store carries `"origin": "app-store"`. With it, exit code 173 is shown as a missing receipt and not as a failure, and every agent prompt forbids forging a receipt or bypassing a licence check.

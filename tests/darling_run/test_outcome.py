@@ -19,13 +19,13 @@ class OutcomeTest(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name)
 
-    def result(self, log, rc=0, want="PASS", code=0, prepend=False, loaded=(), noexec=False, expect=True, timed_out=False, pid=None):
+    def result(self, log, rc=0, want="PASS", code=0, prepend=False, loaded=(), noexec=False, expect=True, timed_out=False, pid=None, origin="app-store"):
         (self.dir / "log").write_text(log)
         arm = {"expect": {"a": {"regex": r"RESULT (\w+)", "want": want, "rc": code}} if expect else {},
                "expect_loaded": {"a": list(loaded)},
                "prepend": {"framework": [], "library": [], "insert": ["/x"] if prepend else []}}
         record = spec.AppRecord(start=1, end=2, rc=rc, noexec=noexec, timed_out=timed_out, pid=pid)
-        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False, "sha256": None, "display": "wayland"}, record, str(self.dir), None, False)
+        return outcome.app_result(arm, {"id": "a", "exe": str(self.dir / "log"), "separate_stderr": False, "sha256": None, "display": "wayland", "origin": origin}, record, str(self.dir), None, False)
 
     def check(self, result, status, met):
         self.assertEqual((result["status"], result["expectation_met"]), (status, met), result)
@@ -51,6 +51,16 @@ class OutcomeTest(unittest.TestCase):
         for rc in (1, 139):
             self.check(self.result("RESULT PASS\n", rc=rc), "unmet", False)
         self.check(self.result("RESULT PASS\n", rc=139, code=139), "passed", True)
+
+    def test_which_results_of_a_store_app_count_as_failed(self):
+        for noted, options in ((True, {"want": "FAIL"}), (True, {"log": CRASH, "expect": False}),
+                               (True, {"log": "dyld: Library not loaded: /x\n", "expect": False}),
+                               (True, {"log": "dyld: Library not loaded: /x\n"}),  # INVALID, for want of a verdict
+                               (True, {"log": "dyld: Library not loaded: /x\n", "rc": 124, "timed_out": True}),
+                               (False, {"loaded": [{"name": "x", "path": "/x"}]}),  # unverified, and the app did not fail
+                               (False, {"rc": 124, "timed_out": True, "expect": False})):
+            result = self.result(options.pop("log", "RESULT PASS\n"), **options)
+            self.assertEqual("note" in result, noted, result)
 
     def test_wrong_verdict_and_crash(self):
         self.check(self.result("RESULT PASS\n", want="FAIL"), "unmet", False)

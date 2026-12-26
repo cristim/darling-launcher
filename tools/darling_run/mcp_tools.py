@@ -27,7 +27,8 @@ def _app_view(arm, app):
         view["loaded_count"] = len(view.pop("loaded"))
     if "context" in view:
         view["context"] = view["context"][-MAX_ITEMS:]
-    return _trim(view)
+    # The note is the engine's own text and longer than MAX_TEXT: half of a rule would not do.
+    return {**_trim(view), **({"note": view["note"][:2 * MAX_TEXT + 200]} if "note" in view else {})}
 
 
 def apps_of(state):

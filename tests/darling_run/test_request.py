@@ -66,7 +66,7 @@ class RequestTest(unittest.TestCase):
         def write(*records):
             catalog.write_text(json.dumps({"apps": list(records)}))
 
-        record = {"bundle": "Applications/S.app", "blocked": "why not"}
+        record = {"bundle": "Applications/S.app", "blocked": "why not", "origin": "app-store"}  # as every iPad app
         write(record)
         for exe in (bundle + "/run", self.top + "/apps/link", self.top + "/apps/S2.app/run",
                     self.top + "/apps/p2/Applications/S.app/run"):

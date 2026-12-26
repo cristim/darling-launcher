@@ -156,7 +156,6 @@
 - A Mac search finds the Mac version of an app for iPad and Mac by a device name in Apple's public reply. Apple does not
   document that sign; a wrong guess ends in an error after the app was added to the account.
 - An unencrypted iOS executable inside a Mac package would not be recognized as one, and would be started.
-- `run_apps` runs do not explain exit code 173.
 - ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still
   offers to sign in.
 - When the size of an app is unknown, free space is checked while it downloads; only the 6 GB
