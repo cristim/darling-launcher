@@ -42,27 +42,35 @@ private slots:
     }
     void eachPlatformHasItsOwnList_data() {
         QTest::addColumn<QString>("fails"); QTest::addColumn<QStringList>("missing");
-        QTest::newRow("both read") << "none" << QStringList();
+        QTest::newRow("all read") << "none" << QStringList();
         QTest::newRow("the Mac list fails") << "macos" << QStringList{"Mac"};
         QTest::newRow("the iPad list fails") << "ipad" << QStringList{"iPad"};
+        QTest::newRow("the iPhone list fails") << "iphone" << QStringList{"iPhone"};
     }
     void eachPlatformHasItsOwnList() {
         QFETCH(QString, fails); QFETCH(QStringList, missing);
+        using P = StoreSearch::Platform;
         StoreFixture f;
-        f.on("list-purchases", "[ $3 = " + fails.toUtf8() + " ] && exit 1\nif [ $3 = ipad ]; then "
-                                   + page("{\"id\":1,\"bundleID\":\"a.b\"}", 1) + "; else "
-                                   + page("{\"id\":2,\"bundleID\":\"c.d\"}", 1) + "; fi");
+        // The iPad list has app 1, the Mac list app 2, the iPhone list app 3.
+        f.on("list-purchases", "[ $3 = " + fails.toUtf8() + " ] && exit 1\ncase $3 in ipad) id=1;; macos) id=2;; *) id=3;; esac\n"
+                               "echo \"{\\\"apps\\\":[{\\\"id\\\":$id,\\\"bundleID\\\":\\\"a.b\\\"}],\\\"totalCount\\\":1}\"");
         StoreAccount account(f.options());
         account.check();
         QTRY_VERIFY(!account.busy());
         QCOMPARE(account.state(), State::SignedIn);
         QCOMPARE(account.incompleteLists(), missing);
-        for (const bool mac : {false, true}) {
-            const Ownership without = missing.contains(mac ? "Mac" : "iPad") ? Ownership::Unknown : Ownership::NotOwned;
-            auto own = f.app(mac ? 2 : 1), other = f.app(mac ? 1 : 2);
-            if (mac) own.platform = other.platform = StoreSearch::Platform::Mac;
-            QCOMPARE(account.ownership(own), without == Ownership::Unknown ? without : Ownership::Owned);
-            QCOMPARE(account.ownership(other), without); // owned on the other platform only
+        const bool macWhole = !missing.contains("Mac"), iosWhole = !missing.contains("iPad") && !missing.contains("iPhone");
+        for (const P platform : {P::IPad, P::Mac, P::IPhone}) {
+            const bool mac = platform == P::Mac;
+            for (qint64 id = 1; id <= 3; ++id) {
+                auto app = f.app(id);
+                app.platform = platform;
+                // Owned: in a list under this licence that was read.
+                const bool listed = mac ? id == 2 && macWhole
+                                        : (id == 1 && !missing.contains("iPad")) || (id == 3 && !missing.contains("iPhone"));
+                const Ownership without = (mac ? macWhole : iosWhole) ? Ownership::NotOwned : Ownership::Unknown;
+                QCOMPARE(account.ownership(app), listed ? Ownership::Owned : without);
+            }
         }
     }
     void whyAnAppCannotBeInstalled() {

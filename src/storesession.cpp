@@ -87,7 +87,7 @@ bool StoreSession::install(const StoreSearch::App &wanted, const QString &countr
     result = {};
     active = true;
     QString why;
-    const bool sent = client.lookup(app.id, country, &why);
+    const bool sent = client.lookup(app.id, country, &why, StoreSearch::entityOf(app.platform));
     store.hold(true); // after the request, so that a cancel() from its signal finds something to cancel
     if (!sent) end(why);
     return true;

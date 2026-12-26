@@ -32,7 +32,8 @@ public:
     QString tool() const { return options.runner.tool; }
     bool ownedListComplete() const { return incompleteLists().isEmpty(); }
     QStringList incompleteLists() const; // the platforms, by name, whose list of apps could not be read to its end
-    // From the list of the app's platform alone.
+    // From the list of the app's platform. An iPhone or iPad app is owned if either of those two lists has it, as the licence
+    // is one; it counts as not owned only when both were read to their end.
     Ownership ownership(const StoreSearch::App &app) const;
     // Why this app cannot be installed; empty: it can, after a purchase when it is NotOwned.
     QString whyNot(const StoreSearch::App &app) const;
@@ -45,7 +46,7 @@ public:
     // For the install, which uses the tool too: held keeps the calls above away.
     void hold(bool on);
     void purchased(const StoreSearch::App &app);
-    // It may or may not have gone through: nothing of this platform counts as not owned until check().
+    // It may or may not have gone through: nothing under the same licence counts as not owned until check().
     void purchaseUnknown(const StoreSearch::App &app);
     void failed(const IpaTool::Reply &reply); // what a failed call says about the account
 
@@ -67,7 +68,7 @@ private:
     bool held = false;
     State current = State::Unknown;
     QString address, note;
-    static constexpr int kLists = 2; // one for each StoreSearch::Platform, read in their order
+    static constexpr int kLists = 3; // one for each StoreSearch::Platform, read in their order
     QSet<qint64> owned[kLists];
     bool complete[kLists] = {};
     int list = 0, page = 0; // of the owned apps; page 0: asking who is signed in

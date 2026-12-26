@@ -64,6 +64,19 @@ private slots:
         QCOMPARE(url.toEncoded(), QByteArray("https://itunes.apple.com/search?term=a%20b%26c%2Bd%3D%C3%A9&entity=iPadSoftware&limit=200&country=de"));
         QVERIFY(searchUrl(base, "x", "us", Entity::MacSoftware, 0, &url, &error));
         QCOMPARE(url.query(), QString("term=x&entity=macSoftware&limit=1&country=us"));
+        QVERIFY(searchUrl(base, "x", "us", Entity::IPhoneSoftware, 1, &url, &error));
+        QCOMPARE(url.query(), QString("term=x&entity=software&limit=1&country=us"));
+        QVERIFY(lookupUrl(base, 7, "us", &url, &error, Entity::IPhoneSoftware));
+        QCOMPARE(url.query(), QString("id=7&entity=software&country=us"));
+        // The service calls iPhone and iPad apps alike "software": the platform is what was asked for, but a Mac app stays one.
+        QList<App> both;
+        const QByteArray reply = R"({"results":[{"kind":"software","trackId":1,"bundleId":"a.b"},)"
+                                 R"({"kind":"mac-software","trackId":2,"bundleId":"c.d"}]})";
+        for (const Entity asked : {Entity::IPadSoftware, Entity::IPhoneSoftware, Entity::MacSoftware}) {
+            QVERIFY(parse(reply, &both, &error, asked));
+            QVERIFY(both[0].platform == (asked == Entity::IPhoneSoftware ? Platform::IPhone : Platform::IPad));
+            QVERIFY(both[1].platform == Platform::Mac);
+        }
         QVERIFY(lookupUrl(base, qint64(1234567890), "us", &url, &error));
         QCOMPARE(url.toString(), QString("https://itunes.apple.com/lookup?id=1234567890&country=us"));
     }

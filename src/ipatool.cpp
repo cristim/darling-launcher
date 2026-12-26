@@ -12,7 +12,7 @@ using LauncherCore::fail;
 using IpaTool::Platform;
 
 QString platformName(Platform platform) {
-    return platform == Platform::Mac ? "macos" : "ipad";
+    return platform == Platform::Mac ? "macos" : platform == Platform::IPhone ? "iphone" : "ipad";
 }
 
 // Why this app may not be bought or downloaded, else empty.

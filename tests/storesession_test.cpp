@@ -73,6 +73,18 @@ private slots:
         QVERIFY(!totals.isEmpty());
         QCOMPARE(totals.count(0), totals.size());
     }
+    void getsAnIPhoneApp() {
+        Session s; s.open(s.options());
+        auto phone = s.app();
+        phone.platform = StoreSearch::Platform::IPhone;
+        const auto result = s.get(phone);
+        QVERIFY2(result.stage == Stage::Done, qPrintable(result.error));
+        QCOMPARE(result.text(), QString("Installed, but it cannot be started: ") + result.blocked);
+        QVERIFY(s.calls().contains("\npurchase -b a.b --platform iphone"));
+        QVERIFY(s.calls().contains("--platform iphone -o "));
+        const auto record = LauncherCore::loadCatalog(s.prefix).value("apps").toArray().first().toObject();
+        QVERIFY(record.value("blocked").toString().size() > 0);
+    }
     void anOwnedAppIsOnlyDownloaded() {
         Session s;
         s.on("list-purchases", page("{\"id\":1,\"bundleID\":\"a.b\"}", 1));

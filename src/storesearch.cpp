@@ -36,20 +36,26 @@ bool serviceUrl(const QUrl &base, const QString &path, const QList<QPair<QString
 }
 
 namespace StoreSearch {
+Entity entityOf(Platform platform) {
+    return platform == Platform::Mac ? Entity::MacSoftware : platform == Platform::IPhone ? Entity::IPhoneSoftware : Entity::IPadSoftware;
+}
+
 bool searchUrl(const QUrl &base, const QString &term, const QString &country, Entity entity, int limit, QUrl *out, QString *error) {
     const QString trimmed = term.trimmed();
     if (trimmed.isEmpty() || trimmed.size() > kMaxTermChars) return fail(error, "Enter a search term of at most 200 characters.");
-    const QString name = entity == Entity::MacSoftware ? "macSoftware" : "iPadSoftware";
+    const QString name = entity == Entity::MacSoftware ? "macSoftware" : entity == Entity::IPhoneSoftware ? "software" : "iPadSoftware";
     return serviceUrl(base, "/search", {{"term", trimmed}, {"entity", name}, {"limit", QString::number(qBound(1, limit, kMaxLimit))}},
                       country, out, error);
 }
 
-bool lookupUrl(const QUrl &base, qint64 id, const QString &country, QUrl *out, QString *error) {
+bool lookupUrl(const QUrl &base, qint64 id, const QString &country, QUrl *out, QString *error, Entity entity) {
     if (id <= 0) return fail(error, "The app ID must be a positive number.");
-    return serviceUrl(base, "/lookup", {{"id", QString::number(id)}}, country, out, error);
+    QList<QPair<QString, QString>> items{{"id", QString::number(id)}};
+    if (entity == Entity::IPhoneSoftware) items << qMakePair(QString("entity"), QString("software"));
+    return serviceUrl(base, "/lookup", items, country, out, error);
 }
 
-bool parse(const QByteArray &reply, QList<App> *out, QString *error) {
+bool parse(const QByteArray &reply, QList<App> *out, QString *error, Entity asked) {
     if (reply.size() > kMaxReplyBytes) return fail(error, "The store reply is too large");
     const QJsonValue results = QJsonDocument::fromJson(reply).object().value("results");
     if (!results.isArray()) return fail(error, "Malformed store reply: not the expected JSON");
@@ -64,7 +70,7 @@ bool parse(const QByteArray &reply, QList<App> *out, QString *error) {
         if (!(id >= 1 && id < kMaxExactInteger && id == std::floor(id)) || !validBundleId(app.bundleId)) continue;
         app.id = qint64(id);
         app.kind = kind == "software" ? Kind::Ios : Kind::Mac;
-        app.platform = app.kind == Kind::Mac ? Platform::Mac : Platform::IPad;
+        app.platform = app.kind == Kind::Mac ? Platform::Mac : asked == Entity::IPhoneSoftware ? Platform::IPhone : Platform::IPad;
         app.name = entry.value("trackName").toString();
         app.version = entry.value("version").toString();
         app.currency = entry.value("currency").toString();
@@ -92,12 +98,16 @@ Client::~Client() { cancel(); }
 
 bool Client::search(const QString &term, const QString &country, Entity entity, QString *error, int limit) {
     QUrl url;
-    return searchUrl(options.baseUrl, term, country, entity, limit, &url, error) && start(url, error);
+    if (!searchUrl(options.baseUrl, term, country, entity, limit, &url, error)) return false;
+    asked = entity;
+    return start(url, error);
 }
 
-bool Client::lookup(qint64 id, const QString &country, QString *error) {
+bool Client::lookup(qint64 id, const QString &country, QString *error, Entity entity) {
     QUrl url;
-    return lookupUrl(options.baseUrl, id, country, &url, error) && start(url, error);
+    if (!lookupUrl(options.baseUrl, id, country, &url, error, entity)) return false;
+    asked = entity;
+    return start(url, error);
 }
 
 void Client::cancel() {
@@ -147,7 +157,7 @@ void Client::complete() {
     reply->deleteLater();
     reply = nullptr;
     QList<App> apps;
-    if (error.isEmpty()) parse(body, &apps, &error);
+    if (error.isEmpty()) parse(body, &apps, &error, asked);
     body.clear();
     emit finished(apps, error); // last: a receiver may start the next request
 }

@@ -50,7 +50,7 @@ AppStoreDialog::AppStoreDialog(const StoreOptions &options, const Gate &gate, QW
     (term = new QLineEdit)->setObjectName("storeTerm");
     term->setPlaceholderText("Search the App Store");
     (platform = new QComboBox)->setObjectName("storePlatform");
-    platform->addItems({"iPad", "Mac"});
+    platform->addItems({"iPad", "iPhone", "Mac"});
     (country = new QLineEdit)->setObjectName("storeCountry");
     country->setMaxLength(2);
     country->setFixedWidth(40);
@@ -157,7 +157,9 @@ void AppStoreDialog::search() {
     results.clear();
     table->clear();
     QString error;
-    const auto entity = platform->currentIndex() == 1 ? StoreSearch::Entity::MacSoftware : StoreSearch::Entity::IPadSoftware;
+    const int choice = platform->currentIndex();
+    const auto entity = choice == 1 ? StoreSearch::Entity::IPhoneSoftware : choice == 2 ? StoreSearch::Entity::MacSoftware
+                                                                        : StoreSearch::Entity::IPadSoftware;
     status->setText(client.search(term->text(), searched, entity, &error) ? QString("Searching…") : error);
     refresh();
 }
