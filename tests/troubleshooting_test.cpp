@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "launchenv.h"
 #include "troubleshooting.h"
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -173,6 +174,43 @@ private slots:
         QVERIFY(QFile::link(temporary.path(), prefix + "/hop")); QVERIFY(status(tools.deploy, {workspace + "/payload", "hop/escaped"}) != 0); QVERIFY(!QFileInfo::exists(temporary.path() + "/escaped"));
         for (const QString &bad : {"-c", "config", "push", "clone", "fetch", "worktree", "checkout"}) QVERIFY2(status(tools.git, {bad}) != 0, qPrintable(bad));
         QVERIFY(status(tools.git, {"commit", "-c", "core.hooksPath=/tmp"}) != 0); QVERIFY(status(tools.git, {"diff", "--no-index", "/dev/null", "/etc/passwd"}) != 0); QVERIFY(status(tools.git, {"log", "--output=/tmp/x"}) != 0);
+    }
+    // The script's filter and keepForApps() come from one list: the same variables must arrive both ways.
+    void agentRunScriptPassesWhatTheLauncherWould() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());
+        const QString prefix = temporary.path() + "/prefix", workspace = temporary.path() + "/ws", clone = temporary.path() + "/clone";
+        const QString darling = temporary.path() + "/darling", seen = temporary.path() + "/seen";
+        QVERIFY(QDir().mkpath(prefix)); QVERIFY(QDir().mkpath(workspace)); QVERIFY(QDir().mkpath(clone));
+        {
+            QFile fake(darling); QVERIFY(fake.open(QIODevice::WriteOnly));
+            fake.write("#!/bin/sh\ncat /proc/$$/environ > '" + seen.toUtf8() + "'\n"); // as received, before the shell adds any
+            QVERIFY(fake.setPermissions(QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner));
+        }
+        const QJsonObject diagnostic{{"prefix", prefix}, {"runtime", temporary.path()}, {"launcher", darling}, {"bundle", "Applications/Fixture.app"}, {"executable", "Fixture"}};
+        const auto tools = LauncherTroubleshooting::prepareAgentTools(diagnostic, workspace, clone); QVERIFY2(tools.valid(), qPrintable(tools.error));
+        QProcessEnvironment given;
+        const QList<QPair<QString, QString>> variables{{"PATH", "/usr/bin:/bin"}, {"HOME", temporary.path()}, {"LANG", "C"}, {"LC_ALL", "C"},
+            {"DARLING_NOOVERLAYFS", "1"}, {"DARLING_NONROOT", "1"}, {"PULSE_COOKIE", "/c"}, {"KRB5_CONFIG", "/k"}, {"DYLD_PRINT_LIBRARIES", "1"},
+            {"MESA_DEBUG", "two\nGH_TOKEN=lines *  $HOME"}, {"SOMETHING_ELSE", "one\nLC_INJECTED=two"}, {"GH_TOKEN", "t"}, {"ANTHROPIC_API_KEY", "k"},
+            {"DARLING_SECRET", "s"}, {"DARLING_pass", "p"}, {"__NV_X", "n"}, {"XKB_X", "x"}, {"odd.name", "x"}, {"http_proxy", "http://user:pw@proxy:1"}, {"no_proxy", "a=b,c"}, {"ALL_PROXY", ""}};
+        for (const auto &[name, value] : variables) given.insert(name, value);
+        // What the agent's shell could use to change the filter: both are ignored.
+        given.insert("BASH_FUNC_compgen%%", "() { echo GH_TOKEN; }");
+        const QString startup = temporary.path() + "/bash_env";
+        { QFile f(startup); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("export DARLING_FROM_BASH_ENV=1\n"); }
+        given.insert("BASH_ENV", startup);
+        QProcess script; script.setProcessEnvironment(given); script.start(tools.run, QStringList());
+        QVERIFY(script.waitForFinished(10000)); QVERIFY2(script.exitCode() == 0, script.readAllStandardError().constData());
+        QProcessEnvironment expected = given;
+        LaunchEnv::keepForApps(&expected);
+        expected.insert("DPREFIX", prefix); expected.insert("DARLING_INSTALL_PREFIX", temporary.path());
+        QFile file(seen); QVERIFY(file.open(QIODevice::ReadOnly));
+        QStringList arrived;
+        for (const QByteArray &entry : file.readAll().split('\0')) if (!entry.isEmpty()) arrived << QString::fromLocal8Bit(entry);
+        QStringList wanted = expected.toStringList();
+        arrived.sort(); wanted.sort();
+        QCOMPARE(arrived, wanted);
+        QVERIFY(!expected.contains("ANTHROPIC_API_KEY") && !expected.contains("http_proxy") && expected.contains("MESA_DEBUG"));
     }
     void agentBuildUsesTheLaunchersPrivateLock() {
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("HOME", temporary.path().toUtf8());

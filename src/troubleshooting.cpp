@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "troubleshooting.h"
+#include "launchenv.h"
 #include "agentrun.h"
 #include "componenttree.h"
 #include "log.h"
@@ -104,13 +105,15 @@ LauncherTroubleshooting::AgentTools LauncherTroubleshooting::prepareAgentTools(c
     if (!QDir().mkpath(tools.directory)) { tools.error = "Cannot create the agent tool directory."; return tools; }
     const QString q = "'";
     const QString backups = prefix + "/.darling-launcher/backups/" + QFileInfo(workspace).fileName();
-    auto write = [&](const QString &name, const QString &body) {
+    auto write = [&](const QString &name, const QString &body, const QString &shell = "/bin/sh") {
         const QString path = tools.directory + "/" + name; QFile::remove(path); QSaveFile file(path);
-        if (!file.open(QIODevice::WriteOnly) || file.write(("#!/bin/sh\nset -eu\n" + body).toUtf8()) < 0 || !file.commit() || !QFile::setPermissions(path, QFile::ReadOwner | QFile::ExeOwner)) { tools.error = "Cannot write " + path; return QString(); }
+        if (!file.open(QIODevice::WriteOnly) || file.write(("#!" + shell + "\nset -eu\n" + body).toUtf8()) < 0 || !file.commit() || !QFile::setPermissions(path, QFile::ReadOwner | QFile::ExeOwner)) { tools.error = "Cannot write " + path; return QString(); }
         return path;
     };
     const QString mode = NightlyRuntime::id(launcher).isEmpty() ? "" : " DARLING_ROOTLESS=1";
-    tools.run = write("run-in-prefix.sh", (mode.isEmpty() ? QString() : QString("unset DARLING_NONROOT\n")) + "export DPREFIX=" + q + prefix + q + " DARLING_INSTALL_PREFIX=" + q + runtime + q + mode + "\nexec timeout 60 " + q + launcher + q + " exec " + q + "/" + bundle + "/Contents/MacOS/" + executable + q + "\n");
+    // The agent's environment may hold its API key: Darling gets what an app started by the launcher would.
+    tools.run = write("run-in-prefix.sh", (mode.isEmpty() ? QString() : QString("unset DARLING_NONROOT\n")) + LaunchEnv::keepForAppsShell()
+        + "exec env -i \"${kept[@]}\" DPREFIX=" + q + prefix + q + " DARLING_INSTALL_PREFIX=" + q + runtime + q + mode + " timeout 60 " + q + launcher + q + " exec " + q + "/" + bundle + "/Contents/MacOS/" + executable + q + "\n", "/bin/bash -p"); // -p: no BASH_ENV, no exported functions
     tools.build = write("build.sh", "case \"${1:-}\" in\n configure) exec cmake -S " + q + workspace + "/darling" + q + " -B " + q + workspace + "/build" + q + " -G Ninja ;;\n build) exec flock -w 1800 " + q + lock + q + " cmake --build " + q + workspace + "/build" + q + " --parallel 1 ;;\n *) echo 'usage: build.sh configure|build' >&2; exit 2 ;;\nesac\n");
     tools.deploy = write("deploy.sh", "[ $# -eq 2 ] || { echo 'usage: deploy.sh <file inside workspace> <relative path inside prefix>' >&2; exit 2; }\n"
         "src=$(realpath -e -- \"$1\"); rel=$2; pfx=$(realpath -m -- " + q + prefix + q + ")\n"

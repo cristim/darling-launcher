@@ -229,7 +229,8 @@ private slots:
         if (damage == "image") QVERIFY(QDir(root + "/libexec").removeRecursively());
         if (damage == "setuid") QVERIFY(::chmod(QFile::encodeName(launcher).constData(), 04700) == 0);
         if (damage == "link") { QVERIFY(QFile::remove(launcher)); QVERIFY(QFile::link("/bin/true", launcher)); }
-        QProcessEnvironment env = dirty(); const QProcessEnvironment before = env; QString error;
+        QProcessEnvironment env = dirty(); env.insert("GH_TOKEN", "t"); // a refusal must not filter either
+        const QProcessEnvironment before = env; QString error;
         QVERIFY(!LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &env, launcher, {}, "/p", &error));
         QVERIFY2(error.contains(expected), qPrintable(error)); QVERIFY(env == before);
     }

@@ -685,9 +685,8 @@ bool Window::stopFirst(const QString &prefixPath, std::function<void()> retry, s
     if (!QFileInfo(darling->text()).isExecutable()) { refuse("select a Darling launcher to stop the prefix with."); return true; }
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     LaunchEnv::stripDyld(&env);
-    env.remove("DARLING_INSTALL_PREFIX");
-    if (!runtimeRoot->text().isEmpty()) env.insert("DARLING_INSTALL_PREFIX", runtimeRoot->text());
-    env.insert("DPREFIX", prefixPath);
+    QString error; // a nightly is shut down only with its own mode and runtime
+    if (!LaunchEnv::useRuntime(LaunchEnv::Purpose::Stop, &env, darling->text(), runtimeRoot->text(), prefixPath, &error)) { refuse(error); return true; }
     auto *stop = new QProcess(this);
     stop->setProcessEnvironment(env);
     const auto finished = [this, stop, prefixPath, retry, refuse] {

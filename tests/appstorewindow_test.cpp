@@ -138,6 +138,28 @@ private slots:
             QVERIFY(!l.window->findChild<QMessageBox *>("noReceipt"));
         }
     }
+    void aStartedAppDoesNotSeeTheLaunchersTokens() {
+        qputenv("GH_TOKEN", "not-for-apps");
+        const auto unset = qScopeGuard([] { qunsetenv("GH_TOKEN"); });
+        Launcher l;
+        QVERIFY(QDir().mkpath(l.prefix + "/Applications/A.app/Contents/MacOS"));
+        const QJsonObject record{{"name", "A"}, {"bundle", "Applications/A.app"}, {"executable", "A"}};
+        QString error;
+        QVERIFY(LauncherCore::saveCatalog(l.prefix, QJsonObject{{"apps", QJsonArray{record}}}, &error));
+        const QString seen = l.dir.filePath("environment");
+        l.shutdown = "[ \"$1\" = exec ] && { env > '" + seen.toUtf8() + ".part'; mv '" + seen.toUtf8() + ".part' '" + seen.toUtf8() + "'; }";
+        l.open(l.prefix);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        auto *apps = l.window->findChild<ImportedBrowser *>("importedApps");
+        QTRY_COMPARE(apps->count(), 1);
+        emit apps->itemDoubleClicked(apps->item(0));
+        QTRY_VERIFY(QFile::exists(seen));
+        QFile file(seen);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray environment = file.readAll();
+        QVERIFY(environment.contains("DPREFIX=" + l.prefix.toUtf8()));
+        QVERIFY2(!environment.contains("GH_TOKEN") && !environment.contains("not-for-apps"), "the app was given the token");
+    }
     void closingWhileItRunsAsksFirst() {
         Launcher l;
         l.on("download", "exec sleep 60");

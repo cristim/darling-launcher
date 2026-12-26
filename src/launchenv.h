@@ -14,6 +14,11 @@ extern const char *const kPolicyVar;    // DYLD_SHARED_CACHE_SPLIT_POLICY: the p
 // the user's app launch alone, because dyld picks the cache file by each process's architecture and halts when the
 // directory has none for it, so every guest process of an arm64 tool would otherwise be at risk.
 void stripDyld(QProcessEnvironment *env);
+// Darling hands its environment to launchd and every app: drops all but what running one needs, so that tokens in the
+// launcher's environment do not leak into them. It does not keep an app from reading the user's files.
+void keepForApps(QProcessEnvironment *env);
+// The same filter for a bash script: collects what passes, as NAME=value, in the array "kept" (for `env -i`).
+QString keepForAppsShell();
 
 // The environment of one guest run. A maintenance run only strips DYLD_*. An app launch gets the cache variables when
 // the prefix asked for the cache AND the app's executable will run as arm64e: dyld picks the cache file by the
@@ -31,7 +36,7 @@ bool forRun(RunKind kind, QProcessEnvironment *env, const QString &prefix, const
 // Whether a run may start the prefix, or only stops what is running in it.
 enum class Purpose { Start, Stop };
 
-// Every run of the selected Darling goes through this. It points *env at the selected runtime and prefix. A nightly gets DARLING_ROOTLESS and loses
+// Every run of the selected Darling goes through this. It calls keepForApps() and points *env at the selected runtime and prefix. A nightly gets DARLING_ROOTLESS and loses
 // DARLING_NONROOT; the mode switches of other runtimes are left as they are. Fails, leaving *env untouched, for an unusable nightly, and for
 // a Start of a prefix that needs an update, which is then also described in *update.
 bool useRuntime(Purpose purpose, QProcessEnvironment *env, const QString &launcher, const QString &runtimeRoot, const QString &prefix,

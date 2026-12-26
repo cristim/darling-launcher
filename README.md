@@ -180,6 +180,11 @@ mount action.
 **Detect paths** also finds an installed `darling` executable and reads runtime
 paths from the selected prefix's launcher build provenance.
 
+Darling and the apps it starts get only the variables they need from the launcher's environment (basics,
+locale, display, desktop and audio, Darling's and the graphics stack's switches, proxies without `@`), and
+none whose name contains `TOKEN`, `SECRET`, `PASS`, `CRED` or `KEY` in any case; the list is in `src/launchenv.cpp`. This
+stops tokens from leaking by accident; it does not sandbox an app, which can still read your files.
+
 **Darling runtime** (Settings) lists the discovered runtimes, including installed darlinghq nightlies
 (`runtimes/nightly-<date>-<commit>` under the data folder). A nightly runs rootless (`DARLING_ROOTLESS=1`,
 set for nightlies only; `DARLING_NONROOT` from your environment is dropped). All nightlies share the

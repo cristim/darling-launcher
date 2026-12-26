@@ -69,6 +69,33 @@ private slots:
         { Fx fx; QVERIFY(fx.save(fx.config())); QTemporaryDir links; QVERIFY(QFile::link(fx.stores.path(), links.path() + "/l"));
           QProcessEnvironment e = fx.base; QString err; QVERIFY(!LaunchEnv::guestEnvironment(&e, fx.prefix.path(), links.path() + "/l", &err)); QVERIFY(err.contains("symbolic link")); }
     }
+    // Written out, not taken from the code: removing an entry there must fail here.
+    void appsGetOnlyWhatRunningNeeds() {
+        const QStringList names = QStringLiteral("PATH HOME USER LOGNAME SHELL LANG LANGUAGE TZ TERM TMPDIR DISPLAY WAYLAND_DISPLAY "
+            "XAUTHORITY XDG_RUNTIME_DIR XDG_SESSION_TYPE XDG_CURRENT_DESKTOP XDG_CONFIG_HOME GDK_SCALE DRI_PRIME XMODIFIERS "
+            "DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS PULSE_SERVER PULSE_RUNTIME_PATH PULSE_COOKIE KRB5_CONFIG SSL_CERT_FILE "
+            "SSL_CERT_DIR DTAPE_LOG_SAFE_STUBS").split(' ');
+        const QStringList prefixes = QStringLiteral("LC_ DARLING_ DSERVER_ OBJC_ MTL_ METAL_ VK_ LIBGL_ MESA_ GALLIUM_ __GL_ __GLX_ "
+            "__NV_ __EGL_ INDIUM_ PIPEWIRE_ ALSA_ XKB_ XCURSOR_ DYLD_").split(' ');
+        const QStringList proxies = QStringLiteral("http_proxy https_proxy no_proxy all_proxy HTTP_PROXY HTTPS_PROXY NO_PROXY ALL_PROXY").split(' ');
+        QStringList kept = names + proxies;
+        for (const auto &prefix : prefixes) kept << prefix + "X";
+        for (const auto &name : kept)
+            for (const char *word : {"TOKEN", "SECRET", "PASS", "CRED", "KEY"}) QVERIFY2(!name.contains(word, Qt::CaseInsensitive), qPrintable(name));
+        const QStringList dropped{"GH_TOKEN", "SOMETHING_ELSE", "lang", "XDG_DATA_DIRS", "DARLING_TOKEN", "VK_SECRET", "OBJC_PASSWORD",
+            "LC_API_KEY", "DARLING_token", "VK_Secret", "PIPEWIRE_pass", "__NV_CRED", "ALSA_Key"};
+        QProcessEnvironment env;
+        for (const auto &name : kept + dropped) env.insert(name, "v");
+        QString error;
+        QProcessEnvironment passed = env;
+        QVERIFY2(LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &passed, "/usr/local/bin/darling", {}, "/p", &error), qPrintable(error));
+        QStringList left = passed.keys(), expected = kept + QStringList{"DPREFIX"};
+        left.sort(); expected.sort();
+        QCOMPARE(left, expected);
+        for (const auto &name : proxies) env.insert(name, "http://user:pw@proxy:1");
+        LaunchEnv::keepForApps(&env);
+        for (const auto &name : proxies) QVERIFY2(!env.contains(name), qPrintable(name));
+    }
     // forRun is the one decision point of the window: kind of run, then the app's own architecture.
     static QByteArray fatOf(const QList<QPair<quint32, quint32>> &cpuSubs) {
         QByteArray b; put32(b, 0xcafebabe, true); put32(b, quint32(cpuSubs.size()), true);
@@ -152,8 +179,8 @@ private slots:
         Fx fx; QTemporaryDir cfg, tools; QSettings::setPath(QSettings::NativeFormat, QSettings::UserScope, cfg.path());
         QSettings("cristim", "darling-launcher").setValue("dyldCacheRoot", fx.stores.path());
         const QString log = tools.path() + "/env.log", script = tools.path() + "/darling";
-        { QFile f(script); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("#!/bin/sh\nenv | grep '^DYLD_' | sort >> \"$ENVLOG\"\necho --- >> \"$ENVLOG\"\nexit 0\n"); f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); }
-        qputenv("ENVLOG", log.toUtf8()); qputenv("DYLD_INSERT_LIBRARIES", "/evil.dylib");
+        { QFile f(script); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("#!/bin/sh\nenv | grep '^DYLD_' | sort >> '" + log.toUtf8() + "'\necho --- >> '" + log.toUtf8() + "'\nexit 0\n"); f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner); }
+        qputenv("DYLD_INSERT_LIBRARIES", "/evil.dylib");
         QVERIFY(fx.save(fx.config()));
         const auto run = [&](const std::function<void()> &fn) { QFile::remove(log); fn(); QFile f(log); return f.open(QIODevice::ReadOnly) ? QString::fromLocal8Bit(f.readAll()) : QString(); };
         const QString check = run([&] { LauncherCore::checkPrefix(script, QString(), fx.prefix.path()); });

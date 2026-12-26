@@ -853,6 +853,28 @@ private slots:
         QCOMPARE(questions.size(), 2);
         QVERIFY(!questions[0].contains("LateApp")); QVERIFY(questions[1].contains("LateApp"));
     }
+    // Without DARLING_ROOTLESS a nightly refuses to run at all, so its shutdown would not reach the prefix.
+    void theImportsShutdownRunsANightlyRootless() {
+        QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
+        QSettings("cristim", "darling-launcher").clear();
+        const QString source = temporary.path() + "/source", prefix = temporary.path() + "/prefix";
+        QVERIFY(QDir().mkpath(source + "/usr/share/langid")); QVERIFY(QDir().mkpath(prefix));
+        QVERIFY(writeFile(source + "/usr/share/langid/langid.inv", "inv"));
+        QVERIFY(writeFile(prefix + "/.init.pid", QByteArray::number(QCoreApplication::applicationPid())));
+        const QString nightly = makeNightly(fakeDarling("[ \"$1\" = shutdown ] && /bin/rm \"$DPREFIX/.init.pid\"; exit 0"));
+        QSettings settings("cristim", "darling-launcher"); settings.setValue("prefix", prefix); settings.setValue("darling", nightly); settings.setValue("volume", source);
+        qputenv("DARLING_NONROOT", "1"); const auto unset = qScopeGuard([] { qunsetenv("DARLING_NONROOT"); });
+        Window window({}, false, [source] { return QList<SourceMount>{{source, "/dev/synthetic", "fuse", true}}; }); window.show(); window.findChild<QLineEdit *>("runtimeRootField")->setText(bareRuntime());
+        QTimer answer;
+        connect(&answer, &QTimer::timeout, [] {
+            if (auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget())) box->button(box->windowTitle() == "Stop the prefix?" ? QMessageBox::Yes : QMessageBox::Ok)->click();
+        });
+        answer.start(20);
+        for (auto *button : window.findChildren<QPushButton *>()) if (button->text() == "Import language data") button->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!QFileInfo::exists(prefix + "/.init.pid"), 5000);
+        QFile calls(prefix + ".calls"); QVERIFY(calls.open(QIODevice::ReadOnly));
+        QCOMPARE(calls.readAll(), QByteArray("shutdown rootless=1 nonroot=unset\n"));
+    }
     void runningPrefixIsStoppedOnlyOnConfirmation() {
         QFETCH(bool, confirm);
         QTemporaryDir temporary; QVERIFY(temporary.isValid()); qputenv("XDG_CONFIG_HOME", (temporary.path() + "/config").toUtf8());
