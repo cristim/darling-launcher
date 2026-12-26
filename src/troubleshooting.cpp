@@ -187,7 +187,9 @@ QString PipelineConsentDialog::isolationStatement(const QString &trace) {
         "which the launcher cannot verify. Codex and OpenCode keep their session history in your home folder. "
         "The launcher stops the processes an agent leaves behind that it can find; an agent can still start processes it cannot see, for example through systemd or a terminal multiplexer.";
 }
-PipelineConsentDialog::PipelineConsentDialog(const QString &tracePath, const QString &symbolName, const QString &libraryName, QWidget *parent) : QDialog(parent), trace(tracePath), symbol(symbolName), library(libraryName) {
+PipelineConsentDialog::PipelineConsentDialog(const QString &tracePath, const QJsonObject &diagnostic, QWidget *parent)
+    : QDialog(parent), trace(tracePath), symbol(diagnostic.value("missingSymbol").toString()), library(diagnostic.value("missingLibrary").toString()),
+      fromStore(diagnostic.value("origin").toString() == "app-store") {
     setObjectName("pipelineConsentDialog"); setWindowTitle("Clean-room pipeline for " + symbol);
     auto *layout = new QVBoxLayout(this);
     auto *statement = new QLabel(isolationStatement(trace)); statement->setObjectName("pipelineIsolation"); statement->setWordWrap(true); statement->setTextFormat(Qt::PlainText); layout->addWidget(statement);
@@ -204,7 +206,7 @@ PipelineConsentDialog::PipelineConsentDialog(const QString &tracePath, const QSt
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept); connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 }
 MissingSymbolPipeline::Options PipelineConsentDialog::options() const {
-    MissingSymbolPipeline::Options o; o.trace = trace; o.symbol = symbol; o.library = library;
+    MissingSymbolPipeline::Options o; o.trace = trace; o.symbol = symbol; o.library = library; o.fromStore = fromStore;
     for (auto *combo : stageAgents) o.agents << combo->currentText();
     return o;
 }
@@ -265,7 +267,7 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
     auto choosePipeline = [this](const QJsonObject diagnostic) {
         const QString trace = QFileDialog::getOpenFileName(this, "Choose the missing-symbol trace", {}, "Trace (*.jsonl);;All files (*)");
         if (trace.isEmpty()) return;
-        PipelineConsentDialog consent(trace, diagnostic.value("missingSymbol").toString(), diagnostic.value("missingLibrary").toString(), this);
+        PipelineConsentDialog consent(trace, diagnostic, this);
         if (consent.exec() != QDialog::Accepted) return;
         static bool recovered = false; // runs left locked by a crash; only safe before this process starts any run
         if (!recovered) { recovered = true; PipelineWorkspace::recover(PipelineWorkspace::defaultBase()); }
@@ -313,7 +315,8 @@ TroubleshootingDialog::TroubleshootingDialog(const QJsonObject &initialData, QWi
             "THE SOURCE IS ALREADY CLONED at " + clone + ". Do not clone it again and do not modify that checkout directly: create your own git worktree on it with `" + agentTools.git + " init-worktree` and make and commit your source changes there with `" + agentTools.git + " <status|diff|log|show|add|rm|mv|commit|branch|restore> ...` (it works inside " + directory + "/darling only). Read its AGENTS.md. Configure and build with `" + agentTools.build + " configure` and `" + agentTools.build + " build` (it builds in " + directory + "/build under the shared heavy-build lock) and deploy built files back into the prefix one at a time with `" + agentTools.deploy + " <file inside the workspace> <relative path inside the prefix>`, which backs up the original and records the change. These four scripts are the only commands you may run. "
             "Work only from source, published APIs, headers, interface metadata, loader output and process exit status. Never disassemble, decompile, inspect machine code, dump Apple symbols or commit Apple apps/libraries; `coredumpctl info` module names are fine but do not open core dumps in a debugger. Do not inspect dyld cache implementation bytes. Do not unlock or change encrypted volumes. "
             "Add meaningful tests, commit your change locally, and do not push or submit any issue or PR. If a fix cannot be specified without binary inspection, explain the blocker. "
-            "The launcher does not verify or publish a fix for now, so report plainly what you changed, what you ran and what is still unproven.";
+            "The launcher does not verify or publish a fix for now, so report plainly what you changed, what you ran and what is still unproven."
+            + (diagnostic.value("origin").toString() == "app-store" ? QString(" ") + kStoreAppRule : QString());
         QSaveFile prompt(directory + "/FIX-INSTRUCTIONS.txt");
         if (!prompt.open(QIODevice::WriteOnly) || prompt.write(instructions.toUtf8()) < 0 || !prompt.commit()) { status->setText("Cannot save agent instructions."); return; }
         const QString chosen = agents->currentText(), executable = QStandardPaths::findExecutable(chosen);
@@ -533,7 +536,7 @@ void TroubleshootingDialog::askNextFix() {
         if (!base.isEmpty() && !testable) why = "only a fix for a missing symbol can be verified.";
         verifiable->setText(!testable ? "The result cannot be verified: " + PrSubmission::visible(why)
             : "The source starts at the commit that " + tree.nightly + " was built from, so that the patch can be built and tested against that nightly.");
-        shown->setPlainText(PrSubmission::visible("Instructions to the agent:\n" + BackgroundFix::instructions(name, testable)
+        shown->setPlainText(PrSubmission::visible("Instructions to the agent:\n" + BackgroundFix::instructions(name, testable, data.value("origin").toString() == "app-store")
             + "\n\nSource: " + name + " at " + (base.isEmpty() ? QString("the newest commit of its default branch") : "commit " + base)
             + "\n\nTROUBLESHOOTING.json:\n" + QString::fromUtf8(QJsonDocument(data).toJson())));
     };

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pipeline.h"
+#include "core.h"
 #include "safefs.h"
 #include "stagesupervisor.h"
 #include "troubleshooting.h"
@@ -318,6 +319,7 @@ QString MissingSymbolPipeline::brief(const QString &stage) const {
           "If you see disassembly, decompiled text or a class dump, even by accident, stop and write TAINTED.md saying what you saw. "
           "Write your result to OUTPUT.md in that folder. Do not add Agent: or Inputs: header lines (the launcher records them); cite sources on one line starting with `Sources:`, separated by `;`. "
           "If REJECTED.txt exists, your previous OUTPUT.md was rejected for the listed rules: rewrite it without that content. ";
+    if (opts.fromStore) task += kStoreAppRule;
     if (stage == "research") task += "trace/T0.jsonl is the raw trace (T0) of unresolved imports. Write T1 facts: per symbol its name, framework, call count and position among first calls. "
         "Arguments only as (a) a type or meaning that follows from Apple's open source, vendored headers or public documentation, cited, or (b) 'raw word W observed N times in position k' labelled rung 4 with the guest app and version. "
         "No hypotheses about Apple's internals, never copy trace lines, at most 4 raw words in total.";

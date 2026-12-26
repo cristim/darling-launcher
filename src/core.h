@@ -12,7 +12,18 @@ struct AppEntry {
     QString executable;
     QString sourceRelative;
     QString blocked; // why it is never started; empty: it may be
+    bool fromStore = false; // the catalog's "origin": "app-store"
 };
+// Exit status 173 is the convention by which a Mac app says that it found no App Store receipt. `darling exec` passes a
+// status on unchanged, and no signal of the guest adds up to it (128 + signal). ipatool delivers no receipt.
+inline constexpr int kNoReceiptStatus = 173;
+inline QString noReceiptText(const QString &name) {
+    return name + " probably quit because it found no App Store receipt. Apple adds one when an app is installed on a Mac; "
+                  "ipatool does not deliver it, and the launcher does not work around the check.";
+}
+// Added to what an agent is told about a failure of an app from the App Store.
+inline constexpr char kStoreAppRule[] = "This app comes from the App Store: never add, forge or fake a receipt, and never bypass, patch out "
+                                        "or stub a receipt or licence check. If the failure comes from such a check, report that and stop. ";
 struct AppPreview {
     QString relativeBundle;
     QString name;

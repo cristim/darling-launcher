@@ -44,7 +44,7 @@ BackgroundJobs *BackgroundFix::jobs() {
     static BackgroundJobs notifier;
     return &notifier;
 }
-QString BackgroundFix::instructions(const QString &repo, bool verifiable) {
+QString BackgroundFix::instructions(const QString &repo, bool verifiable, bool fromStore) {
     // A patch is built for verification from the existing build files, so it can change only what they already read.
     const QString tests = verifiable ? "Change only existing files of this library: add, delete and rename none, and edit no CMake files. "
                                    "Describe the tests in the proposal. " : "Add meaningful tests. ";
@@ -57,7 +57,8 @@ QString BackgroundFix::instructions(const QString &repo, bool verifiable) {
            "the same group that the same header declares and nothing defines. Add another function only if public documentation specifies "
            "its behaviour and you implement it; never add a stub that only returns. For a constant whose value no public source gives, use the value Darling "
            "already has for it elsewhere, or choose one, and say in the body that it is Darling's choice. " + tests + "Write proposal.json in the current folder with string fields title "
-           "and body, and say in the body what is unproven: nothing you did is verified.";
+           "and body, and say in the body what is unproven: nothing you did is verified."
+           + (fromStore ? QString(" ") + kStoreAppRule : QString());
 }
 BackgroundFix::BackgroundFix(const Request &value, QObject *parent) : QObject(parent), request(value) { setObjectName("backgroundFix"); }
 BackgroundFix::~BackgroundFix() {
@@ -84,7 +85,8 @@ void BackgroundFix::launch() {
     if (cancel->load()) return end("The fix was cancelled. No agent was started.");
     if (!source.error.isEmpty()) return end(source.error);
     // The sandbox is the boundary, so the agent may compile inside it.
-    const auto command = AgentRun::sandboxed(request.agent, instructions(request.repo, request.verifiable()), source.workspace, {{}, {"Bash"}});
+    const auto command = AgentRun::sandboxed(request.agent, instructions(request.repo, request.verifiable(), request.diagnostic.value("origin").toString() == "app-store"),
+                                              source.workspace, {{}, {"Bash"}});
     if (!command.valid()) return end(command.error);
     process = new QProcess(this);
     process->setProgram(command.program);

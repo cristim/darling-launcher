@@ -36,6 +36,7 @@ public:
         QStringList agents;            // CLI per stage, in HandoffStore::Stages order (recon last)
         QString trace;                 // T0 trace written by the tracer
         QString symbol, library;       // shown to the agents as the task
+        bool fromStore = false;        // the app comes from the App Store: every brief gets kStoreAppRule
         QString supervisor;            // executable understanding --stage-supervisor
         int stageTimeoutSeconds = 30 * 60;
         // Tests inject store failures and exceptions here; empty means HandoffStore::submit.

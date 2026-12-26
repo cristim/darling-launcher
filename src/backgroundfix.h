@@ -31,7 +31,7 @@ public:
     // Why no background fix can start on this system; empty when one can.
     static QString unavailable();
     static BackgroundJobs *jobs();
-    static QString instructions(const QString &repo, bool verifiable = false);
+    static QString instructions(const QString &repo, bool verifiable = false, bool fromStore = false);
     BackgroundFix(const Request &request, QObject *parent);
     ~BackgroundFix() override;
     bool isRunning() const { return running; }

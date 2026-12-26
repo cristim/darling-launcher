@@ -54,6 +54,7 @@ case $mode in
       if chmod 700 "$closed" 2>/dev/null; then echo "CHMOD closed"; chmod 000 "$closed"; else echo "NOCHMOD closed"; fi; } > "$F/crossrun"
     out ;;
   envdump) env | cut -d= -f1,1 | sort > "$F/env"; env | grep '^DARLING_PIPELINE_AGENT=' >> "$F/env"; out ;;
+  briefdump) cp BRIEF.md "$F/brief-$stage"; out ;;
   argdump) printf '%s\n' "$@" > "$F/args"; printf '%s' "$OPENCODE_CONFIG_CONTENT" > "$F/opencode-env"; out ;;
   plant) echo 'planted' > "$(dirname "$(dirname "$(dirname "$PWD")")")/AGENTS.md"; out ;;
   hidden) out; mkdir -p .tmp hide; echo 'calls sub_1A2B' > .tmp/note.txt ;;

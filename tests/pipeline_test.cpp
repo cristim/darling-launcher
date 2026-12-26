@@ -2,6 +2,7 @@
 // The pipeline state machine against fake claude/codex/opencode CLIs (shell scripts on PATH). The
 // fake reads its stage from its working directory and its behaviour from FAKE/plan:
 //   "<stage> <launch|*> <mode>"
+#include "core.h"
 #include "pipeline.h"
 #include "stagesupervisor.h"
 #include "log.h"
@@ -82,6 +83,19 @@ private slots:
     }
     // rm: Qt cannot remove the names that are not UTF-8, which some tests create.
     void cleanup() { qputenv("PATH", oldPath.toUtf8()); QProcess::execute("chmod", {"-R", "u+rwx", temp->path()}); QProcess::execute("rm", {"-rf", "--", temp->path()}); delete temp; }
+    void everyBriefForAnAppStoreAppForbidsBypassingChecks_data() {
+        QTest::addColumn<bool>("fromStore");
+        QTest::newRow("App Store app") << true;
+        QTest::newRow("other app") << false;
+    }
+    void everyBriefForAnAppStoreAppForbidsBypassingChecks() {
+        QFETCH(bool, fromStore);
+        plan("research * briefdump\nspec * briefdump\nimpl * briefdump\nvalidate * briefdump\n");
+        const auto r = run({"claude", "codex", "opencode", "claude", "codex"}, 60, {}, [&](MissingSymbolPipeline::Options &o) { o.fromStore = fromStore; });
+        QCOMPARE(r.state, State::Done);
+        for (const char *stage : {"research", "spec", "impl", "validate"})
+            QCOMPARE(read(fake + "/brief-" + stage).contains(kStoreAppRule), fromStore);
+    }
     void happyPathReleasesFourHandoffsWithAVerifiedChain() {
         const auto r = run();
         QCOMPARE(r.state, State::Done);

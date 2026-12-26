@@ -2,9 +2,13 @@
 // The App Store inside the launcher's window: a fake tool, a local store and a synthetic .ipa.
 #include "appbrowser.h"
 #include "appstoredialog.h"
+#include "core.h"
 #include "prefixstate.h"
 #include "store_fixture.h"
+#include "troubleshooting.h"
 #include "window.h"
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QLineEdit>
 #include <QMessageBox>
 #include <QPushButton>
@@ -12,6 +16,7 @@
 #include <QSemaphore>
 #include <QSettings>
 #include <QStatusBar>
+#include <QTextEdit>
 #include <QTreeWidget>
 
 struct Launcher : StoreFixture {
@@ -92,6 +97,46 @@ private slots:
         QVERIFY(box);
         QVERIFY2(box->text().contains("could not be checked"), qPrintable(box->text()));
         box->close();
+    }
+    void aMissingReceiptIsSaidAndNotRepaired_data() {
+        QTest::addColumn<bool>("fromStore"); QTest::addColumn<int>("status"); QTest::addColumn<bool>("receipt"); QTest::addColumn<bool>("symbol");
+        QTest::newRow("App Store app, 173") << true << 173 << true << false;
+        QTest::newRow("a missing symbol, then 173") << true << 173 << true << true;
+        QTest::newRow("App Store app, another failure") << true << 1 << false << false;
+        QTest::newRow("other app, 173") << false << 173 << false << false;
+    }
+    void aMissingReceiptIsSaidAndNotRepaired() {
+        QFETCH(bool, fromStore); QFETCH(int, status); QFETCH(bool, receipt); QFETCH(bool, symbol);
+        Launcher l;
+        QVERIFY(QDir().mkpath(l.prefix + "/Applications/A.app/Contents/MacOS"));
+        QJsonObject record{{"name", "A"}, {"bundle", "Applications/A.app"}, {"executable", "A"}};
+        if (fromStore) record.insert("origin", "app-store");
+        QString error;
+        QVERIFY(LauncherCore::saveCatalog(l.prefix, QJsonObject{{"apps", QJsonArray{record}}}, &error));
+        // The report is read while the app runs, so its popup is up before the status is known.
+        const QByteArray report = symbol ? "sleep 0.2; printf 'Symbol not found: _Gone\\n  Referenced from: /Applications/A.app\\n"
+                                           "  Expected in: /usr/lib/x.dylib\\n'; sleep 0.5; " : "";
+        l.shutdown = "[ \"$1\" = exec ] && { " + report + "exit " + QByteArray::number(status) + "; }";
+        l.open(l.prefix);
+        LauncherTroubleshooting::saveRecoveryChoices({true, false, false, true, {}});
+        auto *apps = l.window->findChild<ImportedBrowser *>("importedApps");
+        QTRY_COMPARE(apps->count(), 1);
+        emit apps->itemDoubleClicked(apps->item(0));
+        const QString key = "Applications/A.app";
+        if (receipt) {
+            QTRY_VERIFY(l.window->findChild<QMessageBox *>("noReceipt"));
+            QCOMPARE(l.window->findChild<QMessageBox *>("noReceipt")->text(), noReceiptText("A"));
+            QCOMPARE(apps->status(key), QString("No App Store receipt"));
+            QTest::qWait(200); // a recovery popup would open from a timer
+            l.window->findChild<QPushButton *>("Troubleshoot failed app…")->click(); // no failure mark: opens nothing
+            QVERIFY(!l.window->findChild<TroubleshootingDialog *>());
+        } else {
+            QTRY_VERIFY(l.window->findChild<TroubleshootingDialog *>());
+            QCOMPARE(apps->status(key), "Exited " + QString::number(status));
+            const auto *data = l.window->findChild<TroubleshootingDialog *>()->findChild<QTextEdit *>("troubleshootingData");
+            QCOMPARE(data->toPlainText().contains("\"origin\": \"app-store\""), fromStore);
+            QVERIFY(!l.window->findChild<QMessageBox *>("noReceipt"));
+        }
     }
     void closingWhileItRunsAsksFirst() {
         Launcher l;

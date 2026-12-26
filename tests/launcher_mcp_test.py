@@ -1136,7 +1136,7 @@ case "$1" in
     # Brings up what passes for a server, then reports when a writer gets the lock, for at most five seconds.
     [ -z "$FAKE_PROC" ] || { mkdir -p "$FAKE_PROC/4242"; echo darlingserver > "$FAKE_PROC/4242/comm"; echo 4242 > "$DPREFIX/.init.pid"
       for i in $(seq 50); do flock -n -x "$DPREFIX/.darling-launcher/lock" true && { echo released; break; }; sleep 0.1; done; }
-    case "$2" in *Slow*) sleep 2; echo slow-late;; *Fail*) echo "boom" >&2; exit 7;; *Big*) head -c 300000 /dev/zero | tr '\\0' x;; esac ;;
+    case "$2" in *Slow*) sleep 2; echo slow-late;; *Fail*) echo "boom" >&2; exit 7;; *Receipt*) exit 173;; *Big*) head -c 300000 /dev/zero | tr '\\0' x;; esac ;;
   shutdown)
     echo "shutdown prefix=$DPREFIX"
     case "$DPREFIX" in *hang*) sleep 1; touch "$(dirname "$0")/finished";; *broken*) echo "no such prefix" >&2; exit 4;; *big*) head -c 300000 /dev/zero | tr '\\0' x;; esac ;;
@@ -1430,6 +1430,18 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         lines = self.ok("tail_log", {"source": "mcp-launch"})["lines"]
         self.assertTrue(any("boom" in line for line in lines))
         self.assertTrue(any("[launch:Fail]" in line for line in lines))
+
+    def test_a_missing_receipt_is_named_for_an_app_from_the_app_store_only(self):
+        prefix = self.fx.prefix("shop", [("Receipt", "Receipt"), ("Receipt2", "Receipt2")])
+        catalog = prefix / ".darling-launcher/catalog.json"
+        records = json.loads(catalog.read_text())["apps"]
+        records[0]["origin"] = "app-store"
+        catalog.write_text(json.dumps({"apps": records}))
+        for name, from_store in (("Receipt", True), ("Receipt2", False)):
+            result = self.fx.call("launch_app", {"prefix": "shop", "app": name, "confirm": True})
+            self.assertEqual(result["structuredContent"]["exit_code"], 173)
+            self.assertEqual("no App Store receipt" in result["content"][0]["text"], from_store, result["content"])
+            self.assertEqual("never add, forge or fake a receipt" in result["content"][0]["text"], from_store, result["content"])
 
     def test_each_launch_has_its_own_log_and_never_shows_another_apps_output(self):
         prefix = self.fx.data / "prefixes/default"

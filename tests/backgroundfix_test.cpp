@@ -115,6 +115,10 @@ class BackgroundFixTest : public QObject {
         return unpacked.open(QIODevice::ReadOnly) && unpacked.readAll() == tool;
     }
 private slots:
+    void anAppStoreAppAddsTheReceiptRule() {
+        for (const bool fromStore : {false, true})
+            QCOMPARE(BackgroundFix::instructions("darlinghq/fixture", false, fromStore).contains(kStoreAppRule), fromStore);
+    }
     void init() {
         // Not under /tmp: the sandbox mounts its own there.
         root = std::make_unique<QTemporaryDir>(QCoreApplication::applicationDirPath() + "/backgroundfix-XXXXXX");

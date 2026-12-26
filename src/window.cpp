@@ -977,6 +977,7 @@ void Window::load() {
     for (const auto &item : catalog.value("apps").toArray()) {
         auto obj = item.toObject(); AppEntry entry{obj.value("name").toString(), obj.value("bundle").toString(), obj.value("executable").toString(), obj.value("source").toString()};
         entry.blocked = LauncherCore::blockedReason(obj);
+        entry.fromStore = obj.value("origin").toString() == "app-store" || entries.value(entry.relativeBundle).fromStore;
         if (entry.blocked.isEmpty()) entry.blocked = entries.value(entry.relativeBundle).blocked; // any record of a bundle blocks it
         if (!entry.relativeBundle.isEmpty()) { entries.insert(entry.relativeBundle, entry); chains.insert(entry.relativeBundle, obj.value("chain").toArray()); }
     }
@@ -1073,9 +1074,12 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
             QString text = QString::fromLocal8Bit(process->readAllStandardOutput()); LauncherLog::write("launch:" + label, text);
             if (!key.isEmpty() && prefix->text() == p) { outputs[key] += text; diagnoseOutput(key); updateRecovery(key); }
         });
-        connect(process, &QProcess::finished, this, [this, process, key, label, p](int code, QProcess::ExitStatus exit) {
+        const bool fromStore = entries.value(key).fromStore;
+        connect(process, &QProcess::finished, this, [this, process, key, label, p, fromStore](int code, QProcess::ExitStatus exit) {
             const bool success = code == 0 && exit == QProcess::NormalExit;
-            const int signalNumber = exit == QProcess::CrashExit ? code : code > 128 ? code - 128 : 0;
+            // A missing receipt is not a failure to repair: no failure mark, so no recovery and no fix agent.
+            const bool noReceipt = fromStore && exit == QProcess::NormalExit && code == kNoReceiptStatus;
+            const int signalNumber = exit == QProcess::CrashExit ? code : code > 128 && !noReceipt ? code - 128 : 0;
             const QString signalName = signalNumber > 0 ? QString::fromLocal8Bit(strsignal(signalNumber)) : QString();
             if (!key.isEmpty()) exitInfo.insert(key, QJsonObject{{"exitCode", code}, {"crashed", exit == QProcess::CrashExit}, {"signal", signalNumber}, {"signalName", signalName}});
             LauncherLog::write("launch", label + (exit == QProcess::NormalExit ? " exited with status " + QString::number(code) : QString(" crashed")) + (signalNumber > 0 ? " (" + signalName + "; the guest process was killed by a signal, see `coredumpctl list` for a core dump)" : QString()));
@@ -1086,7 +1090,16 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
                 outputs[key] += QString::fromLocal8Bit(process->readAllStandardOutput());
                 MissingSymbol missing = LauncherCore::diagnose(outputs.value(key));
 
-                if (missing.valid() && !success) {
+                if (noReceipt) {
+                    failedApps.remove(key); pending.remove(key); closeRecovery(key);
+                    apps->setActivity(key, AppBrowser::State::Exited);
+                    apps->setStatus(key, "No App Store receipt");
+                    const QString text = noReceiptText(label);
+                    LauncherLog::write("launch", text);
+                    statusBar()->showMessage(text);
+                    auto *box = new QMessageBox(QMessageBox::Information, "No App Store receipt", text, QMessageBox::Ok, this);
+                    box->setObjectName("noReceipt"); box->setTextFormat(Qt::PlainText); box->setAttribute(Qt::WA_DeleteOnClose); box->open();
+                } else if (missing.valid() && !success) {
                     diagnoseOutput(key, true);
                 } else {
                     apps->setActivity(key, success ? AppBrowser::State::Exited : AppBrowser::State::Failed);
@@ -1097,7 +1110,7 @@ void Window::runCommand(const QString &label, const QStringList &args, const QSt
                 }
             }
             updateContribution(); updateRecovery(key, apps->status(key));
-            if (!key.isEmpty() && prefix->text() == p && !success) recoverFailure(key);
+            if (!key.isEmpty() && prefix->text() == p && !success && !noReceipt) recoverFailure(key);
             process->deleteLater();
         });
         connect(process, &QProcess::errorOccurred, this, [this, process, label, key, p](QProcess::ProcessError error) {
@@ -1205,7 +1218,7 @@ bool Window::hasMountedSource() const {
 }
 QJsonObject Window::diagnostic(const QString &key) const {
     const auto app = entries.value(key); const auto missing = pending.value(key);
-    return QJsonObject{{"app", app.name}, {"bundle", key}, {"executable", app.executable}, {"sourceBundle", app.sourceRelative}, {"prefix", prefix->text()}, {"sourceVolume", volume->text()}, {"sourceMounted", hasMountedSource()}, {"sourceAvailable", hasPossibleMacOSSource()}, {"launcher", darling->text()}, {"runtime", runtimeRoot->text()}, {"loaderOutput", outputs.value(key)}, {"exit", exitInfo.value(key)}, {"dependencyChain", chains.value(key)}, {"missingLibrary", missing.expectedIn}, {"missingSymbol", missing.symbol}};
+    return QJsonObject{{"app", app.name}, {"bundle", key}, {"origin", app.fromStore ? "app-store" : ""}, {"executable", app.executable}, {"sourceBundle", app.sourceRelative}, {"prefix", prefix->text()}, {"sourceVolume", volume->text()}, {"sourceMounted", hasMountedSource()}, {"sourceAvailable", hasPossibleMacOSSource()}, {"launcher", darling->text()}, {"runtime", runtimeRoot->text()}, {"loaderOutput", outputs.value(key)}, {"exit", exitInfo.value(key)}, {"dependencyChain", chains.value(key)}, {"missingLibrary", missing.expectedIn}, {"missingSymbol", missing.symbol}};
 }
 void Window::updateRecovery(const QString &key, const QString &result) {
     auto *dialog = recoveryDialogs.value(key).data(); if (!dialog || !entries.contains(key)) return;

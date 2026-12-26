@@ -51,7 +51,9 @@ private slots:
         QTemporaryDir bin; QVERIFY(bin.isValid()); const auto oldPath = qgetenv("PATH"); auto restore = qScopeGuard([=] { restorePath(oldPath); });
         for (const char *name : {"claude", "opencode"}) { QFile f(bin.path() + '/' + name); QVERIFY(f.open(QIODevice::WriteOnly)); f.write("#!/bin/sh\n"); f.close(); QVERIFY(f.setPermissions(QFile::ReadOwner | QFile::ExeOwner)); }
         qputenv("PATH", bin.path().toUtf8());
-        PipelineConsentDialog dialog("/home/u/.darling/trace.jsonl", "_CFFoo", "CoreFoundation"); dialog.show();
+        PipelineConsentDialog dialog("/home/u/.darling/trace.jsonl", {{"missingSymbol", "_CFFoo"}, {"missingLibrary", "CoreFoundation"}}); dialog.show();
+        QVERIFY(!dialog.options().fromStore);
+        QVERIFY(PipelineConsentDialog("t", {{"origin", "app-store"}}).options().fromStore);
         const QString text = dialog.findChild<QLabel *>("pipelineIsolation")->text();
         for (const char *must : {"goes to the research agent's service", "keeps the trace copy, every agent's output log and an audit log", "closed (mode 000)", "not a consistent rewrite", "short list of environment variables", "OpenCode is asked to deny", "network access off", "Not approved for Apple stock apps until a per-stage sandbox exists.", "runs as your user account", "Codex can read anywhere", "not enforced against", "per-stage sandbox (namespaces", "session history", "/home/u/.darling/trace.jsonl", "never the trace or the research facts"})
             QVERIFY2(text.contains(must), must);
