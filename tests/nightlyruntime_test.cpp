@@ -260,7 +260,8 @@ private slots:
         QCOMPARE(state(a), QString());
         QCOMPARE(state(b), QString(kNightlyId) + " > nightly-20261222-abcdefabcd");
         QCOMPARE(state(other), QString(kNightlyId) + " > " + other);
-        QProcessEnvironment env = dirty(); const QProcessEnvironment before = env; NightlyRuntime::PrefixUpdate update;
+        QProcessEnvironment env = dirty(); env.insert("GH_TOKEN", "t"); // a refusal leaves even this
+        const QProcessEnvironment before = env; NightlyRuntime::PrefixUpdate update;
         QVERIFY(!LaunchEnv::useRuntime(LaunchEnv::Purpose::Start, &env, b, {}, prefix, &error, &update));
         QVERIFY(update.needed()); QVERIFY(env == before); QVERIFY(error.startsWith("Prefix needs update"));
         QVERIFY(LaunchEnv::useRuntime(LaunchEnv::Purpose::Stop, &env, b, {}, prefix, &error));
