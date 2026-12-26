@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for tools/app-unpack.py on synthetic archives."""
+"""Tests for tools/app-unpack.py on synthetic archives and packages."""
+import gzip
 import importlib.util
 import io
+import lzma
 import os
 from pathlib import Path
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,6 +16,7 @@ import tracemalloc
 import unittest
 import warnings
 import zipfile
+import zlib
 
 SCRIPT = Path(__file__).resolve().parents[1] / "tools/app-unpack.py"
 spec = importlib.util.spec_from_file_location("app_unpack", SCRIPT)
@@ -131,6 +135,136 @@ class UnpackTest(unittest.TestCase):
         source = archive()
         with tempfile.TemporaryDirectory() as out, self.assertRaisesRegex(unpack.Refused, "more than is allowed"):
             unpack.extract(source, unpack.vet(source)[2], out, max_bytes=3)
+
+
+def xar(files, edit=lambda toc: toc, header=None, gzipped=()):
+    """A XAR archive. files: {path: bytes, or None for a folder}; names in gzipped are stored as zlib streams."""
+    heap, tree = bytearray(), {}
+    for path, data in files.items():
+        node = tree
+        *folders, name = path.split("/")
+        for folder in folders:
+            node = node.setdefault(folder, {})
+        if data is None:
+            node.setdefault(name, {})
+            continue
+        stored = zlib.compress(data) if path in gzipped else data
+        style = "application/x-gzip" if path in gzipped else "application/octet-stream"
+        node[name] = (f"<data><offset>{len(heap)}</offset><length>{len(stored)}</length><size>{len(data)}</size>"
+                      f'<encoding style="{style}"/></data>')
+        heap += stored
+
+    def listing(node):
+        return "".join(
+            f"<file><name>{name}</name><type>directory</type>{listing(item)}</file>" if isinstance(item, dict)
+            else f"<file><name>{name}</name><type>file</type>{item}</file>" for name, item in node.items())
+
+    toc = edit(f"<xar><toc>{listing(tree)}</toc></xar>").encode()
+    packed = zlib.compress(toc)
+    header = header or {}
+    return struct.pack(">4sHHQQI", header.get("magic", b"xar!"), 28, header.get("version", 1),
+                       header.get("packed", len(packed)), header.get("unpacked", len(toc)), 1) + packed + heap
+
+
+def pbzx(data, chunk=64, raw=()):
+    out = b"pbzx" + struct.pack(">Q", chunk)
+    for number, start in enumerate(range(0, len(data), chunk)):
+        part = data[start:start + chunk]
+        stored = part if number in raw else lzma.compress(part)
+        assert number in raw or len(stored) != len(part)
+        out += struct.pack(">QQ", len(part), len(stored)) + stored
+    return out
+
+
+class XarTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+
+    def read(self, data, **options):
+        path = os.path.join(self.folder, "a.pkg")
+        Path(path).write_bytes(data)
+        with open(path, "rb") as source:
+            files = unpack.xar_files(source, **options)
+            unpack.components(files)
+            return {"/".join(k): b"".join(unpack.content(source, v)) for k, v in files.items()}
+
+    def refused(self, fragment, data, **options):
+        with self.subTest(fragment=fragment), self.assertRaisesRegex(unpack.Refused, fragment):
+            self.read(data, **options)
+
+    def test_component_and_product(self):
+        files = {"PackageInfo": b"info", "Payload": b"load" * 9, "Scripts": b"never"}
+        self.assertEqual(self.read(xar(files, gzipped=("PackageInfo",))), files)
+        product = {"Distribution": b"d", "A.pkg/PackageInfo": b"i", "A.pkg/Payload": b"p", "Resources": None}
+        self.assertEqual(self.read(xar(product)), {k: v for k, v in product.items() if v is not None})
+        self.assertEqual(unpack.components({("x", "Payload"): None, ("A.pkg", "d", "Payload"): None}), [])
+
+    def test_the_archive_is_vetted(self):
+        good = {"PackageInfo": b"info", "Payload": b"load"}
+
+        def changed(old, new):
+            return xar(good, edit=lambda toc: toc.replace(old, new, 1))
+
+        self.refused("not a XAR", xar(good, header={"magic": b"PK\3\4"}))
+        self.refused("not a XAR", b"xar!")
+        self.refused("unknown version", xar(good, header={"version": 2}))
+        for size in ("packed", "unpacked"):
+            self.refused("too large", xar(good, header={size: 1 << 40}))
+        # A header that understates the size does not raise the limit.
+        self.refused("too large", xar(good, edit=lambda t: t + " " * 5000, header={"unpacked": 10}), max_toc=1000)
+        self.refused("too large", xar(good, edit=lambda t: t + " " * (5 << 20)))
+        self.refused("contents is cut off", xar(good, header={"packed": 20}))
+        self.refused("it is cut off", xar(good)[:40])
+        self.refused("document type", changed("<xar>", '<!DOCTYPE xar [<!ENTITY a "b">]><xar>'))
+        self.refused("no table", xar(good, edit=lambda t: "<xar/>"))
+        self.refused("outside the archive", xar(good)[:-1])
+        self.refused("overlap", changed("<offset>4<", "<offset>3<"))
+        self.refused("not a number", changed("<offset>4<", "<offset>-4<"))
+        for name in ("..", "a/b", "a\\b", ""):
+            self.refused("unsafe entry name", changed(">Payload<", f">{name}<"))
+        self.refused("unsafe entry name", changed("<name>", '<name enctype="base64">'))
+        self.refused("too long", changed(">Payload<", f">{'a' * 256}<"))
+        self.refused("duplicate", changed(">Payload<", ">packageinfo<"))
+        self.refused("special file", changed("<type>file<", "<type>symlink<"))
+        self.refused("too many entries", xar(good), max_entries=1)
+        self.refused("without its PackageInfo", xar({"Payload": b"x"}))
+        self.refused("unknown compression", changed("application/octet-stream", "application/x-bzip2"))
+        self.refused("cut off", xar(good, gzipped=("Payload",), edit=lambda t: t.replace("<length>12<", "<length>9<")))
+
+    def test_payload_compressions(self):
+        data = bytes(range(256)) * 3
+
+        def load(stored, **options):
+            return b"".join(unpack.payload([stored[i:i + 7] for i in range(0, len(stored), 7)], **options))
+
+        self.assertEqual(load(gzip.compress(data)), data)
+        self.assertEqual(load(pbzx(data, chunk=100, raw=(1, 7))), data)
+        head = b"pbzx" + struct.pack(">Q", 1024)
+        packed = lzma.compress(data)
+
+        def chunk(size, stored):
+            return head + struct.pack(">QQ", size, len(stored)) + stored
+
+        for fragment, stored in (("unknown compression", data), ("unknown compression", b"BZh9" + data),
+                                 ("cut off", gzip.compress(data)[:-9]), ("payload is cut off", head + b"short"),
+                                 ("cut off", pbzx(data)[:-5]), ("damaged or needs", chunk(len(data), data[:40])),
+                                 ("longer than", chunk(len(data) - 1, packed)),
+                                 ("not as long", chunk(len(data) + 1, packed)),
+                                 ("not as long", chunk(len(data), packed[:-8])),
+                                 ("not as long", chunk(len(data), packed + b"tail"))):
+            with self.subTest(fragment=fragment), self.assertRaisesRegex(unpack.Refused, fragment):
+                load(stored)
+        with self.assertRaisesRegex(unpack.Refused, "too much memory"):
+            load(pbzx(data), memory=1000)
+
+    def test_decompression_is_bounded(self):
+        data = bytes(8 << 20)
+        for stored in (gzip.compress(data), b"pbzx" + struct.pack(">Q", len(data)) +
+                       struct.pack(">QQ", len(data), len(lzma.compress(data))) + lzma.compress(data)):
+            pieces = [len(piece) for piece in unpack.payload([stored])]
+            self.assertEqual((sum(pieces), max(pieces)), (len(data), unpack.CHUNK))
 
 
 if __name__ == "__main__":

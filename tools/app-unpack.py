@@ -4,10 +4,15 @@
 DEST/Payload. Every entry is vetted before anything is written. Of an .ipa, only what is below Payload/<name>.app/ is
 read at all (iTunesMetadata.plist holds the Apple ID e-mail). Scripts of a .pkg are never read. Nothing is decrypted.
 Prints "<bytes> <name>.app", waits for a line "go", then unpacks. A refusal goes to stderr."""
+import lzma
 import os
+import re
 import stat
+import struct
 import sys
 import unicodedata
+from xml.etree import ElementTree
+from xml.parsers import expat
 import zipfile
 import zlib
 
@@ -15,6 +20,9 @@ MAX_ENTRIES = 500_000  # files and folders, the folders on the way of a name inc
 MAX_BYTES = 40 << 30
 MAX_PATH_PARTS = 8_000_000  # parts of all paths together: bounds the time and memory that deep names take
 MAX_NAME, MAX_PART = 1024, 255  # bytes of an entry name and of one part of it
+MAX_TOC = 4 << 20  # table of contents of a .pkg, unpacked
+XZ_MEMORY = 256 << 20
+CHUNK = 1 << 20
 FILE = object()  # a leaf of the tree of names
 
 
@@ -133,6 +141,202 @@ def unpack_ipa(source, destination):
     return True
 
 
+# .pkg: a XAR archive (big-endian header, zlib table of contents in XML, then the heap with the files)
+
+
+def parse_xml(data):
+    builder, parser = ElementTree.TreeBuilder(), expat.ParserCreate()
+
+    def doctype(*_):
+        raise Refused("The .pkg has a document type declaration.")
+
+    parser.StartDoctypeDeclHandler = doctype  # no DTD, so no entities
+    parser.StartElementHandler, parser.EndElementHandler = builder.start, builder.end
+    parser.CharacterDataHandler = builder.data
+    parser.Parse(data, True)
+    return builder.close()
+
+
+def number(element, tag):
+    text = element.findtext(tag, "")
+    if not re.fullmatch("[0-9]{1,18}", text):
+        raise Refused("The .pkg is damaged: a size or position is not a number.")
+    return int(text)
+
+
+def xar_files(source, max_toc=MAX_TOC, max_entries=MAX_ENTRIES):
+    """{path parts: (start, length, encoding) of a file's data, or None}."""
+    header = source.read(28)
+    if len(header) < 28 or header[:4] != b"xar!":
+        raise Refused("The .pkg is not a XAR archive.")
+    _, header_size, version, packed, unpacked, _ = struct.unpack(">4sHHQQI", header)
+    if version != 1:
+        raise Refused("The .pkg is a XAR archive of an unknown version.")
+    if max(packed, unpacked) > max_toc:
+        raise Refused("The .pkg has a table of contents that is too large.")
+    heap, end = header_size + packed, os.fstat(source.fileno()).st_size
+    if heap > end:
+        raise Refused("The .pkg is damaged: it is cut off.")
+    source.seek(header_size)
+    inflater = zlib.decompressobj()
+    text = inflater.decompress(source.read(packed), max_toc + 1)
+    if len(text) > max_toc:
+        raise Refused("The .pkg has a table of contents that is too large.")
+    if not inflater.eof:
+        raise Refused("The .pkg is damaged: its table of contents is cut off.")
+    toc = parse_xml(text).find("toc")
+    if toc is None:
+        raise Refused("The .pkg is damaged: it has no table of contents.")
+    names, files, ranges, folders = Names(max_entries), {}, [], [(toc, ())]
+    while folders:
+        element, above = folders.pop()
+        for item in element.findall("file"):
+            label = item.find("name")
+            if label is None or label.get("enctype") or not label.text:
+                raise Refused("The .pkg has an unsafe entry name.")
+            parts = above + (label.text,)
+            check(parts)
+            kind = item.findtext("type")
+            if kind not in ("file", "directory"):
+                raise Refused("The .pkg holds a link or another special file.")
+            names.add(parts, None if kind == "directory" else FILE)
+            if kind == "directory":
+                folders.append((item, parts))
+                continue
+            data, files[parts] = item.find("data"), None
+            if data is None:
+                continue
+            offset, length = number(data, "offset"), number(data, "length")
+            if heap + offset + length > end:
+                raise Refused("The .pkg has a file outside the archive.")
+            if length:
+                ranges.append((offset, length))
+            encoding = data.find("encoding")
+            style = "application/octet-stream" if encoding is None else encoding.get("style")
+            files[parts] = (heap + offset, length, style)
+    ranges.sort()
+    if any(start + length > after for (start, length), (after, _) in zip(ranges, ranges[1:])):
+        raise Refused("The .pkg has files that overlap.")
+    return files
+
+
+def components(files):
+    """The folders that hold a Payload: the top of a component package, the .pkg folders of a product archive."""
+    found = [parts[:-1] for parts in files if parts[-1] == "Payload"
+             and (len(parts) == 1 or (len(parts) == 2 and parts[0].endswith(".pkg")))]
+    if any(where + ("PackageInfo",) not in files for where in found):
+        raise Refused("The .pkg has a Payload without its PackageInfo.")
+    return found
+
+
+def read_range(source, start, length):
+    while length:
+        source.seek(start)
+        chunk = source.read(min(length, CHUNK))
+        if not chunk:
+            raise Refused("The .pkg is damaged: it is cut off.")
+        start, length = start + len(chunk), length - len(chunk)
+        yield chunk
+
+
+def inflate(chunks, wbits):
+    inflater = zlib.decompressobj(wbits)
+    for chunk in chunks:
+        while True:
+            out = inflater.decompress(chunk, CHUNK)  # never more than CHUNK at once
+            yield out
+            chunk = inflater.unconsumed_tail
+            if inflater.eof:
+                return
+            if not chunk and len(out) < CHUNK:
+                break
+    raise Refused("The .pkg is damaged: compressed data is cut off.")
+
+
+def content(source, entry):
+    """The bytes of a file of the archive, piece by piece."""
+    if entry is None:
+        return iter(())
+    start, length, style = entry
+    chunks = read_range(source, start, length)
+    if style == "application/octet-stream":
+        return chunks
+    if style == "application/x-gzip":  # in XAR this names a zlib stream
+        return inflate(chunks, zlib.MAX_WBITS)
+    raise Refused("The .pkg uses an unknown compression.")
+
+
+class Stream:
+    def __init__(self, chunks):
+        self.chunks, self.buffer = iter(chunks), bytearray()
+
+    def read(self, size):
+        """size bytes, fewer only at the end."""
+        while len(self.buffer) < size and (chunk := next(self.chunks, None)) is not None:
+            self.buffer += chunk
+        data = bytes(self.buffer[:size])
+        del self.buffer[:size]
+        return data
+
+    def pieces(self, size):
+        """Exactly size bytes, piece by piece."""
+        while size:
+            data = self.read(min(size, CHUNK))
+            if not data:
+                raise Refused("The .pkg is damaged: its payload is cut off.")
+            size -= len(data)
+            yield data
+
+    def exactly(self, size):
+        return b"".join(self.pieces(size))
+
+    def rest(self):
+        while data := self.read(CHUNK):
+            yield data
+
+
+def unpbzx(stream, memory):
+    """After "pbzx" and a chunk size: chunks of (unpacked size, stored size, data), each xz or, if the sizes are
+    equal, not compressed."""
+    stream.exactly(8)
+    while head := stream.read(16):
+        if len(head) != 16:
+            raise Refused("The .pkg is damaged: its payload is cut off.")
+        size, length = struct.unpack(">QQ", head)
+        if size == length:
+            yield from stream.pieces(length)
+            continue
+        unpacker = lzma.LZMADecompressor(lzma.FORMAT_XZ, memlimit=memory)
+        try:
+            for piece in stream.pieces(length):
+                out = unpacker.decompress(piece, CHUNK)
+                while True:
+                    size -= len(out)
+                    if size < 0:
+                        raise Refused("The .pkg is damaged: a chunk is longer than it says.")
+                    yield out
+                    if unpacker.eof or unpacker.needs_input:
+                        break
+                    out = unpacker.decompress(b"", CHUNK)
+        except lzma.LZMAError:
+            raise Refused("The .pkg has a chunk that is damaged or needs too much memory.") from None
+        if size or not unpacker.eof or unpacker.unused_data:
+            raise Refused("The .pkg is damaged: a chunk is not as long as it says.")
+
+
+def payload(chunks, memory=XZ_MEMORY):
+    """The cpio archive inside a Payload."""
+    stream = Stream(chunks)
+    magic = stream.read(4)
+    if magic[:2] == b"\x1f\x8b":
+        stream.buffer[:0] = magic
+        yield from inflate(stream.rest(), 16 + zlib.MAX_WBITS)
+    elif magic == b"pbzx":
+        yield from unpbzx(stream, memory)
+    else:
+        raise Refused("The .pkg uses an unknown compression.")
+
+
 UNPACK = {"ipa": unpack_ipa}
 
 
@@ -143,7 +347,7 @@ def main(kind, source, destination):
         message = str(error)
     except OSError as error:
         message = f"Cannot unpack the .{kind}: {error.strerror or 'it is damaged'}."
-    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, RuntimeError, ValueError):
+    except (zipfile.BadZipFile, zlib.error, expat.ExpatError, EOFError, NotImplementedError, RuntimeError, ValueError):
         message = f"The .{kind} is damaged or cannot be unpacked."
     print(message, file=sys.stderr)
     return 1
