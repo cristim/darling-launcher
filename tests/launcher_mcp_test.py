@@ -1432,16 +1432,19 @@ echo "$1 rootless=$DARLING_ROOTLESS install=$DARLING_INSTALL_PREFIX" | tee -a "$
         self.assertTrue(any("[launch:Fail]" in line for line in lines))
 
     def test_a_missing_receipt_is_named_for_an_app_from_the_app_store_only(self):
-        prefix = self.fx.prefix("shop", [("Receipt", "Receipt"), ("Receipt2", "Receipt2")])
+        prefix = self.fx.prefix("shop", [("Receipt", "Receipt"), ("Receipt2", "Receipt2"), ("Fail", "Fail")])
         catalog = prefix / ".darling-launcher/catalog.json"
         records = json.loads(catalog.read_text())["apps"]
-        records[0]["origin"] = "app-store"
+        records[0]["origin"] = records[2]["origin"] = "app-store"
         catalog.write_text(json.dumps({"apps": records}))
         for name, from_store in (("Receipt", True), ("Receipt2", False)):
             result = self.fx.call("launch_app", {"prefix": "shop", "app": name, "confirm": True})
             self.assertEqual(result["structuredContent"]["exit_code"], 173)
             self.assertEqual("no App Store receipt" in result["content"][0]["text"], from_store, result["content"])
             self.assertEqual("never add, forge or fake a receipt" in result["content"][0]["text"], from_store, result["content"])
+        other = self.fx.call("launch_app", {"prefix": "shop", "app": "Fail", "confirm": True})["content"][0]["text"]
+        self.assertIn("never add, forge or fake a receipt", other)  # with every failure, not only a missing receipt
+        self.assertNotIn("no App Store receipt", other)
 
     def test_each_launch_has_its_own_log_and_never_shows_another_apps_output(self):
         prefix = self.fx.data / "prefixes/default"
