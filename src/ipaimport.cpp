@@ -44,12 +44,12 @@ QString install(const IpaImport::Options &options, const std::atomic_bool &cance
     SafeFs::removeStale(parent, ".ipaimport-");
     QTemporaryDir staging(parent + "/.ipaimport-XXXXXX"); // 0700
     const QString script = staging.filePath("ipa-unpack.py"), out = staging.filePath("out");
-    if (!staging.isValid() || !QDir().mkdir(out) || !QFile::copy(":/launcher/ipa/ipa-unpack.py", script))
+    if (!staging.isValid() || !QDir().mkdir(out) || !QFile::copy(":/launcher/ipa/app-unpack.py", script))
         return "Cannot make a staging folder in " + parent;
 
     QProcess python;
     const auto stopPython = qScopeGuard([&] { if (python.state() != QProcess::NotRunning) { python.kill(); python.waitForFinished(-1); } });
-    python.start("/usr/bin/python3", {"-I", "-X", "utf8", script, options.ipa, out});
+    python.start("/usr/bin/python3", {"-I", "-X", "utf8", script, "ipa", options.ipa, out});
     if (!python.waitForStarted()) return "Cannot start /usr/bin/python3.";
     while (!python.canReadLine() && python.state() != QProcess::NotRunning && !cancelled) python.waitForReadyRead(100);
     if (cancelled) return kCancelled;

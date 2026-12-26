@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Tests for tools/ipa-unpack.py on synthetic archives."""
+"""Tests for tools/app-unpack.py on synthetic archives."""
 import importlib.util
 import io
 import os
@@ -14,8 +14,8 @@ import unittest
 import warnings
 import zipfile
 
-SCRIPT = Path(__file__).resolve().parents[1] / "tools/ipa-unpack.py"
-spec = importlib.util.spec_from_file_location("ipa_unpack", SCRIPT)
+SCRIPT = Path(__file__).resolve().parents[1] / "tools/app-unpack.py"
+spec = importlib.util.spec_from_file_location("app_unpack", SCRIPT)
 unpack = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(unpack)
 
@@ -71,8 +71,24 @@ class UnpackTest(unittest.TestCase):
             self.assertLess(tracemalloc.get_traced_memory()[1], 1 << 20)
         finally:
             tracemalloc.stop()
-        # Each name is allowed; together they would be 150 million characters of folder names.
-        self.refused("too many deeply nested", *("a/" * 500 + f"f{i}" for i in range(600)))
+        # Folders count as entries, so deep names cannot grow the tree without bound.
+        self.refused("too many entries", "a/b/c/d/e/f", max_entries=7)
+        unpack.vet(archive("a/b/c/d/e/f"), max_entries=9)
+
+    def test_deep_names_are_capped_and_not_kept(self):
+        self.refused("deeply nested", "a/b/c", max_parts=5)
+        entries = [entry("Payload/A.app/" + "ab/" * 300 + f"f{i}") for i in range(2000)]
+
+        class Listed:
+            def infolist(self):
+                return entries
+
+        tracemalloc.start()
+        try:
+            unpack.vet(Listed())
+            self.assertLess(tracemalloc.get_traced_memory()[1], 4 << 20)
+        finally:
+            tracemalloc.stop()
 
     def test_a_large_app_passes(self):
         # 60,000 files with paths of 127 characters, listed only: no such archive is written.
@@ -92,8 +108,8 @@ class UnpackTest(unittest.TestCase):
             os.mkdir(out)
             with zipfile.ZipFile(ipa, "w") as z:
                 z.writestr("Payload/A.app/x", b"data")
-            run = subprocess.run([sys.executable, "-I", str(SCRIPT), ipa, out], input="no\n", capture_output=True,
-                                 text=True, timeout=30)
+            run = subprocess.run([sys.executable, "-I", str(SCRIPT), "ipa", ipa, out], input="no\n",
+                                 capture_output=True, text=True, timeout=30)
             self.assertEqual((run.returncode, run.stdout, os.listdir(out)), (1, "4 A.app\n", []))
 
     def test_only_the_app_is_written_with_modes_set_here(self):
