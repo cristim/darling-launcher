@@ -62,7 +62,7 @@ begins with one of these codes:
 | --- | --- |
 | `launcher_status` | Read-only. Installed runtime tags, selected paths, default prefix, mount root, last log lines. |
 | `list_prefixes` | Read-only. Managed prefixes and their imported-app counts. |
-| `list_apps` | Read-only. Apps in a prefix's import catalog. `blocked` says why an app is never started, for example an iPad app from the [App Store](app-store.md). |
+| `list_apps` | Read-only. Apps in a prefix's import catalog. `blocked` says why an app is never started, for example an iPad app from the [App Store](app-store.md); `origin` is `app-store` for every app from there. |
 | `mount_status` | Read-only. `findmnt` entries that concern macOS, each with a `kind`: `launcher` (under the launcher mount root or `/run/darling-launcher/<uid>`), `selected_volume` (the FUSE, APFS or HFS mount holding the launcher's selected volume) or `macos` (other `apfs`, `hfs`, `hfsplus`, `fuse.apfs*` mounts, and `fuse` mounts of a `/dev/` device or `.dmg` image). A selected volume under a launcher root is reported as `launcher`. The volume setting is compared as text, so one that goes through a symlink does not match. |
 | `tail_log` | Read-only. Last lines of `launcher.log` or of the newest app this server started (`mcp-launch`). |
 | `mount_plan` | Read-only. Returns the script or `pkexec umount` command lines for you to run; runs nothing. |

@@ -2,7 +2,7 @@
 
 **App Store…** (beside the prefix selector) finds apps in the App Store, adds free ones to your Apple account, downloads them and installs them into the selected prefix. It is off until a prefix is selected.
 
-**The launcher starts no App Store app today.** iPad apps can be installed but not started, and Mac apps are not downloaded. [Why](#what-can-run) is below.
+**Mac apps can be started, but may not run in Darling; iPhone and iPad apps can be installed but not started.** [Why](#what-can-run) is below.
 
 ## Signing in
 
@@ -22,13 +22,13 @@ To sign out, run `ipatool auth revoke` with the ipatool in `tools/` of the launc
 ## Getting an app
 
 1. Set the two-letter store country to that of your account. Prices and offers depend on it.
-2. Search, and select an app.
+2. Choose iPad, iPhone or Mac, search, and select an app.
 3. **Get and install** is offered for free apps, **Install** for apps the account already owns. Otherwise the window says why not.
 
 Each **Get** asks first, because it adds the app to your account, accepts any new App Store terms, and declares the age check done. After you confirm, and right before the app is added, the launcher looks it up again. It gets nothing when:
 
 - the app is not free, or its price is unknown or has changed;
-- your list of apps could not be read completely, so it is not known whether you own it;
+- your list of Mac apps, or for an iPhone or iPad app either of those two lists, could not be read completely, so it is not known whether you own it;
 - there is not enough disk space (6 GB must stay free). If the store gives no size, this may only show during the download.
 
 If a later step fails, the app stays in your account.
@@ -37,24 +37,30 @@ Paid apps are never bought here. If you cancel while an app is being added to yo
 
 The launcher asks before it stops a running prefix, which ends everything in it. Until the install ends, imports, launches and prefix changes are refused.
 
-The download goes to a private folder beside the prefix and is deleted afterwards, because the `.ipa` contains your e-mail address. After a crash the folder is removed the next time the launcher starts, once it is 24 hours old, if the launcher still knows a prefix beside it. The unpacked files of an interrupted install go the same way. The installed app keeps the licence file that ipatool adds; whether that identifies your account has not been checked.
+The download goes to a private folder beside the prefix and is deleted afterwards, because an `.ipa` contains your e-mail address. After a crash the folder is removed the next time the launcher starts, once it is 24 hours old, if the launcher still knows a prefix beside it. The unpacked files of an interrupted install go the same way. The installed app keeps the licence file that ipatool adds; whether that identifies your account has not been checked.
 
-The log holds the kind and result of each ipatool call and the stage an install ended at, never your account. Double-clicking a blocked app logs its name.
+The log holds the kind and result of each ipatool call and the stage an install ended at, never your account. Double-clicking a blocked app logs its name. So does an app that quits with code 173.
 
 ## What can run
 
 | Class of app | Search | Install | Start |
 |---|---|---|---|
-| iPad (`.ipa`) | yes | yes | no |
-| Mac (`.pkg`) | yes | no | no |
+| iPhone and iPad (`.ipa`) | yes | yes | no |
+| Mac (`.pkg`) | yes | yes | allowed, but the app may not run |
 
-iPhone-only apps are not searched for.
+Apps for Apple Watch and Apple TV are not searched for.
 
-**iPad apps** are blocked for two separate reasons:
+**iPhone and iPad apps** are blocked for two separate reasons:
 
 - **FairPlay.** Apps from the App Store are normally encrypted. This has not yet been checked on a real download. The launcher reads only the header of the app's executable. If it carries an encryption command with a non-zero `cryptid`, the code is unreadable without Apple's keys. The launcher does not decrypt it or work around the licence check, and will not.
 - **Platform.** Even without encryption, these are iOS programs. They expect the iOS version of UIKit and its services, which Darling does not provide. Not tried.
 
 The launcher records the reason in the prefix's catalog (`blocked`) when it installs the app, before the app gets its final name. The app list, the recovery window, the fix agent, the run engine and the MCP server all refuse to start a blocked app. Double-click the app to see its reason.
 
-**Mac apps** come as a package that ipatool decrypts itself while downloading, by running Apple's own store component in an emulator; it has no option to leave that out. The launcher therefore downloads no Mac apps. Whether they would start in Darling has not been tested.
+**Mac apps** come as an encrypted installer package. ipatool decrypts it while downloading, by running Apple's own store component in an emulator; the launcher itself decrypts nothing. It then takes the app out of the package and never runs the package's scripts. A package that also installs files outside the app is refused, after the app was added to your account. No App Store app has been started in Darling this way yet, so expect some not to run:
+
+- **No App Store receipt.** A Mac adds a receipt to an app from the App Store when it is installed; ipatool does not deliver one. An app that checks for it quits, by convention with exit code 173. The launcher then says so. It does not count that as a failure to repair, and it does not add a receipt or work around the check. When such an app fails in another way, a fix agent is told the same.
+- **Darling itself.** Like any other Mac app, it may need something that Darling does not have yet.
+- **Blocked after all.** A Mac app whose executable is still encrypted, cannot be read, or has no code for this computer's processor is installed but not started.
+
+Only apps made for the Mac alone are listed as Mac apps. When an app exists for the iPad and the Mac, Apple's public search calls it an iPhone or iPad app, also in a search for Mac apps, and the launcher then gets that version.

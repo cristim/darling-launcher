@@ -451,7 +451,7 @@ The real mount and the `pkexec` prompt are not covered by the automated tests, w
 use fixtures and fake commands.
 ## More documentation
 
-- [App Store](docs/app-store.md): how to sign in and install apps from the App Store, and why the launcher starts none of them yet
+- [App Store](docs/app-store.md): how to sign in and install apps from the App Store, and which of them can be started
 - [MCP server for AI clients](docs/mcp.md): lets an AI client such as Claude Code inspect the launcher's state and, if you opt in, start and stop apps
 - [Running apps through a gate](docs/gated-runs.md): runs a list of apps on a Darling slot and records what happened
 - [Diagnostic log](docs/diagnostic-log.md): where the launcher's log is and what it holds

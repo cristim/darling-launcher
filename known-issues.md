@@ -152,13 +152,15 @@
 - Tested with a fake ipatool and synthetic apps. For real, only the search and the account check without an account
   have been tried, not the sign-in, a purchase, a download or the desktop keyring.
 - ipatool keeps session cookies in `~/.ipatool/cookies`, and its sign-out leaves them there.
-- No installed App Store app can be started; docs/app-store.md says why.
+- iPhone and iPad apps are never started, and no Mac app from the App Store has been started yet; see docs/app-store.md.
+- An app for both iPad and Mac is only offered as an iPhone or iPad app, because Apple's public search names it so.
+- An unencrypted iOS executable inside a Mac package would not be recognized as one, and would be started.
+- `run_apps` runs do not explain exit code 173.
 - ipatool's errors are free text. The launcher recognizes a few; any other shows ipatool's own message and still
   offers to sign in.
-- The owned apps are listed for iPad only, so an iPhone app may show as not owned.
 - When the size of an app is unknown, free space is checked while it downloads; only the 6 GB
   reserve is checked before.
 - The download and unpack folders of a crashed launcher are removed at a later start, only once they are 24 hours old, and only beside
-  the prefixes the launcher knows. Until then they may hold an `.ipa` with the account's e-mail address.
+  the prefixes the launcher knows. Until then they may hold a package with the account's e-mail address.
 - Whether the question about stopping a running prefix shows in front of the App Store window depends on the window
   manager and has not been seen on a real desktop.
