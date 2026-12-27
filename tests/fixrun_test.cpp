@@ -206,9 +206,9 @@ private slots:
         qputenv("PATH", bin.path().toUtf8() + ':' + path);
         // A failing git, so that nothing can reach the network whatever the space check says.
         QVERIFY(script("git", "exit 1"));
-        QVERIFY(script("gh", "echo 1073741824")); // KB, as GitHub reports it: 1 TB
+        QVERIFY(script("gh", "echo 1099511627776")); // KB, as GitHub reports it: 1 PB, more than any disk here has free
         const QString full = FixRun::prepare("darlinghq/huge", "{}", {}).error;
-        QVERIFY2(full.contains("about 1024.0 GB"), qPrintable(full));
+        QVERIFY2(full.contains("about 1048576.0 GB"), qPrintable(full));
 
         const QByteArray asked = (bin.path() + "/asked").toUtf8();
         QVERIFY(script("gh", "echo > '" + asked + "'; /usr/bin/sleep 60"));
