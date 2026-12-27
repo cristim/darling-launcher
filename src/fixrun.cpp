@@ -87,9 +87,12 @@ FixRun::Source FixRun::prepare(const QString &repo, const QByteArray &report, co
         lock.setStaleLockTime(0);
         if (!lock.tryLock(0)) return failed("Another fix is updating the source of " + repo + ". Try again when its agent has started.");
         const bool cloned = QFileInfo::exists(source.cleanClone);
-        // An existing clone still needs room to fetch into and for the workspace.
-        const qint64 bytes = cloned || !url.isEmpty() ? 0 : repositoryBytes(repo, cancelled);
-        if (const QString full = spaceProblem(clones, bytes); !full.isEmpty()) return failed(full);
+        // An existing clone still needs room to fetch into and for the workspace. The tests' own small
+        // sources do not: their result must not depend on the free space of the machine.
+        if (url.isEmpty()) {
+            const qint64 bytes = cloned ? 0 : repositoryBytes(repo, cancelled);
+            if (const QString full = spaceProblem(clones, bytes); !full.isEmpty()) return failed(full);
+        }
         if (!cloned) {
             // Cloned under another name, so that an interrupted clone is never taken for a complete one.
             const QString partial = source.cleanClone + ".partial";
